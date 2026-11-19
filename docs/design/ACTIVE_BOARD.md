@@ -222,3 +222,10 @@ P6-D 是关键路径：**没有它，P6-C/P6-E 只是空看板**。
 - `scripts/graph-memory-hook.ps1`：Claude Code `Stop` 封装，读 stdin 事件、从 transcript 末尾取最后一条助手文本、脱敏（`sk-`/`Bearer`/`api_key=`/`token=`/cookie）、600 字截断后调 CLI；失败写 `%LOCALAPPDATA%\GraphMemory\hook-failures\` 并**始终 exit 0**，不阻塞宿主。文件必须是 UTF-8 **带 BOM**，否则 Windows PowerShell 按 ANSI 解码中文会直接语法错误（本轮实测踩到）。
 - 验证：`tests/test_cli_log.py` 7 项通过（命中归属写入、重复调用不重复、换结论新增、未匹配进收件箱并标注、四类非法参数都不写、`--dry-run` 不写、`--json` 结构、真实调用 hook 脚本并断言密钥被脱敏）；Rust 5 项新单测覆盖事件 ID 稳定性/敏感性、参数校验、正文与标题规则。
 - 未做：DSH（`turn/end`）、Codex、ZCode 的钩子；**没有改动用户真实的 `~/.claude/settings.json`**；hook 是"回合结束"触发而非"任务完成"，一天会积累多条 `in_progress`；脱敏是正则，无法穷尽。接入步骤与排查见 [宿主 hook](../HOOKS.md)。
+
+### P6-E 进度（2026-11-19，已实现并本地验证）
+
+- 看板每行加"继续"按钮：**只打开该项目绑定的工作目录**（`Launcher.LaunchDirectoryInfoAsync`），由用户在那个目录里开自己的工具。未绑定目录时按钮禁用，`ToolTip` 说明"没有绑定工作目录，无法打开"；目录不存在、系统未打开都给出具体原因，不静默失败。
+- 来源标签拆开显示：hook 写入的 `source` 是 `宿主:会话`，界面写成"来自 claude-code（会话 abcdef12…）"——回答"这是谁写的、哪个会话"，长会话 ID 截断显示。
+- 明确不做 C/D 档（`claude --resume <id>` 恢复具体会话、`SetForegroundWindow` 抢前台）：前者需要可靠会话句柄与显式确认，后者受前台锁限制、仓库无先例；宁可在文案上少承诺，也不做一个点了没反应的按钮。
+- 验证：编辑器套件 249 项通过、exit 0（新增 6 项：无目录禁用继续、禁用原因文案、点击未绑定项目不静默失败、有目录可继续、来源标签含宿主与会话、会话 ID 不得整段显示）。

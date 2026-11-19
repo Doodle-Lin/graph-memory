@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using GraphMemory.Desktop;
 using System.Reflection;
@@ -638,6 +639,22 @@ try {
         Complete((Task)Invoke("LoadBoard")!);
         Check(!Control<ListBox>("BoardList").Items.Cast<BoardCardItem>().Any(x=>x.ProjectId==boardProject),"a retracted work log still keeps the project on the board");
         Console.WriteLine("OK board shows active work, switches project on click and drops retracted records");
+    }
+    // P6-E：卡片"继续"只打开已绑定目录；未绑定必须禁用并说清原因，不能假装能做到。
+    {
+        var noDir=new BoardCardItem(JsonNode.Parse("{\"project\":{\"id\":\"none\",\"name\":\"NoDir\",\"directory\":\"\"},\"band\":\"open_items\"}")!);
+        Check(!noDir.CanContinue,"a card without a directory must disable 继续");
+        Check(noDir.ContinueHint.Contains("没有绑定"),"disabled 继续 gives no reason: "+noDir.ContinueHint);
+        var button=new Button{DataContext=noDir};
+        Invoke("BoardContinueClick",button,new RoutedEventArgs());
+        var why=DateTime.UtcNow.AddSeconds(5);
+        while(!(Control<TextBlock>("Status").Text??"").Contains("没有绑定工作目录")&&DateTime.UtcNow<why){Dispatcher.UIThread.RunJobs();Thread.Sleep(5);}
+        Check((Control<TextBlock>("Status").Text??"").Contains("没有绑定工作目录"),"clicking 继续 on an unbound project did not explain why: "+Control<TextBlock>("Status").Text);
+        var bound=new BoardCardItem(JsonNode.Parse("{\"project\":{\"id\":\"p\",\"name\":\"Bound\",\"directory\":\"E:/work/app\"},\"band\":\"open_items\",\"last_activity_source\":\"claude-code:abcdef1234567890\"}")!);
+        Check(bound.CanContinue,"a card with a directory must allow 继续");
+        Check(bound.SourceLabel.Contains("claude-code")&&bound.SourceLabel.Contains("会话"),"source label does not name the writing host: "+bound.SourceLabel);
+        Check(!bound.SourceLabel.Contains("abcdef1234567890"),"the full session id must not be shown: "+bound.SourceLabel);
+        Console.WriteLine("OK board 继续 opens only bound directories and states why it cannot");
     }
     Console.WriteLine($"PASS {checks} editor checks using real XAML controls + isolated HTTP service");
 } finally {

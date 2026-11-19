@@ -65,7 +65,15 @@ public sealed record BoardCardItem(JsonNode Data){
     public string BandLabel{get{try{return Data["band"]!.GetValue<string>() switch{"in_progress"=>"进行中","recently_completed"=>"刚结束","open_items"=>"有待办",_=>"记录"};}catch{return "记录";}}}
     // 过期只在有 work_log 时才有意义：文案必须说清"未确认完成"，不能当成已完成。
     public string ActivityLabel=>Stale?BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"")+"，上次声明进行中、未确认完成":BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
-    public string SourceLabel{get{try{var s=Data["last_activity_source"]?.GetValue<string>()??"";return string.IsNullOrWhiteSpace(s)?"来源未声明":"来自 "+s;}catch{return "来源未声明";}}}
+    // 来源是 hook 写入的 "宿主:会话"；分开展示才能回答"这是谁写的"，而不是糊成一个字符串。
+    public string SourceLabel{get{try{var raw=Data["last_activity_source"]?.GetValue<string>()??"";if(string.IsNullOrWhiteSpace(raw))return "来源未声明";var parts=raw.Split(':',2);return parts.Length==2&&parts[1].Length>0?$"来自 {parts[0]}（会话 {BoardCardItem.ShortSession(parts[1])}）":$"来自 {raw}";}catch{return "来源未声明";}}}
+    public string Directory{get{try{return Data["project"]!["directory"]?.GetValue<string>()??"";}catch{return "";}}}
+    public bool HasDirectory=>!string.IsNullOrWhiteSpace(Directory);
+    // "继续"只做到"打开项目目录"：恢复某个宿主的具体会话还没有可靠的会话句柄，
+    // 未绑定目录时按钮直接禁用并说明原因，不做"看起来能点、点了没用"的按钮。
+    public bool CanContinue=>HasDirectory;
+    public string ContinueHint=>HasDirectory?$"在资源管理器中打开 {Directory}":"这个项目没有绑定工作目录，无法打开；可在项目标题下绑定";
+    internal static string ShortSession(string session)=>session.Length<=8?session:session[..8]+"…";
     public override string ToString()=>Title;
 }
 static class BoardTime {
@@ -352,6 +360,19 @@ public partial class MainWindow : Window {
             Find<TextBlock>("BoardHint").IsVisible=true;
             Find<TextBlock>("BoardHint").Text="看板暂时无法加载："+FailureNote(e)+"\n记忆列表不受影响，可点“重试连接”。";
         }
+    }
+    // "继续"=打开项目工作目录，由用户在该目录里开自己的工具。不启动宿主进程、不猜会话，
+    // 因为"恢复某个工具的具体会话"还没有可靠的会话句柄；做不到就直说，不装作能做到。
+    async void BoardContinueClick(object? s,RoutedEventArgs e){
+        if((s as Control)?.DataContext is not BoardCardItem card)return;
+        await Run(async()=>{
+            if(!card.HasDirectory)throw new InvalidOperationException("这个项目没有绑定工作目录，无法打开；可在项目标题下点“绑定目录…”。");
+            var dir=card.Directory;
+            if(!Directory.Exists(dir))throw new InvalidOperationException($"目录不存在：{dir}\n如果项目已移动，请在项目标题下重新绑定。");
+            if(Launcher==null)throw new InvalidOperationException($"当前环境不支持打开目录，请手动打开：{dir}");
+            if(!await Launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(dir)))throw new InvalidOperationException($"系统没有打开这个目录：{dir}");
+            StatusMessage($"已打开 {dir}。需要背景时用“准备复制背景”生成续接摘要。");
+        });
     }
     // 点卡片=切到那个项目，不写入、不撤回任何记录；纠错仍然是用户的第二个显式动作。
     async void BoardItemChanged(object? s,SelectionChangedEventArgs e){
