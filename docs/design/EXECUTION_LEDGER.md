@@ -362,3 +362,11 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 视觉验证：新增scripts/capture-window.ps1（PrintWindow+屏幕回退+可改尺寸），对真实工作库**副本**（graph-memory-backup restore生成）截图1176×819与916×659，证据artifacts/visual-real2-normal.png、visual-real3-min.png。未触碰真实工作库与用户宿主配置。
 - 验证：71 Rust、8 HTTP/MCP、10 hook CLI、249编辑器、102配置、备份与工作日志套件、P4门槛、30探针、桌面smoke全通过。过程事故如实记录：cargo曾因debug服务占用exe报"拒绝访问"，以及页文件不足报mmap失败，改用先停服务再`-j 1`构建；编辑器套件输出被管道接走时子服务继承管道会让父进程挂起，统一改为cmd重定向到文件。
 - 未做：DSH/Codex/ZCode插件级事件、会话级resume、stale_activity筛选翻页；未推送、未替换用户安装。
+## 2026-11-19 本机安装原地升级与真实库视觉验证
+
+- 新增scripts/upgrade-local-install.ps1：默认演练（导出并校验快照 + 备份整份安装目录），`-Apply`停服务与占用安装目录的进程、原地替换文件、重启并校验/api/v1/board，`-Rollback`还原最近备份。安装目录被现有MCP配置直接引用，故原地替换、不改写宿主配置；替换失败自动还原并重启旧服务。
+- 首次-Apply失败并如实处置：mcp_server.exe被9个运行中的宿主进程锁住导致替换失败，脚本按设计还原旧文件；但还原时同样被锁，且服务已停。随后加固脚本（先显式停止从安装目录启动的进程并等待退出、失败即整体还原并重启），再次-Apply成功：health ok、board total_active=4、Graph Memory(recent_activity)+3个stale_activity、pid 46688。
+- 真实库与真实安装的视觉证据：用安装目录里的新桌面（无参数，按service.json发现服务）截图1176×819与916×659，见artifacts/visual-live-normal.png、visual-live-min.png；MCP状态卡片显示"检索28次，写入/更新21次"，说明宿主连接真实存在。
+- CLI对真实服务自检通过：`graph-memory-cli projects`列出4个项目，3个标注no work directory、Graph Memory为e:/workspace/graph-memory。
+- 边界：被停的9个mcp_server进程由宿主按需重启，期间其调用会失败；未改用户任何MCP/指令配置；DSH/Codex仍需自行调用hook命令才能自动写入。快照与旧安装位于upgrade-backups/p6-20261119-164416/。
+- 升级后 MCP 通道端到端复验：用安装目录里的 mcp_server.exe 对真实服务执行 initialize / tools/list / tools/call(memory_projects)，退出码 0、列出五个 v1 工具、返回 4 个真实项目（3 个无目录、Graph Memory 绑定 e:/workspace/graph-memory）。说明升级没有破坏既有宿主连接契约。
