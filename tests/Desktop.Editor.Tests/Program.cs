@@ -655,7 +655,18 @@ try {
         Check(agentSource.SourceRaw.Contains("HOST_COMPATIBILITY"),"the full source must stay available for the tooltip");
         Console.WriteLine("OK board offers 绑定目录… instead of a dead 继续 and truncates agent sources");
     }
-    // 接入面板必须给出可直接粘贴的命令，而不是让用户自己拼路径和参数。
+    // 键盘闭环：填完项目名按回车就应该创建，而不是只能去点按钮。
+    {
+        Invoke("StartProjectClick",null,new RoutedEventArgs());
+        var nameBox=Control<TextBox>("ProjectName");
+        nameBox.Text="回车创建的项目";
+        nameBox.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Enter});
+        Pump(()=>!(bool)typeof(MainWindow).GetField("busy",flags)!.GetValue(window)!);
+        var names=Control<ListBox>("Projects").Items.Cast<ProjectItem>().Select(x=>x.Name).ToList();
+        Check(names.Contains("回车创建的项目"),"pressing Enter in the project name did not create the project: "+string.Join(",",names));
+        Check((Control<TextBox>("ProjectName").Text??"")=="","the project name box was not cleared after Enter");
+        Console.WriteLine("OK Enter submits the add-project form");
+    }
     {
         Invoke("AgentSetupClick",null,new RoutedEventArgs());
         Pump(()=>!(bool)typeof(MainWindow).GetField("busy",flags)!.GetValue(window)!);

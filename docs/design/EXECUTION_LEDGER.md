@@ -391,3 +391,12 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 本轮修复（均有测试或截图证据）：主内容列改为整页 ScrollViewer（各面板内部滚动加 MaxHeight，底部按钮随内容滚动不再覆盖）；看板标题与计数相邻并标注"（全部项目）"；目录显示还原成 Windows 路径；空态改为三个可点按钮（接入 Agent / 添加项目并绑定目录 / 记一条）并补"为什么需要绑目录"；侧栏工作目录输入框独占一行；409 只对"记录版本冲突"提示草稿，其余显示服务端原因，父目录冲突文案改为中文并点出占位；Agent 状态时间改为"33 分钟前"；adopt 的 TOML 改用字面量字符串、始终打印 hook 命令并在脚本缺失时给替代命令、CLI 错误带端点与路径、projects 说明改中文；hook 增加 -DryRun 与单行 transcript 修复；log.ps1 改为扫描 versions 取最新并支持 CLAUDE_SESSION_ID；新增 scripts/sample-claude-hook.json；升级脚本补 D1-D3（启动失败即回滚并打印 stderr、回滚按 version.txt 过滤、回滚清理多余文件并验 board）。
 - 验证：257 编辑器、71 Rust、8 HTTP/MCP、11 hook CLI、备份与工作日志套件全通过；修复后用 artifacts 构建连真实服务截图 artifacts/ux2-home-1176.png 与 ux2-home-900.png（整页滚动可见、4 张卡与"最近记忆"可达）。
 - 未做：Enter 提交、标题/入口去重、编辑器与备份面板的字段重排、Codex/DSH 插件级事件、会话级 resume。未推送。
+
+## 2026-11-19 目标第二轮：键盘闭环、去重、全局面板独立
+
+- 键盘：项目名/工作目录/搜索/标题/接入路径单行回车即提交，正文 Ctrl+Enter 保存；新增 headless 用例"回车创建项目"（断言列表出现新项目且输入框清空）。编辑器套件 259 项通过。
+- 去重：列表标题改为"最近记录"（此前与页头"个人经验"重复），空态标题同步；移除页脚重复的"数据备份与恢复"入口（保留侧栏，页脚只留状态与重试）。
+- 全局面板：接入/数据面板打开时收起首页标题、Agent 状态卡与搜索行（此前被读成"项目子页"），关闭时恢复。
+- 数据面板：恢复区补一行说明"先填入备份文件与空目录，按钮才可用"，解释禁用态。
+- 视觉复核（artifacts/，真实安装或 artifacts 构建连真实服务）：hone/setup/data 在 1176×819 与 900×620 均通过（面板全宽、三步恢复可见、整页可滚动）；编辑器 1176 通过（补充详情与保存均可见）。项目视图与编辑器在 900 下未取到截图：UIA 的 click/invoke 无法稳定触发 Avalonia 的 ListBox 选择（SelectionItemPattern 也不可用），已记录为缺口，下一轮改用 Avalonia.Headless 渲染帧截图（确定性、可复现）。
+- 已把新构建原地安装到 %LOCALAPPDATA%\GraphMemory\versions\0.4.0（upgrade 脚本 -Apply，board 校验 4 个项目通过，hook/log 脚本随安装就位）。

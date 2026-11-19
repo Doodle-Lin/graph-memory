@@ -110,6 +110,20 @@ static class BoardTime {
 public partial class MainWindow : Window {
     readonly ServiceHost host=new();
     readonly DispatcherTimer activityTimer=new(){Interval=TimeSpan.FromSeconds(10)};
+    // 主流程要能只用键盘走完：单行输入回车提交，多行正文用 Ctrl+Enter 保存。
+    void WireKeyboard(){
+        void Enter(TextBox box,Action action)=>box.KeyDown+=(_,e)=>{if(e.Key!=Avalonia.Input.Key.Enter)return;e.Handled=true;action();};
+        Enter(Find<TextBox>("ProjectName"),()=>CreateProjectClick(null,new RoutedEventArgs()));
+        Enter(Find<TextBox>("ProjectDirectory"),()=>CreateProjectClick(null,new RoutedEventArgs()));
+        Enter(Find<TextBox>("Query"),()=>SearchClick(null,new RoutedEventArgs()));
+        Enter(Find<TextBox>("TitleInput"),()=>SaveClick(null,new RoutedEventArgs()));
+        Enter(Find<TextBox>("SetupPath"),()=>DetectSetupClick(null,new RoutedEventArgs()));
+        Find<TextBox>("ContentInput").KeyDown+=(_,e)=>{
+            if(e.Key==Avalonia.Input.Key.Enter&&(e.KeyModifiers&Avalonia.Input.KeyModifiers.Control)!=0){e.Handled=true;SaveClick(null,new RoutedEventArgs());}
+        };
+    }
+    // 全局面板（接入/数据）打开时收起首页那套标题、状态卡与搜索行，避免被读成"项目子页"。
+    void SetHomeChrome(bool visible){Find<StackPanel>("ScopeHeader").IsVisible=visible;Find<Border>("AgentStatusCard").IsVisible=visible;Find<Grid>("SearchRow").IsVisible=visible;}
     bool checkingActivity;
     async Task LoadAgentStatus(){
         if(checkingActivity||client==null)return;checkingActivity=true;
@@ -229,9 +243,9 @@ public partial class MainWindow : Window {
         Find<Button>("RestoreApplyButton").IsEnabled=restorable;
         Find<Button>("ConfirmRestoreButton").IsEnabled=restorable;
     }
-    void CloseDataPanelClick(object? s,RoutedEventArgs e){Find<Border>("DataPanel").IsVisible=false;Find<Grid>("HomePanel").IsVisible=true;Find<StackPanel>("EmptyState").IsVisible=false;}
+    void CloseDataPanelClick(object? s,RoutedEventArgs e){SetHomeChrome(true);Find<Border>("DataPanel").IsVisible=false;Find<Grid>("HomePanel").IsVisible=true;Find<StackPanel>("EmptyState").IsVisible=false;}
     async void DataPanelClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
-        ShowEditor(false);Find<Grid>("HomePanel").IsVisible=false;Find<Border>("DataPanel").IsVisible=true;
+        SetHomeChrome(false);ShowEditor(false);Find<Grid>("HomePanel").IsVisible=false;Find<Border>("DataPanel").IsVisible=true;
         RefreshDataPanel();
         await RefreshWorkspaceDirectoryAsync();
         RefreshDataPanel();
@@ -335,7 +349,7 @@ public partial class MainWindow : Window {
     void ShowListStatus(string text){Find<Border>("ListStatusPanel").IsVisible=true;Find<TextBlock>("ListStatus").Text=text;}
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
-    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();Closed+=(_,_)=>{activityTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
+    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();Closed+=(_,_)=>{activityTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
     async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();
@@ -456,8 +470,8 @@ public partial class MainWindow : Window {
         int shown=response["memories"]!.AsArray().Count(x=>new MemoryItem(x!.DeepClone()).IsRetracted);
         // 标题与空态跟着范围走：看板是全局的，下面这块列表是"当前范围"，两处说法必须一致，
         // 否则会出现"上面有卡片、下面说还没有记忆"的自相矛盾。
-        Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":project==null?"个人经验":"本项目记录";
-        Find<TextBlock>("EmptyHeading").Text=searching?"没有找到相关记忆":excluded>0?"没有未撤回的记忆":project==null?"个人经验还没有记录":"这个项目还没有记录";
+        Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":project==null?"最近记录":"本项目记录";
+        Find<TextBlock>("EmptyHeading").Text=searching?"没有找到相关记忆":excluded>0?"没有未撤回的记忆":project==null?"还没有记录":"这个项目还没有记录";
         Find<TextBlock>("EmptyHint").Text=searching?"试试更短的关键词，或清空搜索。":excluded>0?"其余记录已撤回，可勾选上方“显示已撤回”查看原因。":project==null?"接入 Agent 后踩坑与方法会自动沉淀；也可以点“记一条”。":"Agent 写入后会出现在这里；也可以点“记一条”手动补充。";
         Find<StackPanel>("EmptySteps").IsVisible=!searching&&excluded==0;
         var banner=Find<TextBlock>("RetractedBanner");

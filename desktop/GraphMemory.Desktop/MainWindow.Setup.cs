@@ -18,14 +18,14 @@ public partial class MainWindow {
         Find<TextBlock>("SetupStatus").Text="点击检测配置，确认接入位置。";
     }
     async void AgentSetupClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
-        ShowEditor(false);Find<Grid>("HomePanel").IsVisible=false;Find<Border>("SetupPanel").IsVisible=true;switching=true;Find<ListBox>("Projects").SelectedItem=null;switching=false;Find<Button>("PersonalButton").Classes.Set("scopeSelected",false);
+        SetHomeChrome(false);ShowEditor(false);Find<Grid>("HomePanel").IsVisible=false;Find<Border>("SetupPanel").IsVisible=true;switching=true;Find<ListBox>("Projects").SelectedItem=null;switching=false;Find<Button>("PersonalButton").Classes.Set("scopeSelected",false);
         if(Find<ComboBox>("SetupTarget").ItemsSource==null) {
             setupInitializing=true;Find<ComboBox>("SetupTarget").ItemsSource=AgentSetupService.Targets();Find<ComboBox>("SetupTarget").SelectedIndex=0;setupInitializing=false;
             Set("SetupPath",((AgentTarget)Find<ComboBox>("SetupTarget").SelectedItem!).Path);
         }
         await InspectSetup();
     });
-    void CloseSetupClick(object? s,RoutedEventArgs e){if(busy)return;Find<Border>("SetupPanel").IsVisible=false;Find<Grid>("HomePanel").IsVisible=true;}
+    void CloseSetupClick(object? s,RoutedEventArgs e){if(busy)return;SetHomeChrome(true);Find<Border>("SetupPanel").IsVisible=false;Find<Grid>("HomePanel").IsVisible=true;}
     // 桌面只把命令拼对；宿主的 hooks / 指令仍由用户自己贴——不替用户改宿主。
     string HookHostName()=>(Find<ComboBox>("SetupTarget").SelectedItem as AgentTarget)?.Name switch{
         "Claude Code"=>"claude-code","Codex"=>"codex","Hermes 命令行"=>"hermes","Hermes 桌面版"=>"hermes-desktop",_=>"shell"};
