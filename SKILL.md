@@ -7,6 +7,8 @@ description: 沉淀与复用跨会话个人经验及项目记录：检索、写�
 
 用于在提供 v1 五工具的 MCP 宿主中沉淀、检索和纠正跨会话个人经验与项目记录。
 
+没有 MCP 或想让记录自动产生时，按[接入规范](docs/AGENT_ADOPTION.md)用 `graph-memory-cli log` / `scripts/graph-memory-hook.ps1` 写入；两者写进同一个工作库，看板才能反映真实进展。
+
 ## 何时使用
 
 - 开始任务或跨会话续接时：先确认项目，再检索。

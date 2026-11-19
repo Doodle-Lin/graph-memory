@@ -62,6 +62,7 @@
 
 ## 文档
 
+- [Agent 接入规范](docs/AGENT_ADOPTION.md)：任何 Agent 工具按同一套契约自主接入、自检的一条路径。
 - [桌面端使用说明](desktop/README.md)
 - [可安装的 Agent 技能](SKILL.md)
 - [Agent 使用约定](desktop/AGENT_INSTRUCTIONS.md)

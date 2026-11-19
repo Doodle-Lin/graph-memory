@@ -5,7 +5,7 @@
   <Border Background="{DynamicResource SubtleBrush}" Padding="18"><ScrollViewer HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="12">
    <Button x:Name="PersonalButton" Classes="scopeSelected" Content="个人经验" Click="PersonalClick" HorizontalAlignment="Stretch"/>
    <TextBlock x:Name="ProjectHeading" IsVisible="False" Text="项目" FontWeight="SemiBold" Margin="0,16,0,0"/>
-   <ListBox x:Name="Projects" SelectionChanged="ProjectChanged" MaxHeight="220" IsVisible="False" Background="Transparent"/>
+   <ListBox x:Name="Projects" SelectionChanged="ProjectChanged" MaxHeight="220" IsVisible="False" Background="Transparent"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}"/></DataTemplate></ListBox.ItemTemplate></ListBox>
    <Expander Header="添加项目"><StackPanel Spacing="8"><TextBox x:Name="ProjectName" Watermark="项目名称"/><Grid ColumnDefinitions="*,Auto"><TextBox x:Name="ProjectDirectory" Watermark="工作目录（可选）"/><Button Grid.Column="1" Content="浏览…" Click="PickProjectDirectoryClick" Margin="8,0,0,0"/></Grid><TextBlock Text="绑定目录后，Agent 才能按目录把记录归到这个项目。" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/><Button Content="创建" Click="CreateProjectClick"/></StackPanel></Expander>
    <Button Content="Agent 接入" Click="AgentSetupClick" HorizontalAlignment="Stretch"/>
    <Button x:Name="DataPanelButton" Content="数据备份与恢复" Click="DataPanelClick" HorizontalAlignment="Stretch"/>
@@ -24,13 +24,15 @@
     <TextBlock x:Name="RetractedBanner" Grid.Row="1" Grid.ColumnSpan="5" IsVisible="False" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,0"/>
    </Grid>
    <Grid Grid.Row="3">
-    <Grid x:Name="HomePanel" RowDefinitions="Auto,Auto,Auto,Auto,*">
+    <Grid x:Name="HomePanel" RowDefinitions="Auto,Auto,Auto,Auto,*" ClipToBounds="True">
      <Border x:Name="BoardPanel" IsVisible="False" Background="{DynamicResource SurfaceBrush}" CornerRadius="8" Padding="18" Margin="0,0,0,18">
       <StackPanel Spacing="10">
        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="正在做" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="BoardCount" Grid.Column="1" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/></Grid>
+       <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
        <ListBox x:Name="BoardList" SelectionChanged="BoardItemChanged" Background="Transparent">
-        <ListBox.ItemTemplate><DataTemplate><Grid ColumnDefinitions="*,Auto" Margin="0,6"><StackPanel Spacing="6"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="{Binding NextStep}" TextWrapping="Wrap"/><TextBlock Text="{Binding Blocker}" IsVisible="{Binding HasBlocker}" Foreground="#B4553B" FontSize="12" TextWrapping="Wrap"/><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="{Binding BandLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBlock Text="{Binding ActivityLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBlock Text="{Binding SourceLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/></StackPanel></StackPanel><Button Grid.Column="1" Content="继续" Click="BoardContinueClick" IsEnabled="{Binding CanContinue}" ToolTip.Tip="{Binding ContinueHint}" VerticalAlignment="Top" Margin="12,0,0,0"/></Grid></DataTemplate></ListBox.ItemTemplate>
+        <ListBox.ItemTemplate><DataTemplate><Grid ColumnDefinitions="*,Auto" Margin="0,6"><StackPanel Spacing="6"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="{Binding NextStep}" IsVisible="{Binding ShowNextStep}" TextWrapping="Wrap"/><TextBlock Text="{Binding Blocker}" IsVisible="{Binding HasBlocker}" Foreground="#B4553B" FontSize="12" TextWrapping="Wrap"/><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="{Binding BandLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBlock Text="{Binding ActivityLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBlock Text="{Binding SourceLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}" ToolTip.Tip="{Binding SourceRaw}"/><TextBlock Text="{Binding RecordCountLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/></StackPanel></StackPanel><Button Grid.Column="1" Content="继续" Click="BoardContinueClick" IsEnabled="{Binding CanContinue}" ToolTip.Tip="{Binding ContinueHint}" VerticalAlignment="Top" Margin="12,0,0,0"/></Grid></DataTemplate></ListBox.ItemTemplate>
        </ListBox>
+       </ScrollViewer>
        <TextBlock x:Name="BoardHint" IsVisible="False" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
       </StackPanel>
      </Border>

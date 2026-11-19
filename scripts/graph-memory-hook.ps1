@@ -11,7 +11,15 @@
 [CmdletBinding()]
 param(
     [string]$CliExe = '',
-    [int]$MaxChars = 600
+    [int]$MaxChars = 600,
+    # Any host can call this script with explicit values instead of a Claude-style stdin payload.
+    [string]$HostName = '',
+    [string]$Outcome = '',
+    [string]$Cwd = '',
+    [string]$Session = '',
+    [string]$Status = 'in_progress',
+    [string[]]$Next = @(),
+    [string]$TranscriptPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,16 +79,26 @@ function Get-LastAssistantText([string]$Path) {
 }
 
 try {
-    $raw = [Console]::In.ReadToEnd()
+    # Hosts that cannot pipe a JSON payload (Codex, DSH, ZCode, a plain shell) pass -HostName and
+    # friends instead. Only read stdin when it is actually redirected, otherwise a manual run would
+    # hang waiting for input.
     $payload = $null
-    if ($raw.Trim()) {
-        try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { Write-Failure "unreadable hook payload: $($_.Exception.Message)" }
+    if ([Console]::IsInputRedirected) {
+        $raw = [Console]::In.ReadToEnd()
+        if ($raw.Trim()) {
+            try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { Write-Failure "unreadable hook payload: $($_.Exception.Message)" }
+        }
     }
-    $session = if ($payload -and $payload.session_id) { [string]$payload.session_id } else { 'unknown-session' }
-    $cwd = if ($payload -and $payload.cwd) { [string]$payload.cwd } else { (Get-Location).Path }
-    $transcript = if ($payload -and $payload.transcript_path) { [string]$payload.transcript_path } else { '' }
+    $hostKind = if ($HostName) { $HostName } elseif ($payload -and $payload.session_id) { 'claude-code' } else { 'unknown-host' }
+    $session = if ($Session) { $Session } elseif ($payload -and $payload.session_id) { [string]$payload.session_id } else { 'unknown-session' }
+    $cwd = if ($Cwd) { $Cwd } elseif ($payload -and $payload.cwd) { [string]$payload.cwd } else { (Get-Location).Path }
+    $transcript = if ($TranscriptPath) { $TranscriptPath } elseif ($payload -and $payload.transcript_path) { [string]$payload.transcript_path } else { '' }
 
-    $summary = Remove-Secrets (Get-LastAssistantText $transcript)
+    if ($Outcome) {
+        $summary = Remove-Secrets $Outcome
+    } else {
+        $summary = Remove-Secrets (Get-LastAssistantText $transcript)
+    }
     $summary = ($summary -replace '\s+', ' ').Trim()
     if (-not $summary) {
         $summary = "会话结束，未取到可解析的助手回复（cwd=$cwd）。"
@@ -94,9 +112,11 @@ try {
         Write-Failure 'graph-memory-cli.exe not found; set GM_CLI_EXE or copy it next to this script. No record was written.'
         exit 0
     }
-    $output = & $cli log --host 'claude-code' --session $session --cwd $cwd --outcome $summary 2>&1
+    $cliArgs = @('log', '--host', $hostKind, '--session', $session, '--cwd', $cwd, '--outcome', $summary, '--status', $Status)
+    foreach ($step in $Next) { $cliArgs += @('--next', $step) }
+    $output = & $cli @cliArgs 2>&1
     if ($LASTEXITCODE -ne 0) {
-        Write-Failure "cli exit $LASTEXITCODE for session $session : $output"
+        Write-Failure "cli exit $LASTEXITCODE for host $hostKind session $session : $output"
     }
 } catch {
     Write-Failure "hook failed: $($_.Exception.Message)"

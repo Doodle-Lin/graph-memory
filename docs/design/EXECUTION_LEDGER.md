@@ -353,3 +353,12 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 来源标签拆开：hook写入的`source`为`宿主:会话`，界面显示"来自 claude-code（会话 abcdef12…）"，长会话ID截断；这样"这条是谁写的"不再糊成一个字符串。
 - 明确不做C/D档（`claude --resume`恢复具体会话、`SetForegroundWindow`抢前台）：前者缺可靠会话句柄与显式确认流程，后者受前台锁限制且仓库无先例；宁少承诺，也不做点了没反应的按钮。原需求中"点击切换到对应应用"目前只兑现到"打开对应工作目录"。
 - 验证：编辑器套件249项通过、exit0（新增6项覆盖禁用状态与文案、有目录可继续、来源标签、会话ID不整段显示）；Rust 71项、HTTP/MCP 8项、hook CLI 7项、配置102项、工作日志与备份套件、P4门槛、30探针、桌面smoke均通过。未推送、未替换用户安装、未在真实库执行。
+
+## 2026-11-19 P6-F 看板覆盖真实数据 + 接入规范 + 视觉验证
+
+- 用户反馈：看板看不到真正在做的项目；应有一份规范让任何 Agent 工具自主接入。只读导出真实工作库核对：4项目/13记录，仅1条work_log，3项目无工作日志、2项目无目录。原判定口径（只看work_log/阻塞/下一步）必然为空。
+- 服务端board改为"只要有未撤回记录就出现"：`recent_activity`（window_days默认14，1–365）与`stale_activity`两档；`blocked`独立成档不再并入进行中；卡片加`record_count`与`days_since_activity`。桌面状态标签补齐、已结束不显示下一步、来源截断+悬浮全文、看板列表加MaxHeight滚动，最小窗口不再压住底部按钮。
+- 新增接入规范docs/AGENT_ADOPTION.md；`graph-memory-cli adopt --host/--format`输出MCP配置+四条指令规则+hook命令+自检；`graph-memory-cli projects`列出真实ID；hook脚本增加`-HostName/-Outcome/-Cwd/-Session/-Status/-Next`，任何能执行命令的工具都能写记录。
+- 视觉验证：新增scripts/capture-window.ps1（PrintWindow+屏幕回退+可改尺寸），对真实工作库**副本**（graph-memory-backup restore生成）截图1176×819与916×659，证据artifacts/visual-real2-normal.png、visual-real3-min.png。未触碰真实工作库与用户宿主配置。
+- 验证：71 Rust、8 HTTP/MCP、10 hook CLI、249编辑器、102配置、备份与工作日志套件、P4门槛、30探针、桌面smoke全通过。过程事故如实记录：cargo曾因debug服务占用exe报"拒绝访问"，以及页文件不足报mmap失败，改用先停服务再`-j 1`构建；编辑器套件输出被管道接走时子服务继承管道会让父进程挂起，统一改为cmd重定向到文件。
+- 未做：DSH/Codex/ZCode插件级事件、会话级resume、stale_activity筛选翻页；未推送、未替换用户安装。

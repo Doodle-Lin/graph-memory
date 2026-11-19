@@ -165,5 +165,52 @@ class CliLogTest(unittest.TestCase):
         self.assertEqual(logs[0]['source'], 'claude-code:hook-session')
 
 
+    def test_projects_lists_ids_and_says_why_attribution_is_unavailable(self):
+        without = self.api('/api/v1/projects', {'name': 'No directory'})['id']
+        self.api('/api/v1/projects', {'name': 'With directory', 'directory': 'E:\\work\\ids'})
+        self.api('/api/v1/projects/inbox', {})
+        code, out, err = self.cli('projects')
+        self.assertEqual(code, 0, err)
+        self.assertIn(without, out)
+        self.assertIn('no work directory', out)
+        self.assertIn('e:/work/ids', out)
+        self.assertIn('inbox, needs review', out)
+
+    def test_adopt_prints_everything_another_host_needs_and_writes_nothing(self):
+        code, out, err = self.cli('adopt', '--host', 'codex', '--format', 'toml')
+        self.assertEqual(code, 0, err)
+        self.assertIn('[mcp_servers.graph_memory_v1]', out)
+        self.assertIn('GM_SERVICE_DIR', out)
+        self.assertIn('mcp_server.exe', out)
+        self.assertIn('kind=work_log', out)
+        self.assertIn('-HostName codex', out)
+        code, out, err = self.cli('adopt', '--host', 'dsh')
+        self.assertEqual(code, 0, err)
+        self.assertIn('mcpServers', out)
+        code, _, err = self.cli('adopt', '--format', 'yaml')
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.api('/api/v1/search', {'scope': 'all'})['total'], 0)
+
+    def test_hook_script_takes_explicit_host_parameters(self):
+        # Any host that can run a command can write a record without piping a Claude payload.
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        if not shell:
+            self.skipTest('no PowerShell host available to exercise the hook script')
+        project = self.api('/api/v1/projects', {'name': 'Shell host', 'directory': self.root.as_posix()})['id']
+        script = ROOT / 'scripts' / 'graph-memory-hook.ps1'
+        result = subprocess.run(
+            [shell, '-NoProfile', '-File', str(script),
+             '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX)),
+             '-HostName', 'codex', '-Outcome', '用显式参数接入', '-Cwd', str(self.root),
+             '-Session', 'codex-1', '-Status', 'blocked', '-Next', '等测试库权限'],
+            capture_output=True, text=True, encoding='utf8', timeout=120, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        logs = self.work_logs(project)['memories']
+        self.assertEqual(len(logs), 1, logs)
+        self.assertEqual(logs[0]['source'], 'codex:codex-1')
+        self.assertEqual(logs[0]['work_log']['status'], 'blocked')
+        self.assertEqual(logs[0]['work_log']['next_steps'], ['等测试库权限'])
+
+
 if __name__ == '__main__':
     unittest.main()

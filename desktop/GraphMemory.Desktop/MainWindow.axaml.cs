@@ -12,8 +12,12 @@ namespace GraphMemory.Desktop;
 // P6-A：项目带工作目录。未绑定目录时在列表和项目视图里都必须能直接看见，因为按目录自动归属
 // 记录依赖它；隐藏这个状态会让“记录没归到项目”无从解释。
 public sealed record ProjectItem(string Id,string Name,string Directory="") {
+    // 与 memory_store::INBOX_PROJECT_ID 对应：收件箱是写入方按需创建的真实项目，桌面只能按 id 识别。
+    public const string InboxId="inbox";
+    public bool IsInbox=>Id==InboxId;
     public bool IsUnbound=>string.IsNullOrWhiteSpace(Directory);
-    public string DisplayName=>IsUnbound?$"{Name}（未绑定目录）":Name;
+    // 列表宽度有限：收件箱与"未绑定目录"都要在**不换行、不截断关键信息**的前提下说清楚。
+    public string DisplayName=>IsInbox?"未归属收件箱 · 待归类":IsUnbound?$"{Name}（未绑定目录）":Name;
     public override string ToString()=>DisplayName;
 }
 public sealed record MemoryItem(JsonNode Data) {
@@ -62,11 +66,17 @@ public sealed record BoardCardItem(JsonNode Data){
     public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
     public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
     public bool Stale{get{try{return Data["status"]!["stale"]!.GetValue<bool>();}catch{return false;}}}
-    public string BandLabel{get{try{return Data["band"]!.GetValue<string>() switch{"in_progress"=>"进行中","recently_completed"=>"刚结束","open_items"=>"有待办",_=>"记录"};}catch{return "记录";}}}
+    public string Band{get{try{return Data["band"]!.GetValue<string>();}catch{return "none";}}}
+    // "已结束"的卡片不该再要求下一步：那是已完成的事，不是待办。
+    public bool ShowNextStep=>Band!="recently_completed";
+    // 阻塞必须显示成阻塞；把 blocked 说成"进行中"会让看板每次都撒同一个谎。
+    public string BandLabel=>Band switch{"in_progress"=>"进行中","blocked"=>"阻塞中","recently_completed"=>"已结束","open_items"=>"有待办","recent_activity"=>"有更新","stale_activity"=>"很久没动",_=>"记录"};
+    public string RecordCountLabel{get{try{var n=Data["record_count"]?.GetValue<int>()??0;return n>0?$"{n} 条记录":"";}catch{return "";}}}
+    // 来源可能是 hook 写的"宿主:会话"，也可能是 Agent 写的长自由文本；显示要截断，全文放提示里。
+    public string SourceRaw{get{try{return Data["last_activity_source"]?.GetValue<string>()??"";}catch{return "";}}}
+    public string SourceLabel{get{try{if(string.IsNullOrWhiteSpace(SourceRaw))return "来源未声明";var parts=SourceRaw.Split(':',2);if(parts.Length==2&&parts[1].Length>0&&parts[0].Length<=24)return $"来自 {parts[0]}（会话 {BoardCardItem.ShortSession(parts[1])}）";return "来自 "+(SourceRaw.Length<=28?SourceRaw:SourceRaw[..28]+"…");}catch{return "来源未声明";}}}
     // 过期只在有 work_log 时才有意义：文案必须说清"未确认完成"，不能当成已完成。
     public string ActivityLabel=>Stale?BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"")+"，上次声明进行中、未确认完成":BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
-    // 来源是 hook 写入的 "宿主:会话"；分开展示才能回答"这是谁写的"，而不是糊成一个字符串。
-    public string SourceLabel{get{try{var raw=Data["last_activity_source"]?.GetValue<string>()??"";if(string.IsNullOrWhiteSpace(raw))return "来源未声明";var parts=raw.Split(':',2);return parts.Length==2&&parts[1].Length>0?$"来自 {parts[0]}（会话 {BoardCardItem.ShortSession(parts[1])}）":$"来自 {raw}";}catch{return "来源未声明";}}}
     public string Directory{get{try{return Data["project"]!["directory"]?.GetValue<string>()??"";}catch{return "";}}}
     public bool HasDirectory=>!string.IsNullOrWhiteSpace(Directory);
     // "继续"只做到"打开项目目录"：恢复某个宿主的具体会话还没有可靠的会话句柄，
@@ -342,7 +352,7 @@ public partial class MainWindow : Window {
         // 整段都在 try 里：这是每 10 秒的后台刷新，任何失败（服务重启、窗口已关闭、控制树不在）
         // 都只能变成一行提示，不能让 async void 的调用方崩掉整个桌面。
         try{
-            var response=await Api().PostAsync("api/v1/board",new{limit=7});
+            var response=await Api().PostAsync("api/v1/board",new{limit=12,window_days=14});
             var cards=response["items"]!.AsArray().Select(x=>new BoardCardItem(x!.DeepClone())).ToList();
             int total=TryInt(response["total_active"]);
             boardSwitching=true;
@@ -410,9 +420,11 @@ public partial class MainWindow : Window {
         // P1：默认排除已撤回；开关打开时给出条数与原因提示，避免“记录凭空消失”的误解。
         int excluded=TryInt(response["retracted_excluded"]);
         int shown=response["memories"]!.AsArray().Count(x=>new MemoryItem(x!.DeepClone()).IsRetracted);
-        Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":"最近记忆";
-        Find<TextBlock>("EmptyHeading").Text=searching?"没有找到相关记忆":excluded>0?"没有未撤回的记忆":"还没有记忆";
-        Find<TextBlock>("EmptyHint").Text=searching?"试试更短的关键词，或清空搜索。":excluded>0?"其余记录已撤回，可勾选上方“显示已撤回”查看原因。":"接入 Agent 后，记忆会在工具调用时沉淀；也可以手动记一条。";
+        // 标题与空态跟着范围走：看板是全局的，下面这块列表是"当前范围"，两处说法必须一致，
+        // 否则会出现"上面有卡片、下面说还没有记忆"的自相矛盾。
+        Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":project==null?"个人经验":"本项目记录";
+        Find<TextBlock>("EmptyHeading").Text=searching?"没有找到相关记忆":excluded>0?"没有未撤回的记忆":project==null?"个人经验还没有记录":"这个项目还没有记录";
+        Find<TextBlock>("EmptyHint").Text=searching?"试试更短的关键词，或清空搜索。":excluded>0?"其余记录已撤回，可勾选上方“显示已撤回”查看原因。":project==null?"接入 Agent 后踩坑与方法会自动沉淀；也可以点“记一条”。":"Agent 写入后会出现在这里；也可以点“记一条”手动补充。";
         Find<StackPanel>("EmptySteps").IsVisible=!searching&&excluded==0;
         var banner=Find<TextBlock>("RetractedBanner");
         banner.IsVisible=ShowRetracted()||excluded>0;

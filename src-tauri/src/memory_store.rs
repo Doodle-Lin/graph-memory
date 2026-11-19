@@ -400,6 +400,7 @@ impl MemoryStore {
     /// shows up as "0% progress".
     fn board(&self, body: &Value) -> ApiResult<Value> {
         let limit = body["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
+        let window_days = body["window_days"].as_u64().unwrap_or(14).clamp(1, 365);
         let mut st = self.db.prepare(
             "SELECT p.id,p.name,p.directory,m.body FROM work_projects p \
              LEFT JOIN work_memories m ON m.project_id=p.id AND m.memory_scope='project' \
@@ -491,7 +492,13 @@ impl MemoryStore {
                 let declared_recent = (0..=2).contains(&age_days);
                 if declared_recent && (work_log.status == "in_progress" || work_log.status == "blocked")
                 {
-                    band = "in_progress";
+                    // Keep the declared status visible: a blocked project that reads "进行中" is a
+                    // lie the board would repeat every refresh.
+                    band = if work_log.status == "blocked" {
+                        "blocked"
+                    } else {
+                        "in_progress"
+                    };
                 } else if work_log.status == "completed"
                     && hours_since(&log.updated_at, now).map_or(false, |h| h <= 48.0)
                 {
@@ -501,8 +508,16 @@ impl MemoryStore {
             if band == "none" && (recent_blocker || recent_next) {
                 band = "open_items";
             }
+            // 真实工作库里多数项目只有零散的 note/decision，从来没有人写 work_log。只看
+            // work_log 会让看板长期空空如也，所以"还留有记录"就算有内容：窗口内标有更新，
+            // 窗口外标很久没动——它不是"正在做"，但足以回答"我最近碰过哪些项目"。
+            let days_since_activity = hours_since(&last_activity_at, now).map(|h| h / 24.0);
             if band == "none" {
-                continue;
+                band = if days_since_activity.map_or(false, |d| d <= window_days as f64) {
+                    "recent_activity"
+                } else {
+                    "stale_activity"
+                };
             }
 
             let mut steps: Vec<Value> = Vec::new();
@@ -569,6 +584,8 @@ impl MemoryStore {
                 "next_steps": steps,
                 "last_activity_at": last_activity_at,
                 "last_activity_source": last_activity_source,
+                "record_count": live.len(),
+                "days_since_activity": days_since_activity,
                 "review_required": id == INBOX_PROJECT_ID,
             });
             cards.push((
@@ -594,7 +611,7 @@ impl MemoryStore {
             "truncated": total_active > items.len(),
             "projects_without_live_records": without_records,
             "items": items,
-            "active_rule": "declared work log within 2 days and in_progress/blocked, completed work_log within 48 h, or an unretracted blocker/next_step within 72 h; retracted records never count; projects with no records never appear",
+            "active_rule": format!("declared work log within 2 days and in_progress/blocked, completed work_log within 48 h, an unretracted blocker/next_step within 72 h, any unretracted record updated within {window_days} days (band recent_activity), otherwise stale_activity for projects that still hold records; retracted records never count; projects with no live records never appear"),
         }))
     }
     fn get(&self, id: &str) -> ApiResult<Memory> {
@@ -2633,6 +2650,7 @@ mod tests {
         let stepping = open_project(&mut store, "Next step");
         let working = open_project(&mut store, "Working");
         let staleish = open_project(&mut store, "Stale in progress");
+        let blocked_decl = open_project(&mut store, "Declared blocked");
         let finished = open_project(&mut store, "Finished");
         let old_done = open_project(&mut store, "Old completed");
         let withdrawn = open_project(&mut store, "Retracted blocker");
@@ -2666,6 +2684,15 @@ mod tests {
             "work_log",
             &stamp(3),
             Some(json!({"date":day(1),"utc_offset":"+08:00","status":"in_progress","outcome":"昨天声明进行中","next_steps":[]})),
+            false,
+        );
+        insert(
+            &mut store,
+            &blocked_decl,
+            "d1",
+            "work_log",
+            &stamp(4),
+            Some(json!({"date":day(0),"utc_offset":"+08:00","status":"blocked","outcome":"等测试库权限","next_steps":[]})),
             false,
         );
         insert(
@@ -2704,11 +2731,13 @@ mod tests {
                 stepping.as_str(),
                 working.as_str(),
                 staleish.as_str(),
-                finished.as_str()
+                blocked_decl.as_str(),
+                finished.as_str(),
+                old_done.as_str()
             ],
             "board order or membership changed: {ids:?}"
         );
-        assert_eq!(board["total_active"], 6);
+        assert_eq!(board["total_active"], 8);
         assert_eq!(board["truncated"], false);
         // Two skipped projects: one never had a record, one only has a retracted record.
         assert_eq!(board["projects_without_live_records"], 2);
@@ -2727,8 +2756,35 @@ mod tests {
         assert_eq!(card(&staleish)["band"], "in_progress");
         assert_eq!(card(&staleish)["status"]["stale"], true);
         assert_eq!(card(&stepping)["band"], "open_items");
+        // A declared blocker must stay a blocker on the board, not be relabelled 进行中.
+        assert_eq!(card(&blocked_decl)["band"], "blocked");
+        assert_eq!(card(&blocked_decl)["status"]["value"], "blocked");
         assert!(card(&stepping)["latest"].is_null());
         assert_eq!(card(&finished)["band"], "recently_completed");
+        // A project whose only record is an old completed work log still counts as 有更新 within
+        // the window, because otherwise a real library with sparse work logs shows an empty board.
+        assert_eq!(card(&old_done)["band"], "recent_activity");
+        assert_eq!(card(&old_done)["record_count"], 1);
+        assert!(card(&old_done)["days_since_activity"].as_f64().unwrap() > 3.0);
+        let narrow = store
+            .route("POST", "/api/v1/board", json!({"limit":20,"window_days":1}))
+            .unwrap();
+        let narrow_ids: Vec<&str> = narrow["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["project"]["id"].as_str().unwrap())
+            .collect();
+        // The narrow window only relabels 有更新 as 很久没动; membership follows "has live records".
+        assert_eq!(narrow["total_active"], 8);
+        let narrow_old = narrow["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["project"]["id"] == old_done)
+            .expect("old project still listed");
+        assert_eq!(narrow_old["band"], "stale_activity");
+        assert!(narrow_ids.contains(&finished.as_str()));
         // The work log's own next steps surface even without a next_step record.
         assert_eq!(card(&working)["next_steps"][0]["text"], "补桌面列表");
         assert_eq!(card(&working)["next_steps"][0]["origin"], "work_log");
@@ -2738,7 +2794,7 @@ mod tests {
         // A page keeps the same head and reports that more projects exist.
         let page = store.route("POST", "/api/v1/board", json!({"limit":2})).unwrap();
         assert_eq!(page["items"].as_array().unwrap().len(), 2);
-        assert_eq!(page["total_active"], 6);
+        assert_eq!(page["total_active"], 8);
         assert_eq!(page["truncated"], true);
         assert_eq!(page["items"][0]["project"]["id"], inbox);
     }
