@@ -48,3 +48,6 @@ artifacts/
 
 tests/Desktop.Editor.Tests/bin/
 tests/Desktop.Editor.Tests/obj/
+
+tests/Desktop.Visual.Tests/bin/
+tests/Desktop.Visual.Tests/obj/

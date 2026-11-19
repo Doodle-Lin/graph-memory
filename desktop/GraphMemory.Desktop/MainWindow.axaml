@@ -110,7 +110,7 @@
    <Border x:Name="EditorPanel" IsVisible="False" Background="{DynamicResource SurfaceBrush}" CornerRadius="10" Padding="24">
      <Grid RowDefinitions="Auto,Auto,Auto">
       <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,18"><TextBlock x:Name="EditorHeading" Text="记一条个人经验" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/><Button Grid.Column="1" Content="返回列表" Click="CloseEditorClick"/></Grid>
-      <ScrollViewer Grid.Row="1" MaxHeight="520" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <ScrollViewer Grid.Row="1" MaxHeight="300" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
        <StackPanel Spacing="14" Margin="0,0,12,16">
         <TextBlock x:Name="DraftNotice" IsVisible="False" Foreground="#B4553B" FontSize="12" TextWrapping="Wrap"/>
         <TextBox x:Name="TitleInput" Watermark="标题（可选）"/>

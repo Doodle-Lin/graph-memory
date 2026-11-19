@@ -400,3 +400,11 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 数据面板：恢复区补一行说明"先填入备份文件与空目录，按钮才可用"，解释禁用态。
 - 视觉复核（artifacts/，真实安装或 artifacts 构建连真实服务）：hone/setup/data 在 1176×819 与 900×620 均通过（面板全宽、三步恢复可见、整页可滚动）；编辑器 1176 通过（补充详情与保存均可见）。项目视图与编辑器在 900 下未取到截图：UIA 的 click/invoke 无法稳定触发 Avalonia 的 ListBox 选择（SelectionItemPattern 也不可用），已记录为缺口，下一轮改用 Avalonia.Headless 渲染帧截图（确定性、可复现）。
 - 已把新构建原地安装到 %LOCALAPPDATA%\GraphMemory\versions\0.4.0（upgrade 脚本 -Apply，board 校验 4 个项目通过，hook/log 脚本随安装就位）。
+
+## 2026-11-19 目标第三轮：确定性视觉核验 harness
+
+- 新增 tests/Desktop.Visual.Tests：用 Avalonia.Headless + 真实 Skia（UseSkia + UseHeadlessDrawing=false）把真实 MainWindow 渲染成 PNG，隔离服务+播种数据，输出 5 个视图 × 2 种客户区尺寸共 10 帧到 artifacts/visual-headless/。解决了上一轮"UIA 点不动 ListBox、项目视图与编辑器 900 拿不到截图"的缺口；帧大小实测 1160x780 与 900x620。
+- 该 harness 已纳入 scripts/test-windows.ps1（构建 + 运行），任一帧未产出即失败，作为布局回归门槛。
+- 凭该 harness 发现并修复两处问题：① 收件箱卡标题重复标注（项目名本身已含"项目待确认"，又被追加"（待归类）"）；② 项目视图列表标题写"本项目记录"却同时列出相关个人经验，改为"本项目记录（含相关个人经验）"。
+- 编辑器首屏可达性：写作时收起 Agent 状态卡与搜索行，并把编辑器滚动区限高 300，使 900×620 下"补充详情"与"保存"都在首屏（截图 artifacts/visual-headless/editor-900x620.png）。
+- 编辑器套件 259 项、视觉 harness 10 帧均通过；此前 71 Rust / 8 HTTP / 11 CLI / 备份与工作日志套件结论仍有效（本轮未改服务端）。

@@ -125,10 +125,18 @@ try {
         throw "Editor suite did not complete successfully (exit $editorExit)"
     }
 
+    # Deterministic visual evidence: the real window is rendered headless at both client sizes and
+    # every frame must be produced, so a layout regression that hides a control fails here.
+    Invoke-Native -Label 'Build visual harness' -FilePath $Dotnet -CommandArgs @(
+        'build', 'tests/Desktop.Visual.Tests', '-c', 'Release', '--nologo'
+    )
+    Invoke-Native -Label 'Desktop visual frames (5 views x 2 sizes)' -FilePath $Dotnet -CommandArgs @(
+        'tests/Desktop.Visual.Tests/bin/Release/net10.0/Desktop.Visual.Tests.dll',
+        'src-tauri/target/debug/graph-memory-service.exe', 'artifacts/visual-headless'
+    )
     if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) {
         throw "Published desktop executable not found: $desktopExe"
     }
-
     $smokeDataDir = Join-Path ([System.IO.Path]::GetTempPath()) ('gm-desktop-smoke-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $smokeDataDir -Force | Out-Null
     Write-Host "==> Desktop smoke test (data dir: $smokeDataDir)"

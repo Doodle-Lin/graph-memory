@@ -70,7 +70,7 @@ static class PathText {
 // P6-C：看板条目只做展示与跳转，不重新判断"活跃"——顺序、band 与是否过期都由服务端按记录算。
 public sealed record BoardCardItem(JsonNode Data){
     public string ProjectId{get{try{return Data["project"]!["id"]!.GetValue<string>();}catch{return "";}}}
-    public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();return (Data["review_required"]?.GetValue<bool>()??false)?name+"（待归类）":name;}catch{return "未命名项目";}}}
+    public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();if(!(Data["review_required"]?.GetValue<bool>()??false))return name;return name.Contains("待确认")?name:name+"（待归类）";}catch{return "未命名项目";}}}
     public string NextStep{get{try{var steps=Data["next_steps"]!.AsArray();if(steps.Count==0)return "未记录下一步";var first="下一步："+steps[0]!["text"]!.GetValue<string>();return steps.Count>1?$"{first}（还有 {steps.Count-1} 项）":first;}catch{return "未记录下一步";}}}
     public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
     public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
@@ -125,6 +125,8 @@ public partial class MainWindow : Window {
     // 全局面板（接入/数据）打开时收起首页那套标题、状态卡与搜索行，避免被读成"项目子页"。
     void SetHomeChrome(bool visible){Find<StackPanel>("ScopeHeader").IsVisible=visible;Find<Border>("AgentStatusCard").IsVisible=visible;Find<Grid>("SearchRow").IsVisible=visible;}
     bool checkingActivity;
+    // 编辑器只需要范围标题作为上下文：状态卡与搜索行写作时没用，收起来让"保存"留在首屏。
+    void SetUtilityChrome(bool visible){Find<Border>("AgentStatusCard").IsVisible=visible;Find<Grid>("SearchRow").IsVisible=visible;}
     async Task LoadAgentStatus(){
         if(checkingActivity||client==null)return;checkingActivity=true;
         try{
@@ -342,7 +344,7 @@ public partial class MainWindow : Window {
     bool HasDraft()=>selected==null
         ? !string.IsNullOrWhiteSpace(Text("TitleInput")+Text("ContentInput")+Text("SourceInput")+Text("ConditionsInput")) || SelectedEvidence()!=EvidenceTags.Statement
         : Text("TitleInput")!=selected.Title || Text("ContentInput")!=selected.Text("content") || Text("SourceInput")!=selected.Text("source") || Text("ConditionsInput")!=selected.Text("conditions") || SelectedKind()!=selected.Text("kind") || SelectedEvidence()!=selected.EvidenceType;
-    void ShowEditor(bool show){Find<Border>("SetupPanel").IsVisible=false;Find<Border>("DataPanel").IsVisible=false;if(!show)Find<ListBox>("Memories").SelectedItem=null;Find<Button>("NewMemoryButton").Content=HasDraft()?"继续编辑":"记一条";Find<Border>("EditorPanel").IsVisible=show;Find<Grid>("HomePanel").IsVisible=!show;}
+    void ShowEditor(bool show){SetUtilityChrome(!show);Find<Border>("SetupPanel").IsVisible=false;Find<Border>("DataPanel").IsVisible=false;if(!show)Find<ListBox>("Memories").SelectedItem=null;Find<Button>("NewMemoryButton").Content=HasDraft()?"继续编辑":"记一条";Find<Border>("EditorPanel").IsVisible=show;Find<Grid>("HomePanel").IsVisible=!show;}
     void CloseEditorClick(object? s,RoutedEventArgs e){if(busy)return;if(!HasDraft())ClearEditor();ShowEditor(false);Find<Button>("NewMemoryButton").Content=HasDraft()?"继续编辑":"记一条";}
     void StatusMessage(string text)=>Find<TextBlock>("Status").Text=text;
     // 列表区的加载/失败状态：加载中与失败都可见，失败文案包含可执行动作。
@@ -470,7 +472,7 @@ public partial class MainWindow : Window {
         int shown=response["memories"]!.AsArray().Count(x=>new MemoryItem(x!.DeepClone()).IsRetracted);
         // 标题与空态跟着范围走：看板是全局的，下面这块列表是"当前范围"，两处说法必须一致，
         // 否则会出现"上面有卡片、下面说还没有记忆"的自相矛盾。
-        Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":project==null?"最近记录":"本项目记录";
+        Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":project==null?"最近记录":"本项目记录（含相关个人经验）";
         Find<TextBlock>("EmptyHeading").Text=searching?"没有找到相关记忆":excluded>0?"没有未撤回的记忆":project==null?"还没有记录":"这个项目还没有记录";
         Find<TextBlock>("EmptyHint").Text=searching?"试试更短的关键词，或清空搜索。":excluded>0?"其余记录已撤回，可勾选上方“显示已撤回”查看原因。":project==null?"接入 Agent 后踩坑与方法会自动沉淀；也可以点“记一条”。":"Agent 写入后会出现在这里；也可以点“记一条”手动补充。";
         Find<StackPanel>("EmptySteps").IsVisible=!searching&&excluded==0;
