@@ -79,10 +79,11 @@ public sealed record BoardCardItem(JsonNode Data){
     public string ActivityLabel=>Stale?BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"")+"，上次声明进行中、未确认完成":BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
     public string Directory{get{try{return Data["project"]!["directory"]?.GetValue<string>()??"";}catch{return "";}}}
     public bool HasDirectory=>!string.IsNullOrWhiteSpace(Directory);
-    // "继续"只做到"打开项目目录"：恢复某个宿主的具体会话还没有可靠的会话句柄，
-    // 未绑定目录时按钮直接禁用并说明原因，不做"看起来能点、点了没用"的按钮。
-    public bool CanContinue=>HasDirectory;
-    public string ContinueHint=>HasDirectory?$"在资源管理器中打开 {Directory}":"这个项目没有绑定工作目录，无法打开；可在项目标题下绑定";
+    // 未绑定目录不该是一个点不动的死按钮：按钮改成"绑定目录…"，点它就是给这个项目绑目录，
+    // 绑完"继续"立刻可用。这比"禁用+提示"更能让用户往前走一步。
+    public bool CanContinue=>true;
+    public string ActionLabel=>HasDirectory?"继续":"绑定目录…";
+    public string ContinueHint=>HasDirectory?$"在资源管理器中打开 {Directory}":"这个项目还没有工作目录；点一下为它绑定（绑定后可用“继续”打开）";
     internal static string ShortSession(string session)=>session.Length<=8?session:session[..8]+"…";
     public override string ToString()=>Title;
 }
@@ -373,10 +374,15 @@ public partial class MainWindow : Window {
     }
     // "继续"=打开项目工作目录，由用户在该目录里开自己的工具。不启动宿主进程、不猜会话，
     // 因为"恢复某个工具的具体会话"还没有可靠的会话句柄；做不到就直说，不装作能做到。
+    // 未绑定目录时同一个按钮变成"绑定目录…"，点下去直接给这个项目绑，不留死路。
     async void BoardContinueClick(object? s,RoutedEventArgs e){
         if((s as Control)?.DataContext is not BoardCardItem card)return;
+        if(!card.HasDirectory){
+            var picked=await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions{Title=$"为「{card.Title}」选择工作目录",AllowMultiple=false});
+            if(picked.Count>0&&picked[0].TryGetLocalPath() is {Length:>0} path)await BindProjectDirectoryFor(card.ProjectId,path);
+            return;
+        }
         await Run(async()=>{
-            if(!card.HasDirectory)throw new InvalidOperationException("这个项目没有绑定工作目录，无法打开；可在项目标题下点“绑定目录…”。");
             var dir=card.Directory;
             if(!Directory.Exists(dir))throw new InvalidOperationException($"目录不存在：{dir}\n如果项目已移动，请在项目标题下重新绑定。");
             if(Launcher==null)throw new InvalidOperationException($"当前环境不支持打开目录，请手动打开：{dir}");
@@ -384,6 +390,14 @@ public partial class MainWindow : Window {
             StatusMessage($"已打开 {dir}。需要背景时用“准备复制背景”生成续接摘要。");
         });
     }
+    // 卡片上的"绑定目录…"：给指定项目绑定（不是当前项目），完成后刷新项目列表与看板。
+    async Task BindProjectDirectoryFor(string projectId,string directory)=>await Run(async()=>{
+        await Api().PostAsync("api/v1/projects/bind",new{id=projectId,directory});
+        await LoadProjects();
+        await LoadBoard();
+        await LoadMemories();
+        StatusMessage($"已为该项目绑定工作目录：{directory}");
+    });
     // 点卡片=切到那个项目，不写入、不撤回任何记录；纠错仍然是用户的第二个显式动作。
     async void BoardItemChanged(object? s,SelectionChangedEventArgs e){
         if(boardSwitching)return;
