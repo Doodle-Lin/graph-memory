@@ -234,6 +234,31 @@ class CliLogTest(unittest.TestCase):
         self.assertEqual(self.work_logs(project)['memories'], [], 'dry run wrote a record')
 
 
+    def test_codex_style_payload_uses_last_assistant_message(self):
+        # Codex's Stop payload carries the final text directly and has no readable transcript for
+        # our parser, so the hook must prefer it over the Claude transcript fallback.
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        if not shell:
+            self.skipTest('no PowerShell host available to exercise the hook script')
+        project_dir = self.root / 'codex-repo'
+        project_dir.mkdir()
+        project = self.api('/api/v1/projects', {'name': 'Codex payload', 'directory': project_dir.as_posix()})['id']
+        payload = json.dumps({
+            'hook_event_name': 'Stop', 'session_id': 'codex-thread-9', 'cwd': str(project_dir),
+            'transcript_path': str(self.root / 'missing-rollout.jsonl'),
+            'last_assistant_message': '改完 Codex 钩子，token=abcdef123456 已撤',
+        })
+        result = subprocess.run(
+            [shell, '-NoProfile', '-File', str(ROOT / 'scripts' / 'graph-memory-hook.ps1'),
+             '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX)), '-HostName', 'codex'],
+            input=payload, text=True, encoding='utf8', capture_output=True, timeout=120, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        logs = self.work_logs(project)['memories']
+        self.assertEqual(len(logs), 1, logs)
+        self.assertIn('改完 Codex 钩子', logs[0]['content'])
+        self.assertNotIn('abcdef123456', logs[0]['content'])
+        self.assertEqual(logs[0]['source'], 'codex:codex-thread-9')
+
     def test_four_host_write_paths_all_attribute_to_the_project(self):
         # Goal criterion ②: four host kinds share one contract. Each path must produce a record
         # whose source names its host and whose project comes from cwd, with zero unattributed.

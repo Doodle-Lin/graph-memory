@@ -678,6 +678,9 @@ try {
         Check(oneLine.Contains("graph-memory-log.ps1"),"one-line command has no script path: "+oneLine);
         Check(oneLine.Contains("-Outcome"),"one-line command cannot carry a conclusion: "+oneLine);
         Check(!hook.Contains("<data-dir>")&&!oneLine.Contains("<data-dir>"),"commands must not leak install placeholders");
+        // 命令必须带上本窗口实际连接的服务地址，否则会写到默认库（冷启动实测踩到）。
+        Check(hook.Contains("-ServiceUrl \"" + "http://127.0.0.1"),"hook command does not pin the service address: "+hook);
+        Check(oneLine.Contains("-ServiceUrl \"" + "http://127.0.0.1"),"one-line command does not pin the service address: "+oneLine);
         Console.WriteLine("OK setup panel hands out ready-to-paste hook and one-line commands");
         Invoke("CloseSetupClick",null,new RoutedEventArgs());
     }

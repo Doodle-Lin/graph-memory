@@ -6,7 +6,7 @@
    <Button x:Name="PersonalButton" Classes="scopeSelected" Content="个人经验" Click="PersonalClick" HorizontalAlignment="Stretch"/>
    <TextBlock x:Name="ProjectHeading" IsVisible="False" Text="项目" FontWeight="SemiBold" Margin="0,16,0,0"/>
    <ListBox x:Name="Projects" SelectionChanged="ProjectChanged" MaxHeight="220" IsVisible="False" Background="Transparent"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}"/></DataTemplate></ListBox.ItemTemplate></ListBox>
-   <Expander x:Name="AddProjectExpander" Header="添加项目"><StackPanel Spacing="8"><TextBox x:Name="ProjectName" Watermark="项目名称"/><TextBox x:Name="ProjectDirectory" Watermark="Agent 的工作目录（建议填）"/><Button Content="浏览…" Click="PickProjectDirectoryClick" HorizontalAlignment="Left"/><TextBlock Text="填 Agent 启动时所在的工作目录；不绑的话，Agent 写的记录会进“未归属收件箱”。" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/><Button Content="创建" Click="CreateProjectClick"/></StackPanel></Expander>
+   <Expander x:Name="AddProjectExpander" Header="添加项目"><StackPanel Spacing="6"><TextBlock Text="项目名称" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBox x:Name="ProjectName" Watermark="例如 graph-memory"/><TextBlock Text="Agent 的工作目录（建议填）" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBox x:Name="ProjectDirectory" Watermark="选择或粘贴目录"/><Button Content="浏览…" Click="PickProjectDirectoryClick" HorizontalAlignment="Left"/><TextBlock Text="填 Agent 启动时所在的工作目录；不绑的话，Agent 写的记录会进“未归属收件箱”。" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/><Button Content="创建" Click="CreateProjectClick"/></StackPanel></Expander>
    <Button Content="Agent 接入" Click="AgentSetupClick" HorizontalAlignment="Stretch"/>
    <Button x:Name="DataPanelButton" Content="数据备份与恢复" Click="DataPanelClick" HorizontalAlignment="Stretch"/>
    <TextBlock x:Name="DataStatus" Text="打开“数据备份与恢复”查看库目录与计数。" FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
@@ -72,7 +72,7 @@
         <ComboBox x:Name="ConfigFormat" SelectedIndex="0"><ComboBoxItem Content="通用 JSON"/><ComboBoxItem Content="Codex TOML"/></ComboBox>
         <WrapPanel><Button x:Name="CopyConfigButton" Content="复制配置" Click="CopyConfigClick" Margin="0,0,12,0"/><Button x:Name="CopyInstructionsButton" Content="复制记忆使用说明" Click="CopyInstructionsClick"/></WrapPanel>
        </StackPanel></Expander>
-       <Expander Header="自动写入：任务结束时自动记一条"><StackPanel Spacing="10" Margin="0,10,0,0">
+       <Expander IsExpanded="True" Header="自动写入：任务结束时自动记一条"><StackPanel Spacing="10" Margin="0,10,0,0">
         <TextBlock Text="只接 MCP 时，是否写入取决于模型自己。要让记录自动产生：Claude Code 把下面这条命令放进 Stop hook；Codex / DSH / ZCode 在自己的收尾步骤执行“一行式命令”。桌面不会修改你的宿主配置。" TextWrapping="Wrap" FontSize="12"/>
         <WrapPanel><Button x:Name="CopyHookCommandButton" Content="复制 hook 命令" Click="CopyHookCommandClick" Margin="0,0,12,8"/><Button x:Name="CopyOneLineCommandButton" Content="复制一行式命令" Click="CopyOneLineCommandClick" Margin="0,0,0,8"/></WrapPanel>
         <TextBlock x:Name="HookHint" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>

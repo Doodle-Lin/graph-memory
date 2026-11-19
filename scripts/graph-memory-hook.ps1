@@ -83,6 +83,7 @@ function Get-LastAssistantText([string]$Path) {
     return ''
 }
 
+if ($ServiceUrl) { $env:GM_API_URL = $ServiceUrl }
 try {
     # Hosts that cannot pipe a JSON payload (Codex, DSH, ZCode, a plain shell) pass -HostName and
     # friends instead. Only read stdin when it is actually redirected, otherwise a manual run would
@@ -101,6 +102,10 @@ try {
 
     if ($Outcome) {
         $summary = Remove-Secrets $Outcome
+    } elseif ($payload -and $payload.last_assistant_message) {
+        # Codex (and newer Claude payloads) already carry the final assistant text; reading the
+        # transcript is only a fallback, because each host writes a different JSONL shape.
+        $summary = Remove-Secrets ([string]$payload.last_assistant_message)
     } else {
         $summary = Remove-Secrets (Get-LastAssistantText $transcript)
     }

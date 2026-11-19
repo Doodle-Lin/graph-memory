@@ -1,4 +1,4 @@
-# Soak harness: run the real service and the real CLI for a while, inject crashes, verify every
+﻿# Soak harness: run the real service and the real CLI for a while, inject crashes, verify every
 # record survives, and prove a backup can be restored while the write load continues.
 #
 #   powershell -NoProfile -File scripts/soak.ps1                       # 10 minutes, compressed
@@ -77,10 +77,12 @@ function Api([string]$path, $body) {
     $info = Get-Content -LiteralPath (Join-Path $dataDir 'service.json') -Raw | ConvertFrom-Json
     $json = if ($null -ne $body) { $body | ConvertTo-Json -Depth 6 -Compress } else { $null }
     if ($null -eq $json) {
-        return Invoke-RestMethod -Uri "$($info.api_url)$path" -TimeoutSec 10
+        # -DisableKeepAlive: a pooled connection to a restarted service can hang the web cmdlet
+        # for far longer than -TimeoutSec, which stalled a long soak at the first restart.
+        return Invoke-RestMethod -Uri "$($info.api_url)$path" -TimeoutSec 10 -DisableKeepAlive
     }
     return Invoke-RestMethod -Uri "$($info.api_url)$path" -Method Post -ContentType 'application/json; charset=utf-8' `
-        -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 10
+        -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 10 -DisableKeepAlive
 }
 $servicePid = 0
 try {
@@ -121,7 +123,7 @@ try {
             if ($probe.ExitCode -eq 0) { $report.writes_ok++; $expected++ } else { $report.writes_failed++; $report.failures += "recovery write failed: $($probe.Err)" }
             try {
                 $after = (Get-Content -LiteralPath (Join-Path $dataDir 'service.json') -Raw | ConvertFrom-Json).instance_id
-                $live = Invoke-RestMethod -Uri "$((Get-Content -LiteralPath (Join-Path $dataDir 'service.json') -Raw | ConvertFrom-Json).api_url)/api/health" -TimeoutSec 5
+                $live = Invoke-RestMethod -Uri "$((Get-Content -LiteralPath (Join-Path $dataDir 'service.json') -Raw | ConvertFrom-Json).api_url)/api/health" -TimeoutSec 5 -DisableKeepAlive
                 if ($after -ne $before -and $live.status -eq 'ok') { $report.recoveries_ok++ } else { $report.recoveries_failed++; $report.failures += "recovery did not produce a new healthy instance at crash $($report.crashes_injected)" }
             } catch { $report.recoveries_failed++; $report.failures += "recovery health failed: $($_.Exception.Message)" }
             Say "crash $($report.crashes_injected) injected; recovered instance=$($report.recoveries_ok)/$($report.recoveries_failed) failed"

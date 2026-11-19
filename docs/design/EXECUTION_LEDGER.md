@@ -438,3 +438,14 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 压缩实测（3 分钟，2 秒一次，45 秒崩一次）：**67/67 条记录无丢失、3/3 次崩溃自愈、3/3 次备份校验并恢复（副本分别持有 42、63 条）、12/12 次 board 抽样通过、0 失败**（产物 artifacts/soak/20261119-193327/）。
 - 过程中又踩到同一类坑并修掉：Start-Process -Wait 会等**整棵进程树**，而 CLI 这次会顺手拉起服务（不会退出），于是第一次跑在 45 秒的崩溃点挂住。改为轮询 HasExited + 超时后 Kill；另修 ProcessStartInfo.ArgumentList 在 Windows PowerShell 上不存在的问题（改走 cmd /c ... > log）。
 - 已接入 scripts/test-windows.ps1（1 分钟压缩版）。**3 天连续浸泡仍未完成**——脚本已就绪，命令为 scripts/soak.ps1 -Minutes 4320 -IntervalSeconds 120，需要真实时间流逝，不能靠压缩时长替代。
+
+## 2026-11-19 目标第八轮：冷启动实测（5分02秒）与 K7 致命问题的修复
+
+- 派了一个"只准看界面、不准读文档/源码"的 agent 做冷启动实测：**从打开应用到看到第一条记录 5 分 02 秒**（建项目并绑定 71s、找到能写数据的命令并写入 215s、刷新后看到 14s），全程截图与界面原话在 artifacts/cold/。
+- **K7（致命）**：界面复制的命令不认桌面的 --service-url/临时库，默认打到 127.0.0.1:9121 与默认库；一行式命令还会打印"saved … project=inbox"看似成功，hook 命令则完全静默（失败只写 hook-failures）。冷启动用户因此白试 2 次、3 分半。
+  - 修：两个脚本新增 -ServiceUrl；桌面生成命令时自动带上本窗口实际连接的服务地址（编辑器测试断言命令里含 -ServiceUrl "http://127.0.0.1…"）；CLI 在"进了未归属收件箱"时额外打印一行明确警告；CLI 写入遇到传输失败会重解析地址并重试一次（soak 里正好有一次写落在崩溃窗口）。
+  - 已撤回该实测误写进真实库的 2 条记录（原因写明"冷启动实测误写"）。
+- 其余卡点修复：输入框加可见标签（侧栏 174px 下 placeholder 被截断）；"自动写入"区默认展开；空看板保留锚点并说明；窗口重新获得焦点自动刷新（K8）。
+- 另：codex-hook agent 取证——Codex 0.170.0 内置 Stop 生命周期钩子（stdin payload 含 session_id/cwd/transcript_path/last_assistant_message），codex features list 显示 hooks stable，用 -c 内存覆盖解析配置片段的 exit=0；**notify 已被 computer-use 占用，不可替换**。hook 脚本已改为优先使用 last_assistant_message（Codex 的 rollout 与 Claude transcript 结构不同），并新增对应用例。DSH 侧确认可订阅 	urn/end / gent/turn-stopping，但插件未实现。
+- soak 系列（3×5 分钟）：82/83/83 条写入，各 3 次崩溃全部自愈，记录数一致；首轮有 1 次写入因落在崩溃窗口失败，已由上面的 CLI 重试修复。
+- 验证：266 编辑器、13 CLI、10 帧视觉、首次使用机械路径 1.67s，均通过。

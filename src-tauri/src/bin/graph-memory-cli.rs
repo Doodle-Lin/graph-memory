@@ -331,13 +331,28 @@ fn log_command(args: &[String]) -> Result<i32, (i32, String)> {
         return Ok(0);
     }
 
-    let response = client
-        .post(format!("{base}/api/v1/memories"))
-        .json(&body)
-        .send()
-        .map_err(|e| (3, format!("memory service unavailable: {e}")))?;
-    let status = response.status();
-    let text = response.text().unwrap_or_default();
+    // One retry after re-resolving the address: a service that was just killed and restarted comes
+    // back on a different port, and a hook firing exactly in that window would otherwise be lost.
+    let mut attempt = 0;
+    let (status, text) = loop {
+        attempt += 1;
+        let base = if attempt == 1 { base.clone() } else {
+            managed_api_base().map_err(|e| (3, e))?
+        };
+        let sent = client.post(format!("{base}/api/v1/memories")).json(&body).send();
+        match sent {
+            Ok(response) => {
+                let status = response.status();
+                let text = response.text().unwrap_or_default();
+                break (status, text);
+            }
+            Err(e) if attempt == 1 => {
+                eprintln!("memory service unavailable ({e}); retrying once");
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            Err(e) => return Err((3, format!("memory service unavailable: {e}"))),
+        }
+    };
     if status == reqwest::StatusCode::CONFLICT {
         return Err((
             4,
@@ -363,6 +378,9 @@ fn log_command(args: &[String]) -> Result<i32, (i32, String)> {
         options.status,
         record.event_id()
     );
+    if needs_review {
+        println!("⚠ 没有匹配到工作目录，这条记录进了未归属收件箱；在桌面里给项目绑定工作目录后，后续记录才会自动归属到这里。");
+    }
     Ok(0)
 }
 

@@ -46,6 +46,7 @@ function Resolve-Cli {
     return ''
 }
 
+if ($ServiceUrl) { $env:GM_API_URL = $ServiceUrl }
 $cli = Resolve-Cli
 if (-not $cli) { throw 'graph-memory-cli.exe not found; set GM_CLI_EXE or run the installer/upgrade script.' }
 

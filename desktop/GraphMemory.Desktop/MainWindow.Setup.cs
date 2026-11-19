@@ -33,11 +33,15 @@ public partial class MainWindow {
     string OneLineScript()=>Path.Combine(AppContext.BaseDirectory,"graph-memory-log.ps1");
     internal string BuildHookCommand(){
         var script=HookScript();
-        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -HostName {HookHostName()} -Outcome \"<本次结论>\" -Cwd \"<工作目录>\" -Session \"<会话标识>\"";
+        // The command must point at the service this window is talking to; otherwise a desktop
+        // started with --service-url hands out a command that writes into the default library.
+        var target=string.IsNullOrWhiteSpace(serviceUrl)?"":" -ServiceUrl \"" + serviceUrl + "\"";
+        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -HostName {HookHostName()} -Outcome \"<本次结论>\" -Cwd \"<工作目录>\" -Session \"<会话标识>\"{target}";
     }
     internal string BuildOneLineCommand(){
         var script=OneLineScript();
-        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Outcome \"<本次结论>\"";
+        var target=string.IsNullOrWhiteSpace(serviceUrl)?"":" -ServiceUrl \"" + serviceUrl + "\"";
+        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Outcome \"<本次结论>\"{target}";
     }
     async void CopyHookCommandClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
         if(Clipboard==null)throw new InvalidOperationException("剪贴板不可用，请手动复制下方命令。");

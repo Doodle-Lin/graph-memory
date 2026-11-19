@@ -84,18 +84,43 @@ Claude Code 的 `Stop` 事件会把 JSON 从 stdin 传进来，此时**不需要
 .\scripts\graph-memory-log.ps1 -Outcome "改完看板判定，并在真实库上验证" -Next "把写入固化","补归类入口"
 ```
 
+如果桌面连的不是默认服务（用 `--service-url` 或临时数据目录），命令必须带 `-ServiceUrl http://127.0.0.1:<端口>`：否则命令找不到那个服务，会落到默认库，界面这边看不到记录（冷启动实测踩到，已修：桌面生成的命令会自动带上该参数）。
+
 宿主、会话、工作目录都自动取：`DSH_SESSION_ID` → `--host dsh`、`CLAUDE_SESSION_ID` → `--host claude-code`，二者都给出 `--session`；只有 `CODEX_HOME` 时只推断 `--host codex`，**没有会话 id**（Codex 不导出），脚本会退回 `adhoc-<时间戳>`，此时同一结论重试会写成两条——这种情况请显式传 `-Session`。`cwd` 取当前目录，CLI 与工作库按安装目录与 `service.json` 自动发现。
 
 两个实测踩到的坑：
 - `powershell -File script.ps1 -Next a,b` 会把 `a,b` 绑成一个字符串，脚本会按逗号拆开；用 `& .\script.ps1 -Next a,b` 传数组也可以。
 - 如果你自己写 HTTP 客户端调 `/api/v1/memories`，**必须声明 UTF-8**（`Content-Type: application/json; charset=utf-8` 或用 UTF-8 字节数组）。PowerShell 的 `Invoke-RestMethod` 传字符串时默认按本地编码发送，会把中文写成 `?`——本机实测踩到并已修复。
 
+### 2.6 Codex：用内置 lifecycle hooks（0.170.0 实测可解析）
+
+Codex 的 `Stop` 事件与 Claude Code 同构：payload 从 stdin 传入，含 `session_id`、`cwd`、`transcript_path`、`last_assistant_message`。把下面这段追加到 `%USERPROFILE%\.codex\config.toml`（**不要动 `notify`**，本机它已被 computer-use 占用）：
+
+```toml
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = 'powershell -NoProfile -ExecutionPolicy Bypass -File <安装目录>\graph-memory-hook.ps1 -HostName codex'
+timeout = 30
+statusMessage = 'Graph Memory 记录工作日志'
+```
+
+- `-HostName codex` 必填：否则脚本会把带 `session_id` 的 payload 当成 Claude Code。
+- `timeout = 30`：Codex 默认只给 5 秒，而 CLI 自身按 3 秒串联两次请求，5 秒容易踩线。
+- **首次启用要在 TUI 里批准一次**：用户层钩子默认 `Untrusted` 不执行，批准后写入 `hooks.state`；`--dangerously-bypass-hook-trust` 能跳过但会失去这层保护。
+- 想先空跑：命令末尾加 `-DryRun`，会打印将写入的内容且不落库。
+- 本机验证范围：`codex features list` 显示 `hooks stable true`；用 `-c` 内存覆盖解析该片段 `exit=0`；故意写错 handler 类型会报 `expected one of 'command','mcp_tool','prompt','agent'`——**证明该键被真解析**。尚未实跑一轮真实 Codex 回合。
+
+### 2.7 DSH：插件可订阅回合结束（可行，未实现）
+
+DSH 的插件 API 有 `ctx.on('session/event', ...)`，事件里包含 `turn/end`；另有专门的 `agent/turn-stopping` 生命周期点。**本仓库尚未提供 DSH 插件**，所以 DSH 目前仍走 2.5 的一行式命令（由会话在收尾时调用）。实现一个订阅 `turn/end` 的插件是下一步，不在已交付范围内。
+
 ## 3. 宿主对照
 
 | 宿主 | 配置位置 | 自动写入 | 精确恢复会话 |
 |---|---|---|---|
 | Claude Code（含 VS Code 扩展） | `~/.claude.json` / `.claude/settings.json` 的 hooks | `Stop` hook（stdin JSON） | `claude --resume <session>`（需自行确认） |
-| Codex CLI | `~/.codex/config.toml` | hooks 未核实；可用 `-HostName codex` 手动调用脚本 | 未核实 |
+| Codex CLI | `~/.codex/config.toml` 的 `[[hooks.Stop]]` | `Stop` 钩子（stdin payload，已核实可解析；未实跑） | 未核实 |
 | DSH | 插件 + MCP | 插件事件（未实现）；可先用 `-HostName dsh` | 会话列表，无深链 |
 | ZCode | 未核实 | 未核实；`-HostName zcode` 手动调用 | 无 |
 | 任意能执行命令的工具 | — | `-HostName <name>` 调用脚本即可 | 无 |

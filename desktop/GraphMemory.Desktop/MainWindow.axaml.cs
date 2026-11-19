@@ -108,6 +108,9 @@ static class BoardTime {
     }
 }
 public partial class MainWindow : Window {
+    // 桌面可能连的不是默认服务（--service-url）；复制给用户/Agent 的命令必须带上这个地址，
+    // 否则命令会落到默认库，界面这边看不到记录。
+    string serviceUrl="";
     readonly ServiceHost host=new();
     readonly DispatcherTimer activityTimer=new(){Interval=TimeSpan.FromSeconds(10)};
     // 主流程要能只用键盘走完：单行输入回车提交，多行正文用 Ctrl+Enter 保存。
@@ -351,12 +354,12 @@ public partial class MainWindow : Window {
     void ShowListStatus(string text){Find<Border>("ListStatusPanel").IsVisible=true;Find<TextBlock>("ListStatus").Text=text;}
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
-    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();Closed+=(_,_)=>{activityTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
+    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
     async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();
         try{
-            var url=await host.EnsureAsync(Program.Arguments);client?.Dispose();client=new ServiceClient(url);
+            var url=await host.EnsureAsync(Program.Arguments);serviceUrl=url;client?.Dispose();client=new ServiceClient(url);
             await RefreshWorkspaceDirectoryAsync();
             await LoadProjects();await LoadMemories();await LoadAgentStatus();
             LoadPersistedDrafts();
@@ -393,7 +396,10 @@ public partial class MainWindow : Window {
             Find<ListBox>("BoardList").IsVisible=true;
             boardSwitching=false;
             Find<TextBlock>("BoardHint").IsVisible=false;
-            Find<Border>("BoardPanel").IsVisible=cards.Count>0;
+            // 空看板也要在页面上留下锚点，否则新用户不知道"以后会出现在这里"。
+            Find<Border>("BoardPanel").IsVisible=true;
+            Find<ListBox>("BoardList").IsVisible=cards.Count>0;
+            if(cards.Count==0){Find<TextBlock>("BoardHint").IsVisible=true;Find<TextBlock>("BoardHint").Text="还没有活跃项目：给项目绑定工作目录、让 Agent 写一条记录，或点“记一条”手动写，就会出现在这里。";}
             // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
             Find<TextBlock>("BoardHeading").Text=project==null?"正在做（全部项目）":$"正在做（全部项目；当前选中：{project.Name}）";
             Find<TextBlock>("BoardCount").Text=cards.Count==0?"":total>cards.Count?$"另有 {total-cards.Count} 个未显示":$"{cards.Count} 个";
