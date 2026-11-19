@@ -431,3 +431,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - **过程事故（如实记录）**：该用例首次运行时，一行式脚本 graph-memory-log.ps1 把 GM_SERVICE_DIR 覆盖成机器级工作库，导致一条测试记录写进了真实库（inbox，id e59890fc…）。已按规范撤回（version 2，原因写明"测试误写"），并修正优先级：显式 GM_API_URL / GM_SERVICE_DIR 一律优先于自动发现。修正后重跑，真实库总数保持 16 条不变。这条 bug 对用户同样是隐患（隔离环境里被静默改道），修得值。
 - ① 首次使用：Desktop.Visual.Tests --first-run 从空库走"打开应用 → 回车建项目并绑定目录 → Agent 写入第一条记录 → 首页看到它"，用真实控件与真实 CLI，实测 **1.54s**（打开 1.28s / 建项目绑定 0.06s / 写入 0.13s / 出现在看板 0.07s），断言项目被创建且已绑定、记录出现在看板，并输出截图 artifacts/visual-headless/first-run.png。**这是机械路径计时，不是人类认知耗时**；"≤10 分钟"仍需真实新用户验证，不能据此宣称达成。
 - 已把 --first-run 接入 scripts/test-windows.ps1；顺手让"添加项目"表单在创建成功后自动收起。
+
+## 2026-11-19 目标第七轮：浸泡 harness（压缩时长验证通过）
+
+- 新增 scripts/soak.ps1：隔离 --data-dir 下用真实服务 + 真实 CLI 连续写入，周期性**注入崩溃**（Stop-Process 后由下一次 CLI 调用自愈）、周期性 **export→verify→restore 到新目录并用副本自己的服务数记录**，同时抽样查 board；结束时比对"成功写入数 = 库内记录数"，任何丢失/自愈失败/备份失败都判失败并逐条列出。报告写 rtifacts/soak/<时间戳>/report.json。
+- 压缩实测（3 分钟，2 秒一次，45 秒崩一次）：**67/67 条记录无丢失、3/3 次崩溃自愈、3/3 次备份校验并恢复（副本分别持有 42、63 条）、12/12 次 board 抽样通过、0 失败**（产物 artifacts/soak/20261119-193327/）。
+- 过程中又踩到同一类坑并修掉：Start-Process -Wait 会等**整棵进程树**，而 CLI 这次会顺手拉起服务（不会退出），于是第一次跑在 45 秒的崩溃点挂住。改为轮询 HasExited + 超时后 Kill；另修 ProcessStartInfo.ArgumentList 在 Windows PowerShell 上不存在的问题（改走 cmd /c ... > log）。
+- 已接入 scripts/test-windows.ps1（1 分钟压缩版）。**3 天连续浸泡仍未完成**——脚本已就绪，命令为 scripts/soak.ps1 -Minutes 4320 -IntervalSeconds 120，需要真实时间流逝，不能靠压缩时长替代。

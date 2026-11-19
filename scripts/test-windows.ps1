@@ -135,6 +135,12 @@ try {
     Invoke-Native -Label 'Build visual harness' -FilePath $Dotnet -CommandArgs @(
         'build', 'tests/Desktop.Visual.Tests', '-c', 'Release', '--nologo'
     )
+    # Compressed soak: real service, real CLI writes, injected crashes, backup+restore under load.
+    # The three-day run uses the same script with -Minutes 4320; CI proves the harness end to end.
+    Invoke-Native -Label 'Soak (1 minute, crashes and backup/restore under load)' -FilePath 'powershell' -CommandArgs @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/soak.ps1',
+        '-Minutes', '1', '-IntervalSeconds', '1', '-CrashEverySeconds', '20', '-OutDir', 'artifacts/ci-soak'
+    )
     Invoke-Native -Label 'First-run walkthrough (empty library to first record)' -FilePath $Dotnet -CommandArgs @(
         'tests/Desktop.Visual.Tests/bin/Release/net10.0/Desktop.Visual.Tests.dll', '--first-run',
         'src-tauri/target/debug/graph-memory-cli.exe', 'src-tauri/target/debug/graph-memory-service.exe',
