@@ -955,6 +955,8 @@ impl MemoryStore {
             // P6-C: active-project board for the desktop. Read-only; POST because the v1 router
             // drops query strings.
             ("POST", "/api/v1/board") => self.board(&body),
+            // P7: move a record between projects (inbox cleanup), versioned like any correction.
+            ("POST", "/api/v1/memories/reassign") => self.reassign(body),
             ("POST", "/api/v1/search") => self.search(&body),
             ("POST", "/api/v1/context") => {
                 let project = body["project_id"].as_str();
@@ -1213,6 +1215,51 @@ impl MemoryStore {
         )?;
         tx.commit()?;
         Ok(json!({"memory":next}))
+    }
+    /// P7: move a project record into another project (the inbox is a project like any other).
+    ///
+    /// A move is a new version, not a rewrite: `work_revisions` keeps the previous body, so the
+    /// record still explains where it came from. A retracted record must be restored first, and a
+    /// personal record has no project to move.
+    fn reassign(&mut self, body: Value) -> ApiResult<Value> {
+        let id = required(&body, "id")?;
+        let target = required(&body, "project_id")?;
+        let current = self.get(&id)?;
+        if body["expected_version"].as_u64() != Some(current.version) {
+            return Err(ApiError(409, "record changed; reload before saving".into()));
+        }
+        if current.memory_scope != "project" {
+            return Err(ApiError(
+                400,
+                "personal records have no project; nothing to move".into(),
+            ));
+        }
+        self.project_exists(&target)?;
+        if current.retracted_at.is_some() {
+            return Err(ApiError(400, "restore the record before moving it".into()));
+        }
+        if current.project_id.as_deref() == Some(target.as_str()) {
+            return Ok(json!({"memory": current, "changed": false}));
+        }
+        let previous = current.project_id.clone();
+        let mut next = current.clone();
+        next.project_id = Some(target.clone());
+        next.version = current.version + 1;
+        next.updated_at = now();
+        let raw = serde_json::to_string(&next)?;
+        let tx = self.db.transaction()?;
+        // The scope column drives every scoped query, so it has to move with the body; updating
+        // only the body leaves the record listed under its old project (the test below caught it).
+        tx.execute(
+            "UPDATE work_memories SET body=?,project_id=? WHERE id=?",
+            params![raw, target, id],
+        )?;
+        tx.execute(
+            "INSERT INTO work_revisions VALUES(?,?,?)",
+            params![id, next.version, raw],
+        )?;
+        tx.commit()?;
+        Ok(json!({"memory":next,"changed":true,"previous_project_id":previous}))
     }
     /// P1-A: retract (`retracting=true`) or restore (`false`). Both produce version+1 and
     /// append to `work_revisions`; no row is ever deleted. `expected_version` conflicts win
@@ -2483,6 +2530,93 @@ mod tests {
             .any(|p| p["id"] == alpha && p["directory"] == ""));
     }
 
+    // P7: moving an inbox record to a real project is a versioned move, not a rewrite.
+    #[test]
+    fn reassign_moves_a_record_and_keeps_history() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let app = store
+            .route("POST", "/api/v1/projects", json!({"name":"App"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let inbox = store
+            .route("POST", "/api/v1/projects/inbox", json!({}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id = store
+            .route("POST", "/api/v1/memories", json!({"memory_scope":"project","project_id":inbox,"event_id":"mv-1","content":"项目待确认：临时排查","kind":"note"}))
+            .unwrap()["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let moved = store
+            .route("POST", "/api/v1/memories/reassign", json!({"id":id,"expected_version":1,"project_id":app}))
+            .unwrap();
+        assert_eq!(moved["changed"], true);
+        assert_eq!(moved["memory"]["project_id"], app);
+        assert_eq!(moved["memory"]["version"], 2);
+        assert_eq!(moved["previous_project_id"], inbox);
+
+        let history = store
+            .route("POST", "/api/v1/memories/history", json!({"id":id}))
+            .unwrap();
+        let versions: Vec<u64> = history["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["version"].as_u64().unwrap())
+            .collect();
+        assert_eq!(versions, vec![2, 1]);
+        assert_eq!(history["history"][1]["project_id"], inbox);
+
+        // The old project no longer lists the record.
+        let inbox_list = store
+            .route("POST", "/api/v1/search", json!({"scope":"project","project_id":inbox}))
+            .unwrap();
+        assert_eq!(inbox_list["total"], 0);
+
+        // A stale expected_version is a conflict, not a silent move.
+        let stale = store
+            .route("POST", "/api/v1/memories/reassign", json!({"id":id,"expected_version":1,"project_id":inbox}))
+            .unwrap_err();
+        assert_eq!(stale.0, 409);
+
+        // Moving where it already is reports changed=false without a new version.
+        let same = store
+            .route("POST", "/api/v1/memories/reassign", json!({"id":id,"expected_version":2,"project_id":app}))
+            .unwrap();
+        assert_eq!(same["changed"], false);
+        assert_eq!(same["memory"]["version"], 2);
+
+        // Personal records have no project; retracted records must be restored first.
+        let personal = store
+            .route("POST", "/api/v1/memories", json!({"memory_scope":"personal","event_id":"mv-2","content":"经验"}))
+            .unwrap()["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            store
+                .route("POST", "/api/v1/memories/reassign", json!({"id":personal,"expected_version":1,"project_id":app}))
+                .unwrap_err()
+                .0,
+            400
+        );
+        store
+            .route("POST", "/api/v1/memories/retract", json!({"id":id,"expected_version":2}))
+            .unwrap();
+        assert_eq!(
+            store
+                .route("POST", "/api/v1/memories/reassign", json!({"id":id,"expected_version":3,"project_id":inbox}))
+                .unwrap_err()
+                .0,
+            400
+        );
+    }
     // P6-B: a folder resolves to the most specific bound project, never across a path boundary,
     // and an unmatched folder resolves to nothing rather than to a guessed project.
     #[test]

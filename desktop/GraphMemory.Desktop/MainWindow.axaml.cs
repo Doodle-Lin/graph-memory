@@ -500,7 +500,29 @@ public partial class MainWindow : Window {
             expander.IsVisible=true;
         }catch{expander.IsVisible=false;box.Text="";}   // 续接摘要不可用不影响列表首屏
     }
-    void ClearEditor(){Find<Button>("ReloadButton").IsVisible=false;selected=null;origin=null;eventId=Guid.NewGuid().ToString();lastRequest="";Set("TitleInput","");Set("ContentInput","");Set("SourceInput","");Set("ConditionsInput","");SetKind("note");SetEvidence(EvidenceTags.Statement);Find<TextBlock>("EditorHeading").Text=project==null?"记一条个人经验":"记录项目进展";UpdateEvidenceHint();Set("RetractReasonInput","");SetRetractStatus("");RefreshRetractActionButtons();Find<Button>("UndoButton").IsVisible=false;Find<Button>("PromoteButton").IsVisible=false;Find<TextBlock>("HistoryText").Text="";}
+    // 只有落在未归属收件箱的记录才需要"移到项目"：候选排除收件箱本身，选不出来就不是死按钮。
+    void RefreshReassignRow(MemoryItem? memory){
+        var row=Find<StackPanel>("ReassignRow");
+        var isInbox=memory!=null&&memory.Scope=="project"&&memory.Text("project_id")==ProjectItem.InboxId&&!memory.IsRetracted;
+        row.IsVisible=isInbox;
+        if(!isInbox)return;
+        var targets=Find<ListBox>("Projects").Items.Cast<ProjectItem>().Where(x=>!x.IsInbox).ToList();
+        var combo=Find<ComboBox>("ReassignTarget");
+        combo.ItemsSource=targets;
+        combo.SelectedIndex=targets.Count>0?0:-1;
+    }
+    async void ReassignClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
+        if(selected==null)throw new InvalidOperationException("请先打开要归类的记录。");
+        if(selected.IsRetracted)throw new InvalidOperationException("已撤回的记录不能移动，请先恢复。");
+        if(Find<ComboBox>("ReassignTarget").SelectedItem is not ProjectItem target)throw new InvalidOperationException("请选择目标项目。");
+        var response=await Api().PostAsync("api/v1/memories/reassign",new{id=selected.Id,expected_version=selected.Version,project_id=target.Id});
+        ApplyMemory(new MemoryItem(response["memory"]!.DeepClone()));
+        await LoadProjects();
+        await LoadBoard();
+        await LoadMemories();
+        StatusMessage($"已归到项目「{target.Name}」，版本升到 v{selected?.Version}；原记录留在版本历史里。");
+    });
+    void ClearEditor(){Find<StackPanel>("ReassignRow").IsVisible=false;Find<Button>("ReloadButton").IsVisible=false;selected=null;origin=null;eventId=Guid.NewGuid().ToString();lastRequest="";Set("TitleInput","");Set("ContentInput","");Set("SourceInput","");Set("ConditionsInput","");SetKind("note");SetEvidence(EvidenceTags.Statement);Find<TextBlock>("EditorHeading").Text=project==null?"记一条个人经验":"记录项目进展";UpdateEvidenceHint();Set("RetractReasonInput","");SetRetractStatus("");RefreshRetractActionButtons();Find<Button>("UndoButton").IsVisible=false;Find<Button>("PromoteButton").IsVisible=false;Find<TextBlock>("HistoryText").Text="";}
     async Task SwitchScope(ProjectItem? next){if(HasDraft())drafts[project?.Id??"personal"]=(Text("TitleInput"),Text("ContentInput"),Text("SourceInput"),Text("ConditionsInput"),SelectedEvidence(),selected,origin,SelectedKind(),eventId,lastRequest);else drafts.Remove(project?.Id??"personal");PersistDrafts();ShowEditor(false);
 ShowEditor(false);project=next;switching=true;Find<ListBox>("Projects").SelectedItem=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==next?.Id);switching=false;Find<Button>("PersonalButton").Classes.Set("scopeSelected",next==null);ClearEditor();Set("Query","");Find<Border>("ContextPanel").IsVisible=false;Find<TextBlock>("ScopeTitle").Text=next?.Name??"个人经验";Find<TextBlock>("ScopeHint").Text=next==null?"踩过的坑、学到的方法，不必属于某个项目。":"查看本项目记录与相关个人经验，其他项目事实不会混入。";Find<StackPanel>("ProjectDirectoryRow").IsVisible=next!=null;Find<TextBlock>("ProjectDirectoryText").Text=next==null?"":next.IsUnbound?"工作目录：未绑定 —— Agent 无法按目录自动归属本项目记录":"工作目录："+PathText.Pretty(next.Directory);Find<Button>("BindDirectoryButton").Content=next!=null&&!next.IsUnbound?"更换目录…":"绑定目录…";Find<Button>("ClearDirectoryButton").IsVisible=next!=null&&!next.IsUnbound;if(drafts.TryGetValue(project?.Id??"personal",out var draft)){Set("TitleInput",draft.title);Set("ContentInput",draft.content);Set("SourceInput",draft.source);Set("ConditionsInput",draft.conditions);selected=draft.memory;origin=draft.origin;eventId=draft.eventId;lastRequest=draft.request;SetKind(draft.kind);SetEvidence(draft.evidence);UpdateEvidenceHint();Find<Button>("UndoButton").IsVisible=selected?.Version>1;Find<Button>("PromoteButton").IsVisible=selected?.Scope=="project";Find<TextBlock>("EditorHeading").Text=selected==null?"继续草稿":"继续纠正（保存时校验版本）";}SetDraftNotice(drafts.ContainsKey(project?.Id??"personal")?"这是上次未保存的草稿，未保存的编辑已经恢复。核对后再保存或放弃。":"");RefreshDraftAffordances();Find<Button>("NewMemoryButton").Content=HasDraft()?"继续编辑":"记一条";await LoadMemories();}
     async void PersonalClick(object? s,RoutedEventArgs e)=>await Run(async()=>{switching=true;Find<ListBox>("Projects").SelectedItem=null;switching=false;await SwitchScope(null);});
@@ -561,7 +583,7 @@ ShowEditor(false);project=next;switching=true;Find<ListBox>("Projects").Selected
         }catch{ /* 控件尚未就绪时跳过，不阻塞首屏 */ }
     }
     // 打开记录：依据与撤回状态按记录回显；旧服务缺字段时分别按“陈述 / 未撤回”处理。
-    void ApplyMemory(MemoryItem memory){Find<Button>("ReloadButton").IsVisible=false;selected=memory;origin=null;Set("TitleInput",memory.Title);Set("ContentInput",memory.Text("content"));Set("SourceInput",memory.Text("source"));Set("ConditionsInput",memory.Text("conditions"));SetKind(memory.Text("kind"));SetEvidence(memory.EvidenceType);UpdateEvidenceHint();Find<TextBlock>("EditorHeading").Text="查看与纠正";Find<TextBlock>("EvidenceLabel").Text=$"{memory.Summary}\n依据：{memory.EvidenceLabel}\n更新：{memory.Text("updated_at")}";SetRetractStatus(memory.IsRetracted?$"这条记录已撤回：{memory.RetractReason}"+$"\n撤回时间：{memory.RetractedAt}":"");Set("RetractReasonInput","");RefreshRetractActionButtons();Find<Button>("UndoButton").IsVisible=memory.Version>1;Find<Button>("PromoteButton").IsVisible=memory.Scope=="project";Find<TextBlock>("HistoryText").Text="";}
+    void ApplyMemory(MemoryItem memory){RefreshReassignRow(memory);Find<Button>("ReloadButton").IsVisible=false;selected=memory;origin=null;Set("TitleInput",memory.Title);Set("ContentInput",memory.Text("content"));Set("SourceInput",memory.Text("source"));Set("ConditionsInput",memory.Text("conditions"));SetKind(memory.Text("kind"));SetEvidence(memory.EvidenceType);UpdateEvidenceHint();Find<TextBlock>("EditorHeading").Text="查看与纠正";Find<TextBlock>("EvidenceLabel").Text=$"{memory.Summary}\n依据：{memory.EvidenceLabel}\n更新：{memory.Text("updated_at")}";SetRetractStatus(memory.IsRetracted?$"这条记录已撤回：{memory.RetractReason}"+$"\n撤回时间：{memory.RetractedAt}":"");Set("RetractReasonInput","");RefreshRetractActionButtons();Find<Button>("UndoButton").IsVisible=memory.Version>1;Find<Button>("PromoteButton").IsVisible=memory.Scope=="project";Find<TextBlock>("HistoryText").Text="";}
     async void SaveClick(object? s,RoutedEventArgs e)=>await Run(SaveCurrentAsync);
     // 保存当前编辑器对应 scope 的草稿；失败时抛出，由外层 Run 统一呈现冲突反馈。
     async Task SaveCurrentAsync(){

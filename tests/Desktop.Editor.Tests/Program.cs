@@ -681,6 +681,26 @@ try {
         Console.WriteLine("OK setup panel hands out ready-to-paste hook and one-line commands");
         Invoke("CloseSetupClick",null,new RoutedEventArgs());
     }
+    // P7：未归属收件箱里的记录必须能在桌面里归到项目，且是"新版本"而不是改写历史。
+    {
+        Post("api/v1/projects/inbox",new{});
+        var inboxRecord=Post("api/v1/memories",new{memory_scope="project",project_id="inbox",event_id=Guid.NewGuid().ToString(),kind="note",content="项目待确认：临时排查"})["memory"]!;
+        Invoke("ApplyMemory",new MemoryItem(inboxRecord.DeepClone()));
+        Invoke("ShowEditor",true);
+        Check(Control<StackPanel>("ReassignRow").IsVisible,"inbox record does not offer a move target");
+        var combo=Control<ComboBox>("ReassignTarget");
+        var targets=combo.Items.Cast<ProjectItem>().ToList();
+        Check(targets.Count>0&&targets.All(x=>!x.IsInbox),"move targets must exclude the inbox itself: "+string.Join(",",targets.Select(x=>x.Name)));
+        var target=targets[0];
+        combo.SelectedItem=target;
+        Click("ReassignClick");
+        var moved=Read(inboxRecord["id"]!.GetValue<string>());
+        Check(moved["project_id"]!.GetValue<string>()==target.Id,"the record was not moved: "+moved["project_id"]);
+        Check(moved["version"]!.GetValue<int>()==2,"a move must produce a new version, got "+moved["version"]);
+        Check(!Control<StackPanel>("ReassignRow").IsVisible,"the move row stays visible after the record moved");
+        Invoke("CloseEditorClick",null,new RoutedEventArgs());
+        Console.WriteLine("OK inbox records move to a project as a new version");
+    }
     Console.WriteLine($"PASS {checks} editor checks using real XAML controls + isolated HTTP service");
 } finally {
     window?.Close();host.StopOwned();
