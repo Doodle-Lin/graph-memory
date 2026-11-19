@@ -70,7 +70,7 @@ static class PathText {
 // P6-C：看板条目只做展示与跳转，不重新判断"活跃"——顺序、band 与是否过期都由服务端按记录算。
 public sealed record BoardCardItem(JsonNode Data){
     public string ProjectId{get{try{return Data["project"]!["id"]!.GetValue<string>();}catch{return "";}}}
-    public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();if(!(Data["review_required"]?.GetValue<bool>()??false))return name;return name.Contains("待确认")?name:name+"（待归类）";}catch{return "未命名项目";}}}
+    public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();if(!(Data["review_required"]?.GetValue<bool>()??false))return name;return name.Contains("待确认")?"未归属收件箱 · 待归类":name+"（待归类）";}catch{return "未命名项目";}}}
     public string NextStep{get{try{var steps=Data["next_steps"]!.AsArray();if(steps.Count==0)return "未记录下一步";var first="下一步："+steps[0]!["text"]!.GetValue<string>();return steps.Count>1?$"{first}（还有 {steps.Count-1} 项）":first;}catch{return "未记录下一步";}}}
     public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
     public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
@@ -130,6 +130,11 @@ public partial class MainWindow : Window {
     }
     // 全局面板（接入/数据）打开时收起首页那套标题、状态卡与搜索行，避免被读成"项目子页"。
     void SetHomeChrome(bool visible){Find<StackPanel>("ScopeHeader").IsVisible=visible;Find<Border>("AgentStatusCard").IsVisible=visible;Find<Grid>("SearchRow").IsVisible=visible;}
+    // 自动刷新：记录列表 + 左侧项目导航（收件箱是写入方按需创建的，不刷新就看不见）。
+    async Task RefreshQuietly(){
+        try{await LoadProjects();}catch{}
+        try{await LoadMemories();}catch{}
+    }
     bool checkingActivity;
     // 编辑器只需要范围标题作为上下文：状态卡与搜索行写作时没用，收起来让"保存"留在首屏。
     void SetUtilityChrome(bool visible){Find<Border>("AgentStatusCard").IsVisible=visible;Find<Grid>("SearchRow").IsVisible=visible;}
@@ -357,7 +362,7 @@ public partial class MainWindow : Window {
     void ShowListStatus(string text){Find<Border>("ListStatusPanel").IsVisible=true;Find<TextBlock>("ListStatus").Text=text;}
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
-    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();refreshTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();refreshTimer.Tick+=(_,_)=>{if(busy||!IsActive||HasDraft())return;_=LoadMemories();};Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();refreshTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
+    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();refreshTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();refreshTimer.Tick+=(_,_)=>{if(busy||!IsActive||HasDraft())return;_=RefreshQuietly();};Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();refreshTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
     async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();

@@ -41,7 +41,12 @@ public partial class MainWindow {
     internal string BuildOneLineCommand(){
         var script=OneLineScript();
         var target=string.IsNullOrWhiteSpace(serviceUrl)?"":" -ServiceUrl \"" + serviceUrl + "\"";
-        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Outcome \"<本次结论>\"{target}";
+        // Always state the working directory: attribution depends on it, and a command without it
+        // silently lands in the inbox when run from anywhere else.
+        var cwd=project is {IsUnbound:false}
+            ? " -Cwd \"" + PathText.Pretty(project.Directory) + "\""
+            : " -Cwd \"<项目的工作目录>\"";
+        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Outcome \"<本次结论>\"{cwd}{target}";
     }
     async void CopyHookCommandClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
         if(Clipboard==null)throw new InvalidOperationException("剪贴板不可用，请手动复制下方命令。");
