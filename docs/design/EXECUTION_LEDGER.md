@@ -471,3 +471,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 用一个假 cordis ctx 的模拟器（tests/simulate-dsh-plugin.mjs）验证插件的事件订阅与 spawn：三个事件都订阅成功，turn/end 触发的子进程 exit 0。但**子进程没有在隔离库里产生记录，也没写失败日志**，根因未定位；同一脚本用完全相同参数手动调用则能成功写入（隔离库 1 条）。结论：**插件路径端到端未证实**，README/DETAIL 已如实标注"未安装、未验证"，不列入 CI。
 - 过程中修掉两个真实缺陷：① graph-memory-hook.ps1 的 CLI 发现只认"脚本同目录 / artifacts\desktop / PATH"，从仓库 scripts/ 运行时找不到 CLI（失败只写 hook-failures），已改为同目录 → versions 最新版 → artifacts 各发布目录 → PATH；② 子进程 stdin 为 NUL 时 ReadToEnd() 可能永久阻塞，改为"只在未提供 -Outcome 且 stdin 重定向时读 stdin"。另再次踩到"编辑脚本丢失 UTF-8 BOM → Windows PowerShell 按 ANSI 解析报语法错"，四个脚本已统一校验 BOM。
 - 连续浸泡已启动：scripts/soak.ps1 -Minutes 360 -IntervalSeconds 15 -CrashEverySeconds 600（artifacts/soak-continuous），每 20 条做一次 export→verify→restore。当前进度：27 条记录、首次备份恢复校验通过（副本 20 条）。3 天仍需真实时间。
+
+## 2026-11-19 目标第十二轮：插件调查收口 + 浸泡状态工具
+
+- DSH 插件路径**收口为"未验证"**，并把这些天查到的边界写进 README：清单/补丁/locale/图标语法有效、index.js 可导入；假 cordis ctx 下三个事件都订阅成功、turn/end 确实 spawn 出 powershell（子进程 exit 0）；但**子进程在隔离库没有产生记录、也没写失败日志**，而同脚本同参数手动调用能写入。根因未定位，故不作为 CI 用例（先前提交的模拟器已删除，避免留下一个永远失败的文件）。
+- 期间修掉两个真实缺陷（已提交）：hook 脚本从仓库 scripts/ 运行时找不到 CLI（改为同目录→最新安装版本→发布目录→PATH）；detached 子进程 stdin 为 NUL 时 ReadToEnd 可能永久阻塞（改为仅在未提供 -Outcome 且 stdin 重定向时读取）。
+- 新增 scripts/soak-status.ps1：只读报告某次浸泡的 run、服务状态、记录数、崩溃次数与最后一次、备份次数与最新备份文件。实测当前长跑：**run 20261119-201150，服务 up，36 条记录，崩溃 1 次且自愈成功，备份 1 次（副本 20 条校验通过）**。
+- 如实记录吞吐偏差：设计为 15 秒一条，实测约 2 分 15 秒一条（80 分钟 36 条），因此 6 小时跑不出预期条数；原因是每次迭代实际耗时远高于设计值，未进一步定位。3 天连续使用仍未达成。

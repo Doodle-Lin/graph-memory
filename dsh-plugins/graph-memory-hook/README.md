@@ -29,6 +29,17 @@ Then set `hookScript` (and `serviceUrl` when the desktop uses a non-default addr
 configuration, run one DSH turn, and check the desktop board for the record. If no record appears,
 read the plugin's log output before assuming the shell command is wrong.
 
+## What has actually been verified
+
+- The bundle manifest, patch, locale JSON and icon are syntactically valid and `index.js` imports
+  cleanly under Node 24.
+- A fake cordis context confirms the plugin subscribes to `assistant/message`, `session/event` and
+  `turn/end`, and that `turn/end` spawns `powershell` with the expected arguments (the child exits 0).
+- **The spawned child did not produce a record in an isolated service, and wrote no failure entry,
+  while the same script with the same arguments writes correctly when invoked directly.** The root
+  cause is not known. Do not assume the plugin works because the child exits 0: the hook script
+  always exits 0 by design.
+
 ## Why it is not installed for you
 
 Installing a bundle changes this machine's DSH profile. That is your decision, not a side effect of
