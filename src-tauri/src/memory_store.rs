@@ -50,18 +50,20 @@ fn ensure_directory_free(
     if directory.is_empty() {
         return Ok(());
     }
-    if let Some(other) = db
+    if let Some((other, other_name)) = db
         .query_row(
-            "SELECT id FROM work_projects WHERE directory=?",
+            "SELECT id,name FROM work_projects WHERE directory=?",
             [directory],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()?
     {
         if Some(other.as_str()) != owner {
             return Err(ApiError(
                 409,
-                format!("directory is already bound to project {other}"),
+                format!(
+                    "directory is already bound to project {other} ({other_name}); unbind it there first"
+                ),
             ));
         }
     }

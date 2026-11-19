@@ -26,8 +26,17 @@ $ErrorActionPreference = 'Stop'
 function Resolve-Cli {
     if ($CliExe -and (Test-Path -LiteralPath $CliExe)) { return $CliExe }
     if ($env:GM_CLI_EXE -and (Test-Path -LiteralPath $env:GM_CLI_EXE)) { return $env:GM_CLI_EXE }
-    $installed = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions\0.4.0\graph-memory-cli.exe'
-    if (Test-Path -LiteralPath $installed) { return $installed }
+    # Use the newest installed version rather than a pinned one: after an upgrade the pinned path
+    # would silently keep calling the old CLI.
+    $versions = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions'
+    if (Test-Path -LiteralPath $versions) {
+        $candidate = Get-ChildItem -LiteralPath $versions -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'graph-memory-cli.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+        if ($candidate) { return $candidate }
+    }
     $beside = Join-Path $PSScriptRoot 'graph-memory-cli.exe'
     if (Test-Path -LiteralPath $beside) { return $beside }
     $packaged = Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts\desktop\graph-memory-cli.exe'
@@ -47,7 +56,11 @@ if (-not $HostName) {
                 else { 'shell' }
 }
 if (-not $Session) {
-    $Session = if ($env:DSH_SESSION_ID) { $env:DSH_SESSION_ID } else { 'adhoc-' + (Get-Date -Format 'yyyyMMdd-HHmmss') }
+    # Only a host that exports a session id can give us one; otherwise every run gets a distinct
+    # adhoc id, which means the same conclusion retried twice would produce two records.
+    $Session = if ($env:DSH_SESSION_ID) { $env:DSH_SESSION_ID }
+               elseif ($env:CLAUDE_SESSION_ID) { $env:CLAUDE_SESSION_ID }
+               else { 'adhoc-' + (Get-Date -Format 'yyyyMMdd-HHmmss') }
 }
 if (-not $Cwd) { $Cwd = (Get-Location).Path }
 

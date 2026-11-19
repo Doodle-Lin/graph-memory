@@ -51,14 +51,17 @@ MCP 是给模型用的协议；hook 是进程。`graph-memory-cli.exe` 走服务
 ## 验证这一条是否真的生效
 
 ```powershell
-# 1. 不看服务也能确认脚本能解析 transcript（不写库）
-Get-Content .\sample-hook.json -Raw | .\scripts\graph-memory-hook.ps1
+$cli = "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe"   # 换成你的安装目录
+$hook = "<仓库或安装目录>\scripts\graph-memory-hook.ps1"
 
-# 2. 直接演练一次写入（不写库），确认归属到哪个项目
-.\artifacts\desktop\graph-memory-cli.exe log --host claude-code --session demo --cwd . --outcome "演练" --dry-run
+# 1. 只解析、不写库：仓库自带 sample-claude-hook.json（合成 payload，不含真实内容）
+Get-Content .\scripts\sample-claude-hook.json -Raw | powershell -NoProfile -File $hook -DryRun
+
+# 2. 演练一次写入（--dry-run 只打印请求体），确认归属到哪个项目
+& $cli log --host claude-code --session demo --cwd . --outcome "演练" --dry-run
 
 # 3. 真写一条，然后在桌面"正在做"或记忆列表里确认
-.\artifacts\desktop\graph-memory-cli.exe log --host claude-code --session demo --cwd . --outcome "接入 hook 后第一条自动日志" --json
+& $cli log --host claude-code --session demo --cwd . --outcome "接入 hook 后第一条自动日志" --json
 ```
 
 失败排查：`%LOCALAPPDATA%\GraphMemory\hook-failures\<日期>.log` 会记录 CLI 退出码与 stderr 原文；hook 永远返回 0，所以"没报错"不等于"写成功"，要看这个文件或桌面里的记录。

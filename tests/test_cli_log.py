@@ -174,12 +174,16 @@ class CliLogTest(unittest.TestCase):
         self.assertIn(without, out)
         self.assertIn('no work directory', out)
         self.assertIn('e:/work/ids', out)
-        self.assertIn('inbox, needs review', out)
+        self.assertIn('inbox', out)
+        self.assertIn('待归类', out)
 
     def test_adopt_prints_everything_another_host_needs_and_writes_nothing(self):
         code, out, err = self.cli('adopt', '--host', 'codex', '--format', 'toml')
         self.assertEqual(code, 0, err)
         self.assertIn('[mcp_servers.graph_memory_v1]', out)
+        # TOML basic strings treat backslash as an escape, so a Windows path in double quotes is
+        # invalid TOML ("Unescaped '\'"). The block must use literal single-quoted strings.
+        self.assertIn("command = '", out)
         self.assertIn('GM_SERVICE_DIR', out)
         self.assertIn('mcp_server.exe', out)
         self.assertIn('kind=work_log', out)
@@ -210,6 +214,24 @@ class CliLogTest(unittest.TestCase):
         self.assertEqual(logs[0]['source'], 'codex:codex-1')
         self.assertEqual(logs[0]['work_log']['status'], 'blocked')
         self.assertEqual(logs[0]['work_log']['next_steps'], ['等测试库权限'])
+
+
+    def test_hook_script_dry_run_writes_nothing(self):
+        # The documentation's first check step claims it stores nothing; prove it.
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        if not shell:
+            self.skipTest('no PowerShell host available to exercise the hook script')
+        project = self.api('/api/v1/projects', {'name': 'Dry hook', 'directory': self.root.as_posix()})['id']
+        script = ROOT / 'scripts' / 'graph-memory-hook.ps1'
+        result = subprocess.run(
+            [shell, '-NoProfile', '-File', str(script),
+             '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX)),
+             '-HostName', 'claude-code', '-Outcome', '演练不写库', '-Cwd', str(self.root),
+             '-Session', 'dry-1', '-DryRun'],
+            capture_output=True, text=True, encoding='utf8', timeout=120, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('event_id', result.stdout, result.stdout)
+        self.assertEqual(self.work_logs(project)['memories'], [], 'dry run wrote a record')
 
 
 if __name__ == '__main__':

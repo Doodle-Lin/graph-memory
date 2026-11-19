@@ -31,6 +31,8 @@ graph-memory-cli.exe adopt --host <你的工具名> --format toml
 
 输出里的 `GM_SERVICE_DIR` 就是当前工作库目录。**一个机器上所有工具都必须指向同一个 `GM_SERVICE_DIR`**，否则各写各的库，看板只会看到其中一部分。
 
+本文里的两个占位符：`<安装目录>` = `%LOCALAPPDATA%\GraphMemory\versions\<版本>`（装有 `mcp_server.exe`、`graph-memory-service.exe`、`graph-memory-cli.exe`，升级脚本也会把两个 `.ps1` 放进来）；`<工作库目录>` = `%LOCALAPPDATA%\GraphMemory\workspace-v1`（可在桌面"数据备份与恢复"面板确认）。
+
 ### 2.2 MCP 配置
 
 JSON（Claude Code / 通用 `mcpServers`）：
@@ -82,7 +84,7 @@ Claude Code 的 `Stop` 事件会把 JSON 从 stdin 传进来，此时**不需要
 .\scripts\graph-memory-log.ps1 -Outcome "改完看板判定，并在真实库上验证" -Next "把写入固化","补归类入口"
 ```
 
-宿主、会话、工作目录都自动取：`DSH_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_HOME` 决定 `--host` 与 `--session`（都没有时用 `shell` + 时间戳），`cwd` 取当前目录，CLI 与工作库按安装目录与 `service.json` 自动发现。这是"Agent 自己就能接完"的最小形态——不需要 Graph Memory 为该宿主写适配。
+宿主、会话、工作目录都自动取：`DSH_SESSION_ID` → `--host dsh`、`CLAUDE_SESSION_ID` → `--host claude-code`，二者都给出 `--session`；只有 `CODEX_HOME` 时只推断 `--host codex`，**没有会话 id**（Codex 不导出），脚本会退回 `adhoc-<时间戳>`，此时同一结论重试会写成两条——这种情况请显式传 `-Session`。`cwd` 取当前目录，CLI 与工作库按安装目录与 `service.json` 自动发现。
 
 两个实测踩到的坑：
 - `powershell -File script.ps1 -Next a,b` 会把 `a,b` 绑成一个字符串，脚本会按逗号拆开；用 `& .\script.ps1 -Next a,b` 传数组也可以。
@@ -103,13 +105,13 @@ DSH / Codex / ZCode 的插件级事件尚未实现；**它们现在也能写记�
 ## 4. 自检清单
 
 ```powershell
-graph-memory-cli.exe projects                       # 列出真实项目 id；没有就先在桌面创建
-graph-memory-cli.exe log --host selftest --session s1 --outcome "接入自检" --cwd <目录> --dry-run
-graph-memory-cli.exe log --host selftest --session s1 --outcome "接入自检" --cwd <目录>
-graph-memory-cli.exe projects                       # 期望：能对上刚写入的项目（或 inbox）
+& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" projects   # 列出真实项目 id；没有就先在桌面创建
+& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" log --host selftest --session s1 --outcome "接入自检" --cwd <目录> --dry-run
+& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" log --host selftest --session s1 --outcome "接入自检" --cwd <目录>
+& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" projects   # 期望：目标项目存在且已绑定目录
 ```
 
-然后在桌面首页确认该项目的卡片出现，`band` 为"进行中/有待办/有更新"之一。**`--dry-run` 不写库**，可以先演练归属是否正确。
+`log` 成功时最后一行会打印 `saved work_log <id> project=<项目id> …`：拿这个 `project` 与 `projects` 的输出对照，就知道归属对不对。然后在桌面首页确认该项目的卡片出现，`band` 为"进行中/有待办/有更新"之一，来源显示 `来自 <宿主>（会话 …）`。**`--dry-run` 不写库**；`projects` 只列项目，不能用来判断"刚写的那条进了库"。
 
 ## 5. 失败与边界
 

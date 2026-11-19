@@ -12,6 +12,12 @@
     <PackageReference Include="Tomlyn" Version="0.19.0" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The setup panel hands out exact hook / one-line commands, so the scripts ship next to the
+         binaries instead of only living in the repository. -->
+    <None Include="../../scripts/graph-memory-hook.ps1" Link="graph-memory-hook.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../scripts/graph-memory-log.ps1" Link="graph-memory-log.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <Target Name="CopyMemoryService" AfterTargets="Build" Condition="Exists('../../src-tauri/target/debug/graph-memory-service.exe')">
     <Copy SourceFiles="../../src-tauri/target/debug/graph-memory-service.exe;../../src-tauri/target/debug/mcp_server.exe;../../src-tauri/target/debug/graph-memory-backup.exe;../../src-tauri/target/debug/graph-memory-cli.exe" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>

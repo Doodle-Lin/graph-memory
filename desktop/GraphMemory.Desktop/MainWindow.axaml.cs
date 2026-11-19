@@ -58,6 +58,15 @@ public static class EvidenceTags {
 public sealed record EvidenceOption(string Value,string Label){public override string ToString()=>Label;}
 // ComboBox 选项：Value 是写回服务端的原始 kind 字符串，Label 是人类可读文案（含自定义 kind）。
 public sealed record KindOption(string Value,string Label) { public override string ToString()=>Label; }
+static class PathText {
+    // 服务端为了唯一性把目录规范化成小写正斜杠；给人看时要还原成 Windows 习惯写法。
+    public static string Pretty(string path){
+        if(string.IsNullOrWhiteSpace(path))return "";
+        var text=path.Replace('/','\\');
+        if(text.Length>=2&&text[1]==':')text=char.ToUpperInvariant(text[0])+text[1..];
+        return text;
+    }
+}
 // P6-C：看板条目只做展示与跳转，不重新判断"活跃"——顺序、band 与是否过期都由服务端按记录算。
 public sealed record BoardCardItem(JsonNode Data){
     public string ProjectId{get{try{return Data["project"]!["id"]!.GetValue<string>();}catch{return "";}}}
@@ -77,7 +86,7 @@ public sealed record BoardCardItem(JsonNode Data){
     public string SourceLabel{get{try{if(string.IsNullOrWhiteSpace(SourceRaw))return "来源未声明";var parts=SourceRaw.Split(':',2);if(parts.Length==2&&parts[1].Length>0&&parts[0].Length<=24)return $"来自 {parts[0]}（会话 {BoardCardItem.ShortSession(parts[1])}）";return "来自 "+(SourceRaw.Length<=28?SourceRaw:SourceRaw[..28]+"…");}catch{return "来源未声明";}}}
     // 过期只在有 work_log 时才有意义：文案必须说清"未确认完成"，不能当成已完成。
     public string ActivityLabel=>Stale?BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"")+"，上次声明进行中、未确认完成":BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
-    public string Directory{get{try{return Data["project"]!["directory"]?.GetValue<string>()??"";}catch{return "";}}}
+    public string Directory{get{try{return PathText.Pretty(Data["project"]!["directory"]?.GetValue<string>()??"");}catch{return "";}}}
     public bool HasDirectory=>!string.IsNullOrWhiteSpace(Directory);
     // 未绑定目录不该是一个点不动的死按钮：按钮改成"绑定目录…"，点它就是给这个项目绑目录，
     // 绑完"继续"立刻可用。这比"禁用+提示"更能让用户往前走一步。
@@ -111,7 +120,7 @@ public partial class MainWindow : Window {
             var writes=entries.Where(x=>x!["tool"]!.GetValue<string>() is "memory_write" or "memory_update").Sum(x=>x!["successes"]!.GetValue<long>());
             Find<TextBlock>("AgentStatus").Text=entries.Count==0?"服务可用，尚未观察到 MCP 调用":$"已观察到 MCP 成功调用：检索 {reads} 次，写入 / 更新 {writes} 次";
             var latest=entries.FirstOrDefault();
-            Find<TextBlock>("AgentDetail").Text=latest==null?"首次接入一次，之后由 Agent 按任务检索和沉淀，无需逐次复制。":$"最近调用：{latest["tool"]}  {latest["last_at"]}  {(latest["last_ok"]!.GetValue<bool>()?"成功":"失败，请检查宿主工具错误")}。记录不代表 Agent 已采用结果。";
+            Find<TextBlock>("AgentDetail").Text=latest==null?"首次接入一次，之后由 Agent 按任务检索和沉淀，无需逐次复制。":$"最近调用：{latest["tool"]} · {BoardTime.Ago(latest["last_at"]?.GetValue<string>()??"")} · {(latest["last_ok"]!.GetValue<bool>()?"成功":"失败，请检查宿主工具错误")}。记录不代表 Agent 已采用结果。";
         }catch{Find<TextBlock>("AgentStatus").Text="接入状态暂不可用";Find<TextBlock>("AgentDetail").Text="请刷新或重试连接；未将服务可用推断为 Agent 已接入。";}
         finally{checkingActivity=false;}
     }
@@ -327,7 +336,7 @@ public partial class MainWindow : Window {
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
     public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();Closed+=(_,_)=>{activityTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
-    async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){bool conflict=e.Message.Contains("HTTP 409");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
+    async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();
         try{
@@ -344,8 +353,14 @@ public partial class MainWindow : Window {
         }
     });
     ServiceClient Api()=>client??throw new InvalidOperationException("服务尚未连接，请点击重新连接。");
-    async Task LoadProjects(){var response=await Api().GetAsync("api/v1/projects");switching=true;Find<ListBox>("Projects").ItemsSource=response["projects"]!.AsArray().Select(x=>new ProjectItem(x!["id"]!.GetValue<string>(),x["name"]!.GetValue<string>(),x["directory"]?.GetValue<string>()??"")).ToList();Find<ListBox>("Projects").SelectedItem=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==project?.Id);Find<ListBox>("Projects").IsVisible=response["projects"]!.AsArray().Count>0;Find<TextBlock>("ProjectHeading").IsVisible=Find<ListBox>("Projects").IsVisible;switching=false;}
+    async Task LoadProjects(){var response=await Api().GetAsync("api/v1/projects");switching=true;Find<ListBox>("Projects").ItemsSource=response["projects"]!.AsArray().Select(x=>new ProjectItem(x!["id"]!.GetValue<string>(),x["name"]!.GetValue<string>(),PathText.Pretty(x["directory"]?.GetValue<string>()??""))).ToList();Find<ListBox>("Projects").SelectedItem=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==project?.Id);Find<ListBox>("Projects").IsVisible=response["projects"]!.AsArray().Count>0;Find<TextBlock>("ProjectHeading").IsVisible=Find<ListBox>("Projects").IsVisible;switching=false;}
     void EmptyStateOff()=>Find<StackPanel>("EmptyState").IsVisible=false;
+    // 空态里直接给可点的下一步：把"添加项目"折叠区展开并聚焦，别让人自己去找。
+    void StartProjectClick(object? s,RoutedEventArgs e){
+        var expander=Find<Expander>("AddProjectExpander");
+        expander.IsExpanded=true;expander.BringIntoView();Find<TextBox>("ProjectName").Focus();
+        StatusMessage("填项目名称，选一个工作目录（绑定后 Agent 才能按目录自动归属记录），再点创建。");
+    }
     // P6-C：首页"正在做"列表。只读服务端投影；失败时显示原因并保持记忆列表可用，不静默留白。
     bool boardSwitching;
     async Task LoadBoard(){
@@ -363,6 +378,8 @@ public partial class MainWindow : Window {
             boardSwitching=false;
             Find<TextBlock>("BoardHint").IsVisible=false;
             Find<Border>("BoardPanel").IsVisible=cards.Count>0;
+            // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
+            Find<TextBlock>("BoardHeading").Text=project==null?"正在做（全部项目）":$"正在做（全部项目；当前选中：{project.Name}）";
             Find<TextBlock>("BoardCount").Text=cards.Count==0?"":total>cards.Count?$"另有 {total-cards.Count} 个未显示":$"{cards.Count} 个";
         }catch(Exception e){
             boardSwitching=false;
@@ -392,11 +409,14 @@ public partial class MainWindow : Window {
     }
     // 卡片上的"绑定目录…"：给指定项目绑定（不是当前项目），完成后刷新项目列表与看板。
     async Task BindProjectDirectoryFor(string projectId,string directory)=>await Run(async()=>{
-        await Api().PostAsync("api/v1/projects/bind",new{id=projectId,directory});
+        try{await Api().PostAsync("api/v1/projects/bind",new{id=projectId,directory});}
+        catch(InvalidOperationException e) when(e.Message.Contains("HTTP 409")){
+            throw new InvalidOperationException("这个目录已属于另一个项目，请先在那个项目里解除绑定，或换一个目录。",e);
+        }
         await LoadProjects();
         await LoadBoard();
         await LoadMemories();
-        StatusMessage($"已为该项目绑定工作目录：{directory}");
+        StatusMessage($"已为该项目绑定工作目录：{PathText.Pretty(directory)}");
     });
     // 点卡片=切到那个项目，不写入、不撤回任何记录；纠错仍然是用户的第二个显式动作。
     async void BoardItemChanged(object? s,SelectionChangedEventArgs e){
@@ -466,7 +486,7 @@ public partial class MainWindow : Window {
     }
     void ClearEditor(){Find<Button>("ReloadButton").IsVisible=false;selected=null;origin=null;eventId=Guid.NewGuid().ToString();lastRequest="";Set("TitleInput","");Set("ContentInput","");Set("SourceInput","");Set("ConditionsInput","");SetKind("note");SetEvidence(EvidenceTags.Statement);Find<TextBlock>("EditorHeading").Text=project==null?"记一条个人经验":"记录项目进展";UpdateEvidenceHint();Set("RetractReasonInput","");SetRetractStatus("");RefreshRetractActionButtons();Find<Button>("UndoButton").IsVisible=false;Find<Button>("PromoteButton").IsVisible=false;Find<TextBlock>("HistoryText").Text="";}
     async Task SwitchScope(ProjectItem? next){if(HasDraft())drafts[project?.Id??"personal"]=(Text("TitleInput"),Text("ContentInput"),Text("SourceInput"),Text("ConditionsInput"),SelectedEvidence(),selected,origin,SelectedKind(),eventId,lastRequest);else drafts.Remove(project?.Id??"personal");PersistDrafts();ShowEditor(false);
-ShowEditor(false);project=next;switching=true;Find<ListBox>("Projects").SelectedItem=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==next?.Id);switching=false;Find<Button>("PersonalButton").Classes.Set("scopeSelected",next==null);ClearEditor();Set("Query","");Find<Border>("ContextPanel").IsVisible=false;Find<TextBlock>("ScopeTitle").Text=next?.Name??"个人经验";Find<TextBlock>("ScopeHint").Text=next==null?"踩过的坑、学到的方法，不必属于某个项目。":"查看本项目记录与相关个人经验，其他项目事实不会混入。";Find<StackPanel>("ProjectDirectoryRow").IsVisible=next!=null;Find<TextBlock>("ProjectDirectoryText").Text=next==null?"":next.IsUnbound?"工作目录：未绑定 —— Agent 无法按目录自动归属本项目记录":"工作目录："+next.Directory;Find<Button>("BindDirectoryButton").Content=next!=null&&!next.IsUnbound?"更换目录…":"绑定目录…";Find<Button>("ClearDirectoryButton").IsVisible=next!=null&&!next.IsUnbound;if(drafts.TryGetValue(project?.Id??"personal",out var draft)){Set("TitleInput",draft.title);Set("ContentInput",draft.content);Set("SourceInput",draft.source);Set("ConditionsInput",draft.conditions);selected=draft.memory;origin=draft.origin;eventId=draft.eventId;lastRequest=draft.request;SetKind(draft.kind);SetEvidence(draft.evidence);UpdateEvidenceHint();Find<Button>("UndoButton").IsVisible=selected?.Version>1;Find<Button>("PromoteButton").IsVisible=selected?.Scope=="project";Find<TextBlock>("EditorHeading").Text=selected==null?"继续草稿":"继续纠正（保存时校验版本）";}SetDraftNotice(drafts.ContainsKey(project?.Id??"personal")?"这是上次未保存的草稿，未保存的编辑已经恢复。核对后再保存或放弃。":"");RefreshDraftAffordances();Find<Button>("NewMemoryButton").Content=HasDraft()?"继续编辑":"记一条";await LoadMemories();}
+ShowEditor(false);project=next;switching=true;Find<ListBox>("Projects").SelectedItem=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==next?.Id);switching=false;Find<Button>("PersonalButton").Classes.Set("scopeSelected",next==null);ClearEditor();Set("Query","");Find<Border>("ContextPanel").IsVisible=false;Find<TextBlock>("ScopeTitle").Text=next?.Name??"个人经验";Find<TextBlock>("ScopeHint").Text=next==null?"踩过的坑、学到的方法，不必属于某个项目。":"查看本项目记录与相关个人经验，其他项目事实不会混入。";Find<StackPanel>("ProjectDirectoryRow").IsVisible=next!=null;Find<TextBlock>("ProjectDirectoryText").Text=next==null?"":next.IsUnbound?"工作目录：未绑定 —— Agent 无法按目录自动归属本项目记录":"工作目录："+PathText.Pretty(next.Directory);Find<Button>("BindDirectoryButton").Content=next!=null&&!next.IsUnbound?"更换目录…":"绑定目录…";Find<Button>("ClearDirectoryButton").IsVisible=next!=null&&!next.IsUnbound;if(drafts.TryGetValue(project?.Id??"personal",out var draft)){Set("TitleInput",draft.title);Set("ContentInput",draft.content);Set("SourceInput",draft.source);Set("ConditionsInput",draft.conditions);selected=draft.memory;origin=draft.origin;eventId=draft.eventId;lastRequest=draft.request;SetKind(draft.kind);SetEvidence(draft.evidence);UpdateEvidenceHint();Find<Button>("UndoButton").IsVisible=selected?.Version>1;Find<Button>("PromoteButton").IsVisible=selected?.Scope=="project";Find<TextBlock>("EditorHeading").Text=selected==null?"继续草稿":"继续纠正（保存时校验版本）";}SetDraftNotice(drafts.ContainsKey(project?.Id??"personal")?"这是上次未保存的草稿，未保存的编辑已经恢复。核对后再保存或放弃。":"");RefreshDraftAffordances();Find<Button>("NewMemoryButton").Content=HasDraft()?"继续编辑":"记一条";await LoadMemories();}
     async void PersonalClick(object? s,RoutedEventArgs e)=>await Run(async()=>{switching=true;Find<ListBox>("Projects").SelectedItem=null;switching=false;await SwitchScope(null);});
     async void ProjectChanged(object? s,SelectionChangedEventArgs e){if(!switching&&Find<ListBox>("Projects").SelectedItem is ProjectItem item)await Run(()=>SwitchScope(item));}
     // P6-A：新建项目时可同时绑定工作目录。路径只交给服务端规范化（斜杠、大小写、尾部斜杠），
@@ -507,7 +527,7 @@ ShowEditor(false);project=next;switching=true;Find<ListBox>("Projects").Selected
         await LoadProjects();
         var next=Find<ListBox>("Projects").Items.Cast<ProjectItem>().First(x=>x.Id==id);
         await SwitchScope(next);
-        StatusMessage(next.IsUnbound?"已解除工作目录绑定；Agent 无法再按目录自动归属本项目记录。":$"已绑定工作目录：{next.Directory}");
+        StatusMessage(next.IsUnbound?"已解除工作目录绑定；Agent 无法再按目录自动归属本项目记录。":$"已绑定工作目录：{PathText.Pretty(next.Directory)}");
     });
     async void SearchClick(object? s,RoutedEventArgs e)=>await Run(async()=>{ShowEditor(false);await LoadMemories();});
     void NewClick(object? s,RoutedEventArgs e){if(busy)return;var restored=!HasDraft()&&ApplyDraftToEditor();if(!HasDraft())ClearEditor();ShowEditor(true);Find<Border>("ContextPanel").IsVisible=false;if(restored)_=CheckDraftBaselineAsync();Find<TextBox>("ContentInput").Focus();}

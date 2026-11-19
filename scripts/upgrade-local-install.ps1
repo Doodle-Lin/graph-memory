@@ -67,7 +67,8 @@ function Start-ManagedService {
     if (-not (Test-Path -LiteralPath $exe)) { Fail "missing $exe" }
     $before = (Get-ServiceInfo).instance_id
     Step "starting $(Split-Path $exe -Leaf) --data-dir $DataDir"
-    $process = Start-Process -FilePath $exe -ArgumentList @('--data-dir', ('"{0}"' -f $DataDir)) -PassThru -WindowStyle Hidden
+    $errFile = Join-Path $env:TEMP ("gm-service-" + [guid]::NewGuid().ToString('N') + ".err")
+    $process = Start-Process -FilePath $exe -ArgumentList @('--data-dir', ('"{0}"' -f $DataDir)) -PassThru -WindowStyle Hidden -RedirectStandardError $errFile
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline) {
         $info = Get-ServiceInfo
@@ -77,7 +78,11 @@ function Start-ManagedService {
                 if ($live.instance_id -eq $info.instance_id) { return $info }
             } catch { }
         }
-        if ($process.HasExited) { Fail "new service exited with code $($process.ExitCode)" }
+        if ($process.HasExited) {
+            $detail = ''
+            if (Test-Path -LiteralPath $errFile) { $detail = (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue) }
+            Fail "new service exited with code $($process.ExitCode): $($detail.Trim())"
+        }
         Start-Sleep -Milliseconds 200
     }
     Fail 'new service did not advertise itself within 25 s'
@@ -95,15 +100,34 @@ function Test-Endpoints($info) {
     if ($board.total_active -lt 1) { Fail 'board responded but no project is active; not calling this a successful upgrade' }
 }
 
+function Restore-Install([string]$fromDir) {
+    # Copy the saved files back *and* drop files the newer build added, otherwise the "restored"
+    # directory is a mixture of two builds.
+    Copy-Item -Path (Join-Path $fromDir 'install\*') -Destination $versionDir -Recurse -Force
+    $savedNames = @(Get-ChildItem -LiteralPath (Join-Path $fromDir 'install') -File | Select-Object -ExpandProperty Name)
+    $extra = Get-ChildItem -LiteralPath $versionDir -File | Where-Object { $savedNames -notcontains $_.Name }
+    foreach ($file in $extra) {
+        try { Remove-Item -LiteralPath $file.FullName -Force } catch { Step "could not remove $($file.Name): $($_.Exception.Message)" }
+    }
+    Step "restored $($savedNames.Count) file(s); removed $($extra.Count) file(s) that the newer build added"
+}
+
 if ($Rollback) {
+    # Only backups taken from this same version directory are candidates: picking "the newest p6-*"
+    # could restore one version's binaries into another directory.
     $saved = Get-ChildItem -Path (Split-Path $backupRoot -Parent) -Directory -Filter 'p6-*' |
-        Where-Object { Test-Path (Join-Path $_.FullName 'install') } | Sort-Object Name -Descending | Select-Object -First 1
-    if (-not $saved) { Fail 'no saved install copy found' }
-    Step "restoring the install from $($saved.FullName)\install"
+        Where-Object {
+            (Test-Path (Join-Path $_.FullName 'install')) -and
+            (Test-Path (Join-Path $_.FullName 'version.txt')) -and
+            ((Get-Content -LiteralPath (Join-Path $_.FullName 'version.txt') -Raw).Trim() -eq $Version)
+        } | Sort-Object Name -Descending | Select-Object -First 1
+    if (-not $saved) { Fail "no saved install copy for version $Version" }
+    Step "restoring the install from $($saved.FullName)"
     Stop-ProcessesFromInstall
-    Copy-Item -Path (Join-Path $saved.FullName 'install\*') -Destination $versionDir -Recurse -Force
+    Restore-Install $saved.FullName
     $info = Start-ManagedService
-    Step "rolled back; api=$($info.api_url)"
+    Test-Endpoints $info
+    Step "rolled back; service back at $($info.api_url) (pid $($info.pid))"
     exit 0
 }
 
@@ -157,12 +181,21 @@ foreach ($file in $sourceFiles) {
 if ($failures.Count -gt 0) {
     Step "replacement failed for $($failures.Count) file(s); restoring the saved install"
     $failures | ForEach-Object { Write-Host "    $_" }
-    Copy-Item -Path (Join-Path $backupRoot 'install\*') -Destination $versionDir -Recurse -Force -ErrorAction Continue
-    $info = Start-ManagedService
-    Fail "upgrade aborted and rolled back; service is back at $($info.api_url)"
+    Restore-Install $backupRoot
+    $restored = Start-ManagedService
+    Fail "upgrade aborted and rolled back; service is back at $($restored.api_url)"
 }
-$info = Start-ManagedService
-Test-Endpoints $info
+try {
+    $info = Start-ManagedService
+    Test-Endpoints $info
+} catch {
+    # A build that replaces fine but cannot start must not leave the machine with no service.
+    Step "new build did not come up: $($_.Exception.Message)"
+    Step 'restoring the saved install and restarting the previous service'
+    Restore-Install $backupRoot
+    $restored = Start-ManagedService
+    Fail "upgrade aborted and rolled back; service is back at $($restored.api_url)"
+}
 Write-Host ''
 Write-Host "UPGRADE OK: $($info.api_url) (pid $($info.pid))"
 Write-Host "snapshot: $snapshot"

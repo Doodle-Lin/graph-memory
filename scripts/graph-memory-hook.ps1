@@ -19,7 +19,10 @@ param(
     [string]$Session = '',
     [string]$Status = 'in_progress',
     [string[]]$Next = @(),
-    [string]$TranscriptPath = ''
+    [string]$TranscriptPath = '',
+    # Dry run prints what would be written and stores nothing; the documentation's first check
+    # step relies on this.
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,7 +62,9 @@ function Remove-Secrets([string]$Text) {
 function Get-LastAssistantText([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
     try {
-        $lines = Get-Content -LiteralPath $Path -Tail 200 -Encoding utf8
+        # @() keeps a single-line transcript an array; without it a one-line file becomes a string
+        # and $lines[0] would be its first character.
+        $lines = @(Get-Content -LiteralPath $Path -Tail 200 -Encoding utf8)
     } catch { return '' }
     for ($i = $lines.Count - 1; $i -ge 0; $i--) {
         $line = $lines[$i]
@@ -114,7 +119,9 @@ try {
     }
     $cliArgs = @('log', '--host', $hostKind, '--session', $session, '--cwd', $cwd, '--outcome', $summary, '--status', $Status)
     foreach ($step in $Next) { $cliArgs += @('--next', $step) }
+    if ($DryRun) { $cliArgs += '--dry-run' }
     $output = & $cli @cliArgs 2>&1
+    if ($DryRun) { $output | ForEach-Object { Write-Output $_ } }
     if ($LASTEXITCODE -ne 0) {
         Write-Failure "cli exit $LASTEXITCODE for host $hostKind session $session : $output"
     }

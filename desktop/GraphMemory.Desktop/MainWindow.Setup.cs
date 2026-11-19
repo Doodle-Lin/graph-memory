@@ -18,7 +18,7 @@ public partial class MainWindow {
         Find<TextBlock>("SetupStatus").Text="点击检测配置，确认接入位置。";
     }
     async void AgentSetupClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
-        ShowEditor(false);Find<Grid>("HomePanel").IsVisible=false;Find<Border>("SetupPanel").IsVisible=true;
+        ShowEditor(false);Find<Grid>("HomePanel").IsVisible=false;Find<Border>("SetupPanel").IsVisible=true;switching=true;Find<ListBox>("Projects").SelectedItem=null;switching=false;Find<Button>("PersonalButton").Classes.Set("scopeSelected",false);
         if(Find<ComboBox>("SetupTarget").ItemsSource==null) {
             setupInitializing=true;Find<ComboBox>("SetupTarget").ItemsSource=AgentSetupService.Targets();Find<ComboBox>("SetupTarget").SelectedIndex=0;setupInitializing=false;
             Set("SetupPath",((AgentTarget)Find<ComboBox>("SetupTarget").SelectedItem!).Path);
@@ -26,6 +26,37 @@ public partial class MainWindow {
         await InspectSetup();
     });
     void CloseSetupClick(object? s,RoutedEventArgs e){if(busy)return;Find<Border>("SetupPanel").IsVisible=false;Find<Grid>("HomePanel").IsVisible=true;}
+    // 桌面只把命令拼对；宿主的 hooks / 指令仍由用户自己贴——不替用户改宿主。
+    string HookHostName()=>(Find<ComboBox>("SetupTarget").SelectedItem as AgentTarget)?.Name switch{
+        "Claude Code"=>"claude-code","Codex"=>"codex","Hermes 命令行"=>"hermes","Hermes 桌面版"=>"hermes-desktop",_=>"shell"};
+    string HookScript()=>Path.Combine(AppContext.BaseDirectory,"graph-memory-hook.ps1");
+    string OneLineScript()=>Path.Combine(AppContext.BaseDirectory,"graph-memory-log.ps1");
+    internal string BuildHookCommand(){
+        var script=HookScript();
+        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -HostName {HookHostName()} -Outcome \"<本次结论>\" -Cwd \"<工作目录>\" -Session \"<会话标识>\"";
+    }
+    internal string BuildOneLineCommand(){
+        var script=OneLineScript();
+        return $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Outcome \"<本次结论>\"";
+    }
+    async void CopyHookCommandClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
+        if(Clipboard==null)throw new InvalidOperationException("剪贴板不可用，请手动复制下方命令。");
+        if(!File.Exists(HookScript()))throw new InvalidOperationException("安装目录里没有 graph-memory-hook.ps1，请使用完整安装目录；也可以用“复制一行式命令”。");
+        var text=BuildHookCommand();
+        await Clipboard.SetTextAsync(text);
+        Find<TextBlock>("HookHint").Text="已复制。放到宿主的回合结束事件里：Claude Code 用 Stop hook（payload 由 stdin 传入时可省略这些参数），其他工具在自己的收尾步骤里执行。桌面不会替你改宿主配置。";
+        ShowCopied("CopyHookCommandButton");
+        StatusMessage("hook 命令已复制；是否自动写入取决于宿主是否真的执行这条命令。");
+    });
+    async void CopyOneLineCommandClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
+        if(Clipboard==null)throw new InvalidOperationException("剪贴板不可用，请手动复制下方命令。");
+        if(!File.Exists(OneLineScript()))throw new InvalidOperationException("安装目录里没有 graph-memory-log.ps1，请使用完整安装目录。");
+        var text=BuildOneLineCommand();
+        await Clipboard.SetTextAsync(text);
+        Find<TextBlock>("HookHint").Text="已复制。这是最小写入命令：宿主、会话与工作目录会自动推断，只需填本次结论。适合 Codex、DSH、ZCode 或任何能执行命令的工具。";
+        ShowCopied("CopyOneLineCommandButton");
+        StatusMessage("一行式命令已复制。");
+    });
     async Task InspectSetup() {
         setupPlan=null;
         Find<Button>("InstallAgentButton").IsEnabled=false;Find<Button>("UndoSetupButton").IsEnabled=false;
@@ -35,7 +66,7 @@ public partial class MainWindow {
         if(!Equals(Find<ComboBox>("SetupTarget").SelectedItem,target)||Text("SetupPath")!=path)return;
         var plan=AgentSetupService.Inspect(target with {Path=path},Path.Combine(AppContext.BaseDirectory,"mcp_server.exe"),Path.Combine(AppContext.BaseDirectory,"graph-memory-service.exe"),info["data_dir"]!.GetValue<string>());
         setupPlan=plan;
-        Find<TextBlock>("SetupStatus").Text=!plan.Changed?"配置已就绪。宿主是否实际调用，请查看首页调用记录。":$"{(plan.Before==null?"将创建配置":"已找到配置，写入前自动备份")}。{(plan.Replaced.Length>0?$"将替换 {plan.Replaced.Length} 个旧记忆入口。":"将配置 Graph Memory v1。")}";
+        Find<TextBlock>("SetupStatus").Text=!plan.Changed?"配置已就绪。宿主是否实际调用，请查看首页调用记录。":$"{(plan.Before==null?"将创建配置":"已找到配置，写入前自动备份")}。{(plan.Replaced.Length>0?$"将替换 {plan.Replaced.Length} 个旧记忆入口。":"将写入 Graph Memory v1 的配置。")}";
         Find<Button>("InstallAgentButton").IsEnabled=plan.Changed;
         Find<Button>("UndoSetupButton").IsEnabled=AgentSetupService.LastReceipt(plan.Path)!=null;
     }

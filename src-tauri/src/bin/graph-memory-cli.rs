@@ -135,9 +135,9 @@ fn projects_command(args: &[String]) -> Result<i32, (i32, String)> {
         let name = project["name"].as_str().unwrap_or("-");
         let directory = project["directory"].as_str().unwrap_or("");
         let note = if id == graph_memory_lib::memory_store::INBOX_PROJECT_ID {
-            "inbox, needs review"
+            "inbox（待归类，需人工处理）"
         } else if directory.is_empty() {
-            "no work directory (attribution by cwd unavailable)"
+            "no work directory（未绑定工作目录，无法按目录归属）"
         } else {
             directory
         };
@@ -183,7 +183,10 @@ fn adopt_command(args: &[String]) -> Result<i32, (i32, String)> {
         .ok()
         .and_then(|r| r.json().ok())
         .unwrap_or(json!({}));
-    let data_dir = info["data_dir"].as_str().unwrap_or("<data-dir>");
+    let data_dir = info["data_dir"]
+        .as_str()
+        .unwrap_or("<data-dir>")
+        .replace("\\\\?\\", "");
     let here = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -192,9 +195,21 @@ fn adopt_command(args: &[String]) -> Result<i32, (i32, String)> {
     let mcp = format!("{here}\\mcp_server.exe");
     let service = format!("{here}\\graph-memory-service.exe");
     let hook = format!("{here}\\graph-memory-hook.ps1");
+    // TOML basic strings treat backslash as an escape, so a Windows path in double quotes is
+    // invalid TOML ("Unescaped '\'"). Literal strings keep backslashes as-is.
+    let toml_literal = |value: &str| -> String {
+        if value.contains('\'') {
+            format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+        } else {
+            format!("'{value}'")
+        }
+    };
     let mcp_block = if format == "toml" {
         format!(
-            "[mcp_servers.graph_memory_v1]\ncommand = \"{mcp}\"\n\n[mcp_servers.graph_memory_v1.env]\nGM_MEMORY_V1 = \"1\"\nGM_SERVICE_DIR = \"{data_dir}\"\nGM_SERVICE_EXE = \"{service}\"\n"
+            "[mcp_servers.graph_memory_v1]\ncommand = {}\n\n[mcp_servers.graph_memory_v1.env]\nGM_MEMORY_V1 = \"1\"\nGM_SERVICE_DIR = {}\nGM_SERVICE_EXE = {}\n",
+            toml_literal(&mcp),
+            toml_literal(&data_dir),
+            toml_literal(&service)
         )
     } else {
         serde_json::to_string_pretty(&json!({
@@ -209,13 +224,27 @@ fn adopt_command(args: &[String]) -> Result<i32, (i32, String)> {
     println!("### 2. 指令（加入该宿主的用户级或项目级 agent 指令）\n{ADOPTION_RULES}");
     println!("### 3. 自动写入（可选，宿主能执行命令时）");
     println!("powershell -NoProfile -ExecutionPolicy Bypass -File \"{hook}\" -HostName {host} -Outcome \"<本次结论>\" -Cwd \"<工作目录>\" -Session \"<会话标识>\"");
+    if !std::path::Path::new(&hook).exists() {
+        println!("（注意：本安装目录当前没有 graph-memory-hook.ps1。跑一次 scripts/upgrade-local-install.ps1 会把 scripts/*.ps1 一起装上；也可以直接用仓库里的同名脚本。）");
+        println!("更省事的一行式（打包在安装目录的 graph-memory-log.ps1）：");
+        println!("powershell -NoProfile -ExecutionPolicy Bypass -File \"{here}\\graph-memory-log.ps1\" -Outcome \"<本次结论>\"");
+    }
     println!();
     println!("### 4. 自检");
-    println!("graph-memory-cli.exe projects");
-    println!("graph-memory-cli.exe log --host {host} --session selftest --outcome \"接入自检\" --cwd <工作目录> --dry-run");
-    println!("graph-memory-cli.exe log --host {host} --session selftest --outcome \"接入自检\" --cwd <工作目录>");
+    println!("{here}\\graph-memory-cli.exe projects");
+    println!("{here}\\graph-memory-cli.exe log --host {host} --session selftest --outcome \"接入自检\" --cwd <工作目录> --dry-run");
+    println!("{here}\\graph-memory-cli.exe log --host {host} --session selftest --outcome \"接入自检\" --cwd <工作目录>");
     println!();
     println!("工作库：{data_dir}");
+    let projects = client
+        .get(format!("{base}/api/v1/projects"))
+        .send()
+        .ok()
+        .and_then(|r| r.json::<Value>().ok())
+        .unwrap_or(json!({}));
+    if projects["projects"].as_array().map_or(true, |p| p.is_empty()) {
+        println!("注意：工作库里还没有项目。请先在桌面创建项目并绑定工作目录，否则写入的日志都会进 inbox。");
+    }
     Ok(0)
 }
 
@@ -350,7 +379,8 @@ fn resolve_project(
             .send()
             .map_err(|e| (3, format!("memory service unavailable: {e}")))?;
         if !response.status().is_success() {
-            return Err((3, format!("cannot obtain the inbox project: {}", response.status())));
+            let status = response.status();
+            return Err((3, format!("cannot obtain the inbox project (POST {base}/api/v1/projects/inbox): {status}")));
         }
         let body: Value = response.json().unwrap_or(json!({}));
         let id = body["id"]
@@ -368,7 +398,8 @@ fn resolve_project(
         .send()
         .map_err(|e| (3, format!("memory service unavailable: {e}")))?;
     if !response.status().is_success() {
-        return Err((3, format!("attribution failed: {}", response.status())));
+        let status = response.status();
+        return Err((3, format!("attribution failed (POST {base}/api/v1/attribution, cwd={cwd}): {status}")));
     }
     let body: Value = response.json().unwrap_or(json!({}));
     match body["project"]["id"].as_str() {

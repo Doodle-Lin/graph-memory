@@ -591,14 +591,14 @@ try {
         var items=Control<ListBox>("Projects").Items.Cast<ProjectItem>().ToList();
         Check(items.Single(x=>x.Id==unbound).DisplayName.Contains("未绑定目录",StringComparison.Ordinal),"unbound project is not marked in the project list");
         Check(!items.Single(x=>x.Id==bound).IsUnbound,"project created with a directory is reported as unbound");
-        Check(items.Single(x=>x.Id==bound).Directory=="e:/work/p6a","desktop did not receive the normalized directory");
+        Check(items.Single(x=>x.Id==bound).Directory==@"E:\work\p6a","desktop did not show the bound directory as a Windows path: "+items.Single(x=>x.Id==bound).Directory);
         Complete((Task)Invoke("SwitchScope",items.Single(x=>x.Id==unbound))!);
         Check(Control<StackPanel>("ProjectDirectoryRow").IsVisible,"directory row is hidden for a selected project");
         Check(Control<TextBlock>("ProjectDirectoryText").Text!.Contains("未绑定"),"unbound project does not explain the consequence in the view");
         Check(!Control<Button>("ClearDirectoryButton").IsVisible,"unbound project offers an unbind action");
         Complete((Task)Invoke("BindProjectDirectory","E:\\work\\p6a2")!);
         Check(Dir(unbound)=="e:/work/p6a2","binding did not persist the normalized directory");
-        Check(Control<TextBlock>("ProjectDirectoryText").Text!.Contains("e:/work/p6a2"),"view did not refresh the bound directory");
+        Check(Control<TextBlock>("ProjectDirectoryText").Text!.Contains(@"E:\work\p6a2"),"view did not refresh the bound directory: "+Control<TextBlock>("ProjectDirectoryText").Text);
         Check(Control<Button>("ClearDirectoryButton").IsVisible,"bound project has no unbind action");
         // 抢占另一个项目已绑定的目录：服务端 409，两个项目的目录都不能变，状态栏要给出原因。
         Complete((Task)Invoke("BindProjectDirectory","E:\\work\\p6a")!);
@@ -654,6 +654,21 @@ try {
         Check(agentSource.SourceLabel.EndsWith("…"),"a long free-text source must be truncated: "+agentSource.SourceLabel);
         Check(agentSource.SourceRaw.Contains("HOST_COMPATIBILITY"),"the full source must stay available for the tooltip");
         Console.WriteLine("OK board offers 绑定目录… instead of a dead 继续 and truncates agent sources");
+    }
+    // 接入面板必须给出可直接粘贴的命令，而不是让用户自己拼路径和参数。
+    {
+        Invoke("AgentSetupClick",null,new RoutedEventArgs());
+        Pump(()=>!(bool)typeof(MainWindow).GetField("busy",flags)!.GetValue(window)!);
+        var hook=(string)Invoke("BuildHookCommand")!;
+        var oneLine=(string)Invoke("BuildOneLineCommand")!;
+        Check(hook.Contains("graph-memory-hook.ps1"),"hook command has no script path: "+hook);
+        Check(hook.Contains("-HostName claude-code"),"hook command does not name the selected host: "+hook);
+        Check(hook.Contains("-Outcome"),"hook command cannot carry a conclusion: "+hook);
+        Check(oneLine.Contains("graph-memory-log.ps1"),"one-line command has no script path: "+oneLine);
+        Check(oneLine.Contains("-Outcome"),"one-line command cannot carry a conclusion: "+oneLine);
+        Check(!hook.Contains("<data-dir>")&&!oneLine.Contains("<data-dir>"),"commands must not leak install placeholders");
+        Console.WriteLine("OK setup panel hands out ready-to-paste hook and one-line commands");
+        Invoke("CloseSetupClick",null,new RoutedEventArgs());
     }
     Console.WriteLine($"PASS {checks} editor checks using real XAML controls + isolated HTTP service");
 } finally {

@@ -379,3 +379,15 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 交互：看板"下一步"显示首条并标注"（还有 N 项）"，不再让人以为只有一条待办。
 - 视觉验证工具加固：capture-window.ps1在窗口最小化时先SW_RESTORE，并枚举该进程所有顶层窗口取最大者（MainWindowHandle曾指向初始化中的小窗口，报160x28）。真实安装重截图1176×819与916×659。
 - 边界：DSH仍无插件级turn/end事件，自动写入要靠会话按规范调用该脚本；未改用户任何宿主配置。未推送。
+
+## 2026-11-19 团队审计（易用性/接入/可靠性/视觉）与首轮修复
+
+四路只读审计并行（team tasks 1-4），全部结论带证据，未触碰真实库与用户进程：
+- 易用性（ux-audit）：P0-1 首页无整页滚动、看板把列表压成 0，默认 1160×780 看不到"最近记忆"，900×620 只剩 2 张卡；P0-2 接入/数据面板在最小窗口只剩按钮；P1 英文原文错误与 UTC 原始时间戳、所有 409 被解释成草稿冲突、"绑定工作目录"未解释为什么、首启空态没有"添加项目"、最小窗口侧栏输入框被压到约 60px；P2 Enter 不提交、标题重复、"数据备份与恢复"两个入口。
+- 接入（adopt-audit）：P0-1 dopt --format toml 输出非法 TOML（Windows 路径未转义）；P0-2 adopt 打印的 hook 路径在安装目录不存在；P0-3 HOOKS.md 引用不存在的 sample-hook.json 且声称"不写库"；P1 裸命令名不在 PATH、占位符未定义、log.ps1 硬编码 0.4.0 且把 CLAUDE_SESSION_ID/CODEX_HOME 说成能给会话、hook 无 DryRun、自检闭环不可验证。
+- 可靠性（reliability-audit）：双实例锁、kill 后重启、多客户端并发、export→verify→restore 逐表逐列一致、资源上限（1 MiB/32 KiB/64 并发/15 s）全部通过；升级脚本 D1 -Apply 新服务起不来时不回滚且无根因、D2 -Rollback 忽略版本会跨版本还原、D3 回滚不清理新版本独有文件且不验 board、D4 错误串缺端点/路径/项目名。
+- 视觉（visual-verify）：6 界面 × 2 尺寸全部到达（UIA InvokePattern），确认主内容列无顶层滚动导致 900×620 下"个人经验"不可达、备份面板"3. 恢复到新目录"不可见、编辑器"补充详情"被裁且滚动条仅 2px。
+
+本轮修复（均有测试或截图证据）：主内容列改为整页 ScrollViewer（各面板内部滚动加 MaxHeight，底部按钮随内容滚动不再覆盖）；看板标题与计数相邻并标注"（全部项目）"；目录显示还原成 Windows 路径；空态改为三个可点按钮（接入 Agent / 添加项目并绑定目录 / 记一条）并补"为什么需要绑目录"；侧栏工作目录输入框独占一行；409 只对"记录版本冲突"提示草稿，其余显示服务端原因，父目录冲突文案改为中文并点出占位；Agent 状态时间改为"33 分钟前"；adopt 的 TOML 改用字面量字符串、始终打印 hook 命令并在脚本缺失时给替代命令、CLI 错误带端点与路径、projects 说明改中文；hook 增加 -DryRun 与单行 transcript 修复；log.ps1 改为扫描 versions 取最新并支持 CLAUDE_SESSION_ID；新增 scripts/sample-claude-hook.json；升级脚本补 D1-D3（启动失败即回滚并打印 stderr、回滚按 version.txt 过滤、回滚清理多余文件并验 board）。
+- 验证：257 编辑器、71 Rust、8 HTTP/MCP、11 hook CLI、备份与工作日志套件全通过；修复后用 artifacts 构建连真实服务截图 artifacts/ux2-home-1176.png 与 ux2-home-900.png（整页滚动可见、4 张卡与"最近记忆"可达）。
+- 未做：Enter 提交、标题/入口去重、编辑器与备份面板的字段重排、Codex/DSH 插件级事件、会话级 resume。未推送。
