@@ -12,6 +12,8 @@ service.json 提供实例、协议、PID、URL、目录，客户端通过 GET /a
 
 work-memory.db 保存项目、project/personal 范围记忆、修订历史和幂等事件。v1 接口包括 projects、memories、search、context、memories/update、memories/undo、memories/history。更新校验 expected_version，创建要求 event_id。重复事件同内容重放原结果，不同内容报冲突。项目目录用 `POST /api/v1/projects/bind`（`{id,directory}`）：空目录即解除绑定，非空目录唯一，被占用时返回 409 且不改动任何一方；创建和绑定共用同一套规范化（去引号、反斜杠转正斜杠、去尾部斜杠、转小写），因此同一目录不会挂到两个项目上。
 
+归属判定用 `POST /api/v1/attribution`（`{cwd}`），只读、不建项目、不写记录：按已绑定目录做**最长前缀匹配**，且要求停在路径分隔符边界上（`e:/work/app` 不会匹配 `e:/work/app2`），返回 `matched`、`method`（`longest_directory_prefix` 或 `none`）、`project`、`candidates`（由具体到宽泛的候选目录）与 `inbox_id`；`cwd` 为空按 400 拒绝，不当作“匹配全部”。匹配不到时调用方用 `POST /api/v1/projects/inbox` 取得（必要时创建）固定项目 `inbox`（名称“未归属收件箱（项目待确认）”），并在正文写明“项目待确认”；该收件箱项目永不带工作目录，也不能被绑定目录（400）。
+
 无项目只返回个人经验；有项目只返回本项目与个人经验。上下文保留来源、条件、版本、原案例引用。复制时重新取最新数据。
 
 旧兼容接口使用 service-graph.db，不接触旧 graph.db 或旧全局端口文件。只开启必要的 health/stats/graph/recent/model_status/write/retrieve。新旧模型不自动互通。静态页面及未开放旧接口返回404。

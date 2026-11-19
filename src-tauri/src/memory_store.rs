@@ -68,6 +68,13 @@ fn ensure_directory_free(
     Ok(())
 }
 
+/// P6-B: reserved project that receives records whose working directory matched nothing.
+///
+/// A fixed id (not a uuid) is the only identification available without a new column, and the
+/// name states the doubt instead of hiding it. It never has a work directory of its own.
+pub const INBOX_PROJECT_ID: &str = "inbox";
+pub const INBOX_PROJECT_NAME: &str = "未归属收件箱（项目待确认）";
+
 /// P0-A3: the only accepted values for `evidence_type` (contract order preserved in the error).
 const EVIDENCE_TYPES: [&str; 4] = [
     "user_or_agent_statement",
@@ -301,6 +308,57 @@ impl MemoryStore {
             return Err(ApiError(404, "project not found".into()));
         }
         Ok(())
+    }
+    /// P6-B: resolve a working directory to the most specific bound project.
+    ///
+    /// Boundary aware: `e:/work/app` never matches `e:/work/app2`. The longest bound directory
+    /// wins, so nested projects resolve deterministically. No match returns `None`; callers must
+    /// route those records to the inbox instead of guessing a project.
+    fn match_project_by_cwd(&self, cwd: &str) -> ApiResult<Option<(String, String, String)>> {
+        let target = normalized_directory(cwd);
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let mut st = self
+            .db
+            .prepare("SELECT id,name,directory FROM work_projects WHERE directory<>''")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut best: Option<(String, String, String)> = None;
+        for row in rows {
+            let (id, name, directory) = row?;
+            let inside = target == directory || target.starts_with(&format!("{directory}/"));
+            if inside && best.as_ref().map_or(true, |b| directory.len() > b.2.len()) {
+                best = Some((id, name, directory));
+            }
+        }
+        Ok(best)
+    }
+    /// P6-B: every bound directory that contains `cwd`, most specific first. Read-only debug aid
+    /// so a wrong attribution can be explained instead of argued about.
+    fn matching_directories(&self, cwd: &str) -> ApiResult<Vec<String>> {
+        let target = normalized_directory(cwd);
+        if target.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self
+            .db
+            .prepare("SELECT directory FROM work_projects WHERE directory<>''")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        let mut found = Vec::new();
+        for row in rows {
+            let directory = row?;
+            if target == directory || target.starts_with(&format!("{directory}/")) {
+                found.push(directory);
+            }
+        }
+        found.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        Ok(found)
     }
     fn get(&self, id: &str) -> ApiResult<Memory> {
         let text = self
@@ -571,11 +629,18 @@ impl MemoryStore {
                 )?;
                 Ok(json!({"id":id,"name":name,"directory":directory,"existing":false}))
             }
-            // P6-A: bind or clear the work directory of an existing project. Agents cannot
+            // P6-B: bind or clear the work directory of an existing project. Agents cannot
             // guess a project id for a folder without this; `directory:""` unbinds on purpose.
             ("POST", "/api/v1/projects/bind") => {
                 let id = required(&body, "id")?;
                 let directory = normalized_directory(body["directory"].as_str().unwrap_or(""));
+                if id == INBOX_PROJECT_ID {
+                    return Err(ApiError(
+                        400,
+                        "the inbox project has no work directory; bind the folder to a real project instead"
+                            .into(),
+                    ));
+                }
                 self.project_exists(&id)?;
                 ensure_directory_free(&self.db, &directory, Some(&id))?;
                 self.db.execute(
@@ -583,6 +648,52 @@ impl MemoryStore {
                     params![directory, id],
                 )?;
                 Ok(json!({"id":id,"directory":directory,"bound":!directory.is_empty()}))
+            }
+            // P6-B: idempotent inbox for records whose folder matched nothing. Writers put
+            // "项目待确认" in the body; the record is never silently filed under a guess.
+            ("POST", "/api/v1/projects/inbox") => {
+                let exists = self
+                    .db
+                    .query_row(
+                        "SELECT 1 FROM work_projects WHERE id=?",
+                        [INBOX_PROJECT_ID],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .is_some();
+                if !exists {
+                    self.db.execute(
+                        "INSERT INTO work_projects VALUES(?,?,?,?)",
+                        params![INBOX_PROJECT_ID, INBOX_PROJECT_NAME, "", now()],
+                    )?;
+                }
+                Ok(json!({
+                    "id":INBOX_PROJECT_ID,
+                    "name":INBOX_PROJECT_NAME,
+                    "created":!exists,
+                    "needs_review":true,
+                }))
+            }
+            // P6-B: cwd -> project resolution for hooks and the future CLI. Read-only: this
+            // never creates a project, never guesses one, and never writes a record.
+            ("POST", "/api/v1/attribution") => {
+                let cwd = normalized_directory(body["cwd"].as_str().unwrap_or(""));
+                if cwd.is_empty() {
+                    return Err(ApiError(400, "cwd is required".into()));
+                }
+                let matched = self.match_project_by_cwd(&cwd)?;
+                let candidates = self.matching_directories(&cwd)?;
+                let project = matched.as_ref().map(|(id, name, directory)| {
+                    json!({"id":id,"name":name,"directory":directory})
+                });
+                Ok(json!({
+                    "cwd":cwd,
+                    "matched":matched.is_some(),
+                    "method":if matched.is_some() {"longest_directory_prefix"} else {"none"},
+                    "project":project,
+                    "candidates":candidates,
+                    "inbox_id":INBOX_PROJECT_ID,
+                }))
             }
             ("POST", "/api/v1/memories") => self.create(body),
             ("POST", "/api/v1/search") => self.search(&body),
@@ -2111,5 +2222,114 @@ mod tests {
         assert!(list
             .iter()
             .any(|p| p["id"] == alpha && p["directory"] == ""));
+    }
+
+    // P6-B: a folder resolves to the most specific bound project, never across a path boundary,
+    // and an unmatched folder resolves to nothing rather than to a guessed project.
+    #[test]
+    fn attribution_matches_longest_directory_prefix_and_never_guesses() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let app = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"App","directory":"E:\\Work\\App"}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let nested = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"Nested","directory":"e:/work/app/sub"}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let sibling = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"Sibling","directory":"e:/work/app2"}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // An unbound project must never win a match, however close its name looks.
+        store
+            .route("POST", "/api/v1/projects", json!({"name":"App"}))
+            .unwrap();
+
+        let resolve = |store: &mut MemoryStore, cwd: &str| -> Value {
+            store
+                .route("POST", "/api/v1/attribution", json!({"cwd":cwd}))
+                .unwrap()
+        };
+        assert_eq!(resolve(&mut store, "E:/Work/App")["project"]["id"], app);
+        assert_eq!(
+            resolve(&mut store, "e:\\work\\app\\src\\main.rs")["project"]["id"],
+            app
+        );
+        assert_eq!(resolve(&mut store, "E:\\WORK\\APP\\")["project"]["id"], app);
+        // `app2` shares a string prefix with `app` but not a path boundary.
+        assert_eq!(resolve(&mut store, "E:/Work/App2/x")["project"]["id"], sibling);
+        // The deeper binding wins, and the parent stays visible as a candidate.
+        let deep = resolve(&mut store, "e:/work/app/sub/deep/file.rs");
+        assert_eq!(deep["project"]["id"], nested);
+        assert_eq!(deep["project"]["directory"], "e:/work/app/sub");
+        assert_eq!(deep["candidates"].as_array().unwrap().len(), 2);
+        let unmatched = resolve(&mut store, "D:/elsewhere/repo");
+        assert_eq!(unmatched["matched"], false);
+        assert_eq!(unmatched["method"], "none");
+        assert!(unmatched["project"].is_null());
+        assert_eq!(unmatched["inbox_id"], INBOX_PROJECT_ID);
+        assert!(unmatched["candidates"].as_array().unwrap().is_empty());
+        // A blank cwd is a client error, not a match-everything request.
+        assert_eq!(
+            store
+                .route("POST", "/api/v1/attribution", json!({"cwd":"   "}))
+                .unwrap_err()
+                .0,
+            400
+        );
+
+        // The inbox is created once, keeps records addressable, and can never own a folder.
+        let first = store.route("POST", "/api/v1/projects/inbox", json!({})).unwrap();
+        assert_eq!(first["created"], true);
+        let second = store.route("POST", "/api/v1/projects/inbox", json!({})).unwrap();
+        assert_eq!(second["created"], false);
+        let listed = store.route("GET", "/api/v1/projects", json!({})).unwrap();
+        assert_eq!(
+            listed["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["id"] == INBOX_PROJECT_ID)
+                .count(),
+            1
+        );
+        assert_eq!(
+            store
+                .route(
+                    "POST",
+                    "/api/v1/projects/bind",
+                    json!({"id":INBOX_PROJECT_ID,"directory":"e:/work/app"})
+                )
+                .unwrap_err()
+                .0,
+            400
+        );
+        let filed = store
+            .route(
+                "POST",
+                "/api/v1/memories",
+                json!({"memory_scope":"project","project_id":INBOX_PROJECT_ID,"event_id":"inbox-1","content":"项目待确认：目录未匹配任何项目","kind":"note"}),
+            )
+            .unwrap();
+        assert_eq!(filed["memory"]["project_id"], INBOX_PROJECT_ID);
     }
 }

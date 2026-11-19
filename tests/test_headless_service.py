@@ -498,5 +498,81 @@ class ProtocolLimitsTest(unittest.TestCase):
         status,headers,_=self.raw(b'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
         self.assertEqual(status,200,headers)
 
+    def test_attribution_resolves_longest_prefix_and_files_inbox(self):
+        # P6-B: a folder must resolve to the most specific bound project over real HTTP, and a
+        # folder that matches nothing must resolve to nothing plus the inbox instead of a guess.
+        env = {k:v for k,v in os.environ.items() if not k.startswith('GM_')}
+        with tempfile.TemporaryDirectory(prefix='gm-attribution-') as folder:
+            cwd = Path(folder)
+            data = cwd / 'isolated'
+            process = subprocess.Popen([str(BIN / ('graph-memory-service'+SUFFIX)), '--data-dir',str(data)], cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=FLAGS)
+            try:
+                deadline = time.monotonic()+15
+                info = None
+                while time.monotonic()<deadline:
+                    if process.poll() is not None:
+                        self.fail(process.communicate()[1].decode(errors='replace'))
+                    try:
+                        info = json.loads((data/'service.json').read_text())
+                        break
+                    except (OSError,ValueError):
+                        time.sleep(.05)
+                self.assertIsNotNone(info,'service did not advertise itself')
+                def api(path,body=None):
+                    request = urllib.request.Request(info['api_url']+path,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json'})
+                    with urllib.request.urlopen(request,timeout=3) as response:
+                        return json.load(response)
+                def project(name,directory=None):
+                    body={'name':name}
+                    if directory is not None: body['directory']=directory
+                    return api('/api/v1/projects',body)['id']
+                app=project('App','E:\\Work\\App')
+                nested=project('Nested','e:/work/app/sub')
+                sibling=project('Sibling','e:/work/app2')
+                project('App')   # same name, no directory: it must never win a match
+                cases=[
+                    ('E:/Work/App',app),('e:/work/app',app),('E:\\Work\\App\\',app),
+                    ('e:/work/app/src',app),('e:/work/app/src/deep/main.rs',app),
+                    ('E:/WORK/APP/Docs',app),('e:/work/app/node_modules',app),
+                    ('e:/work/app/sub',nested),('e:/work/app/sub/x',nested),
+                    ('E:\\Work\\App\\Sub\\deep',nested),('e:/work/app/sub/a/b/c',nested),
+                    ('e:/work/app2',sibling),('E:/Work/App2/x',sibling),
+                    ('e:/work/app2/deep',sibling),('e:/work/app20',None),
+                    ('e:/work/appx',None),('e:/other/repo',None),('D:/elsewhere',None),
+                    ('e:/work',None),('e:/',None),
+                ]
+                mismatches=[]
+                for workdir,expected in cases:
+                    got=api('/api/v1/attribution',{'cwd':workdir})
+                    matched=got['project']['id'] if got['matched'] else None
+                    if matched!=expected:
+                        mismatches.append((workdir,matched,expected))
+                self.assertFalse(mismatches,'attribution mismatches: %r'%(mismatches,))
+                self.assertGreaterEqual(len(cases)-len(mismatches),18)
+                deep=api('/api/v1/attribution',{'cwd':'e:/work/app/sub/deep/x'})
+                self.assertEqual(deep['method'],'longest_directory_prefix')
+                self.assertEqual(deep['candidates'],['e:/work/app/sub','e:/work/app'])
+                unmatched=api('/api/v1/attribution',{'cwd':'D:/elsewhere'})
+                self.assertEqual((unmatched['matched'],unmatched['method'],unmatched['project'],unmatched['candidates']),(False,'none',None,[]))
+                self.assertEqual(unmatched['inbox_id'],'inbox')
+                with self.assertRaises(urllib.error.HTTPError) as blank:
+                    api('/api/v1/attribution',{'cwd':'  '})
+                self.assertEqual(blank.exception.code,400)
+                # The inbox is created once, stays addressable, and can never own a directory.
+                first=api('/api/v1/projects/inbox',{})
+                self.assertEqual((first['id'],first['created'],first['needs_review']),('inbox',True,True))
+                self.assertFalse(api('/api/v1/projects/inbox',{})['created'])
+                rows=[p for p in api('/api/v1/projects')['projects'] if p['id']=='inbox']
+                self.assertEqual((len(rows),rows[0]['directory']),(1,''))
+                with self.assertRaises(urllib.error.HTTPError) as bind_inbox:
+                    api('/api/v1/projects/bind',{'id':'inbox','directory':'e:/work/app'})
+                self.assertEqual(bind_inbox.exception.code,400)
+                filed=api('/api/v1/memories',{'memory_scope':'project','project_id':'inbox','event_id':'inbox-1','kind':'note','content':'项目待确认：目录未匹配任何项目'})['memory']
+                self.assertEqual(filed['project_id'],'inbox')
+                self.assertIn('项目待确认',api('/api/v1/context',{'project_id':'inbox','query':''})['text'])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
 if __name__=='__main__':
     unittest.main()
