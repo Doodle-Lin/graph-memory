@@ -28,6 +28,7 @@
 ./scripts/upgrade-local-install.ps1            # 演练：先导出并校验工作库快照、备份整份安装目录
 ./scripts/upgrade-local-install.ps1 -Apply     # 停服务与占用安装目录的进程 → 替换文件 → 重启 → 校验 board 端点
 ./scripts/upgrade-local-install.ps1 -Rollback  # 用最近一次备份还原并重启
+./scripts/rollback-drill.ps1                   # 在临时目录里走一遍 apply→rollback→校验，不碰真实安装
 ```
 
 安装目录（`%LOCALAPPDATA%\GraphMemory\versions\<版本>`）被现有 MCP 配置直接引用，因此**原地替换**，不改写任何宿主配置。升级前会导出并校验快照；替换失败会自动还原并重启旧服务。会停掉从安装目录启动的 `mcp_server.exe`（它们锁住 .exe）——宿主会在下一次工具调用时重新拉起，期间该次调用会失败。

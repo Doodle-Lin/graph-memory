@@ -67,8 +67,12 @@ function Start-ManagedService {
     if (-not (Test-Path -LiteralPath $exe)) { Fail "missing $exe" }
     $before = (Get-ServiceInfo).instance_id
     Step "starting $(Split-Path $exe -Leaf) --data-dir $DataDir"
-    $errFile = Join-Path $env:TEMP ("gm-service-" + [guid]::NewGuid().ToString('N') + ".err")
-    $process = Start-Process -FilePath $exe -ArgumentList @('--data-dir', ('"{0}"' -f $DataDir)) -PassThru -WindowStyle Hidden -RedirectStandardError $errFile
+    $errFile = Join-Path $env:TEMP ("gm-service-" + [guid]::NewGuid().ToString('N') + ".log")
+    # Start the service through cmd with file redirection. PowerShell's own -RedirectStandardOutput
+    # creates a pipe that the service keeps open, and PowerShell then blocks at exit waiting for it
+    # — which is what made this script appear to hang after a successful upgrade.
+    $command = '/c ""' + $exe + '" --data-dir "' + $DataDir + '" > "' + $errFile + '" 2>&1"'
+    $process = Start-Process -FilePath 'cmd.exe' -ArgumentList $command -PassThru -WindowStyle Hidden
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline) {
         $info = Get-ServiceInfo
@@ -181,6 +185,7 @@ foreach ($file in $sourceFiles) {
 if ($failures.Count -gt 0) {
     Step "replacement failed for $($failures.Count) file(s); restoring the saved install"
     $failures | ForEach-Object { Write-Host "    $_" }
+    Stop-ProcessesFromInstall
     Restore-Install $backupRoot
     $restored = Start-ManagedService
     Fail "upgrade aborted and rolled back; service is back at $($restored.api_url)"
@@ -192,6 +197,8 @@ try {
     # A build that replaces fine but cannot start must not leave the machine with no service.
     Step "new build did not come up: $($_.Exception.Message)"
     Step 'restoring the saved install and restarting the previous service'
+    # The half-started new service can still hold the .exe files; release them before copying back.
+    Stop-ProcessesFromInstall
     Restore-Install $backupRoot
     $restored = Start-ManagedService
     Fail "upgrade aborted and rolled back; service is back at $($restored.api_url)"

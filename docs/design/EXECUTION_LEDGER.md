@@ -417,3 +417,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 文档：HEADLESS_SERVICE 增补端点契约；desktop/README 增补"移到该项目"的行为与边界。
 - 未做：Codex/DSH 插件级事件、会话级 resume、3 天浸泡与回滚复演（下一步）。
 - 回滚复演（目标④）：写了 artifacts/rollback-drill.ps1（把 LOCALAPPDATA 重定向到临时目录，apply→校验→rollback→校验，含"不该选中其它版本的备份"负例），但首次运行超过 10 分钟未产出结论即中止，临时目录与服务已清理，真实安装未受影响。**结论：回滚路径仍属未验证**，脚本本身待排查（下一步加逐步骤日志定位卡点），不把"脚本写过"当作通过。
+
+## 2026-11-19 目标第五轮：回滚演练通过（并修掉"升级成功却像卡死"的真 bug）
+
+- 定位并修复：升级脚本用 Start-Process -RedirectStandardOutput/-Error 启动服务时，PowerShell 会为子进程建管道，脚本退出时**等管道关闭**——而服务不会自行退出，于是"升级已成功但命令迟迟不返回"（我前两轮两次判为"卡住"，就是这个）。改为通过 cmd /c "... > log 2>&1" 启动服务，PowerShell 不再是管道所有者。
+- 新增 scripts/rollback-drill.ps1：把 LOCALAPPDATA 重定向到临时树，依次跑 演练→apply→rollback，并把结果与日志逐条断言（含"回滚不得选中其它版本的备份"负例）。实测 **19 秒跑完、9 项全 PASS**：dry-run 不替换文件 / apply 成功 / apply 校验到活跃看板 / apply 替换了构建 / rollback 成功 / 忽略 9.9.9 版本备份 / 还原到旧构建 / 保留标记文件 / rollback 后看板校验通过。
+- 已接入 scripts/test-windows.ps1（用发布目录 rtifacts/ci-desktop 作为源），回滚路径从此是 CI 门槛而不是一次性手测。README 升级小节列出该命令。
+- 目标④另一项"备份恢复"此前已由可靠性审计实测通过（5 表逐表逐行逐列一致，非空/不存在/截断均被拒）。**仍缺**：3 天连续浸泡、首次使用计时（①）、Codex/DSH 插件级事件（②）。

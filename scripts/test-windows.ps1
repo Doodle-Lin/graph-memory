@@ -125,6 +125,11 @@ try {
         throw "Editor suite did not complete successfully (exit $editorExit)"
     }
 
+    # Upgrade and rollback are release-critical and were unverified until this drill existed; it
+    # runs against a throwaway LOCALAPPDATA tree, never the real install.
+    Invoke-Native -Label 'Upgrade and rollback drill' -FilePath 'powershell' -CommandArgs @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/rollback-drill.ps1', '-SourceDir', $publishDir
+    )
     # Deterministic visual evidence: the real window is rendered headless at both client sizes and
     # every frame must be produced, so a layout regression that hides a control fails here.
     Invoke-Native -Label 'Build visual harness' -FilePath $Dotnet -CommandArgs @(
