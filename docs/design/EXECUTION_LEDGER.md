@@ -464,3 +464,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 复测又指出三处残留，本轮一并修掉：① 一行式命令没有 -Cwd、界面也没说"必须在绑定目录里跑"→ 命令现在自动带上当前项目的工作目录（未绑定则保留占位符提示）；② 左侧项目/收件箱导航不随自动刷新更新 → 轮询同时刷新项目列表；③ 收件箱在侧栏与卡片上叫法不一致 → 统一为"未归属收件箱 · 待归类"。
 - 复测给出的等价人工耗时：服务+应用起动 2.5s、建项目 ~3s、取命令 ~5s、执行 0.8s、等自动出现 ≤5s，**约 20 秒**（原始 wall time 2 分 37 秒里约 2 分钟是 agent 自己的截图/读图往返）。这是 agent 代理值，不是真人计时，但已远低于 10 分钟门槛。
 - 验证：266 编辑器（连跑两次）、10 帧视觉、首次使用 1.43s；新构建已安装到用户机器（board 校验 4 个项目）。
+
+## 2026-11-19 目标第十一轮：DSH 插件（源码就绪，端到端未证实）+ 连续浸泡起步
+
+- 新增 dsh-plugins/graph-memory-hook（bundle 清单 / cordis.patch.yml / index.js / locale en+zh / DETAIL.md / icon / README）：订阅 assistant/message 与 turn/end，回合结束时以 detached 子进程调用 graph-memory-hook.ps1（-HostName dsh、会话、cwd、结论、-ServiceUrl），带超时与 unref，失败只记日志不影响回合。**未安装到 profile**——那会改用户 DSH 配置，应由用户决定。
+- 用一个假 cordis ctx 的模拟器（tests/simulate-dsh-plugin.mjs）验证插件的事件订阅与 spawn：三个事件都订阅成功，turn/end 触发的子进程 exit 0。但**子进程没有在隔离库里产生记录，也没写失败日志**，根因未定位；同一脚本用完全相同参数手动调用则能成功写入（隔离库 1 条）。结论：**插件路径端到端未证实**，README/DETAIL 已如实标注"未安装、未验证"，不列入 CI。
+- 过程中修掉两个真实缺陷：① graph-memory-hook.ps1 的 CLI 发现只认"脚本同目录 / artifacts\desktop / PATH"，从仓库 scripts/ 运行时找不到 CLI（失败只写 hook-failures），已改为同目录 → versions 最新版 → artifacts 各发布目录 → PATH；② 子进程 stdin 为 NUL 时 ReadToEnd() 可能永久阻塞，改为"只在未提供 -Outcome 且 stdin 重定向时读 stdin"。另再次踩到"编辑脚本丢失 UTF-8 BOM → Windows PowerShell 按 ANSI 解析报语法错"，四个脚本已统一校验 BOM。
+- 连续浸泡已启动：scripts/soak.ps1 -Minutes 360 -IntervalSeconds 15 -CrashEverySeconds 600（artifacts/soak-continuous），每 20 条做一次 export→verify→restore。当前进度：27 条记录、首次备份恢复校验通过（副本 20 条）。3 天仍需真实时间。

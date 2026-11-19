@@ -1,0 +1,10 @@
+# Inserts the Graph Memory hook plugin. Override `config` in your own patch layer;
+# `hookScript` and `serviceUrl` must point at this machine's install and service.
+- insert:
+    - id: graph-memory-hook
+      name: '@local/graph-memory-hook'
+      config:
+        hookScript: ''
+        serviceUrl: ''
+        minChars: 24
+        timeoutSeconds: 20

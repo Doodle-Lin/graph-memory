@@ -41,10 +41,22 @@ function Write-Failure([string]$Message) {
 function Resolve-Cli {
     if ($CliExe -and (Test-Path -LiteralPath $CliExe)) { return $CliExe }
     if ($env:GM_CLI_EXE -and (Test-Path -LiteralPath $env:GM_CLI_EXE)) { return $env:GM_CLI_EXE }
+    # Installed layout: the CLI sits next to this script.
     $beside = Join-Path $PSScriptRoot 'graph-memory-cli.exe'
     if (Test-Path -LiteralPath $beside) { return $beside }
-    $packaged = Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts\desktop\graph-memory-cli.exe'
-    if (Test-Path -LiteralPath $packaged) { return $packaged }
+    # Repository layout: the script lives in scripts/, so look at the newest installed version and
+    # at the published build instead of assuming one pinned path.
+    $versions = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions'
+    if (Test-Path -LiteralPath $versions) {
+        $candidate = Get-ChildItem -LiteralPath $versions -Directory | Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'graph-memory-cli.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($candidate) { return $candidate }
+    }
+    foreach ($name in @('desktop-p6a', 'desktop', 'ci-desktop')) {
+        $packaged = Join-Path (Join-Path (Split-Path $PSScriptRoot -Parent) "artifacts\$name") 'graph-memory-cli.exe'
+        if (Test-Path -LiteralPath $packaged) { return $packaged }
+    }
     $found = Get-Command 'graph-memory-cli' -ErrorAction SilentlyContinue
     if ($found) { return $found.Source }
     return ''
@@ -91,7 +103,9 @@ try {
     # friends instead. Only read stdin when it is actually redirected, otherwise a manual run would
     # hang waiting for input.
     $payload = $null
-    if ([Console]::IsInputRedirected) {
+    # Only read stdin when the caller did not pass -Outcome: a detached child (for example a DSH
+    # plugin spawning this script) gets NUL on stdin, and ReadToEnd() there can block forever.
+    if ([Console]::IsInputRedirected -and -not $Outcome) {
         $raw = [Console]::In.ReadToEnd()
         if ($raw.Trim()) {
             try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { Write-Failure "unreadable hook payload: $($_.Exception.Message)" }
