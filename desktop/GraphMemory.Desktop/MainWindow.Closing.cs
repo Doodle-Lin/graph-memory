@@ -28,7 +28,7 @@ public partial class MainWindow {
     int PendingDraftCount(){SnapshotCurrentDraft();return drafts.Count;}
     ProjectItem? ProjectFor(string id){
         if(id=="personal")return null;
-        return Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==id)??new ProjectItem(id,id);
+        return Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==id)??new ProjectItem(id,id,"");
     }
     void SetShellEnabled(bool enabled){Find<Border>("HeaderBar").IsEnabled=enabled;Find<Grid>("MainContent").IsEnabled=enabled;}
     void SetClosePromptButtons(bool enabled){Find<Button>("SaveAndCloseButton").IsEnabled=enabled;Find<Button>("DiscardAndCloseButton").IsEnabled=enabled;Find<Button>("CancelCloseButton").IsEnabled=enabled;}

@@ -27,6 +27,46 @@ fn required(body: &Value, key: &str) -> ApiResult<String> {
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
+/// P6-A: single normalization for a project work directory.
+///
+/// Creation, binding and (later) cwd matching must agree byte-for-byte, otherwise the same
+/// folder can be attached to two projects and attribution silently picks one of them.
+/// Empty means "unbound" and is always allowed; only bound directories are unique.
+fn normalized_directory(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches('"')
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+/// P6-A: normalize then reject a second project claiming an already bound directory.
+fn ensure_directory_free(
+    db: &Connection,
+    directory: &str,
+    owner: Option<&str>,
+) -> ApiResult<()> {
+    if directory.is_empty() {
+        return Ok(());
+    }
+    if let Some(other) = db
+        .query_row(
+            "SELECT id FROM work_projects WHERE directory=?",
+            [directory],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        if Some(other.as_str()) != owner {
+            return Err(ApiError(
+                409,
+                format!("directory is already bound to project {other}"),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// P0-A3: the only accepted values for `evidence_type` (contract order preserved in the error).
 const EVIDENCE_TYPES: [&str; 4] = [
@@ -510,13 +550,7 @@ impl MemoryStore {
             }
             ("POST", "/api/v1/projects") => {
                 let name = required(&body, "name")?;
-                let directory = body["directory"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim()
-                    .replace('\\', "/")
-                    .trim_end_matches('/')
-                    .to_lowercase();
+                let directory = normalized_directory(body["directory"].as_str().unwrap_or(""));
                 if !directory.is_empty() {
                     if let Some(id) = self
                         .db
@@ -536,6 +570,19 @@ impl MemoryStore {
                     params![id, name, directory, now()],
                 )?;
                 Ok(json!({"id":id,"name":name,"directory":directory,"existing":false}))
+            }
+            // P6-A: bind or clear the work directory of an existing project. Agents cannot
+            // guess a project id for a folder without this; `directory:""` unbinds on purpose.
+            ("POST", "/api/v1/projects/bind") => {
+                let id = required(&body, "id")?;
+                let directory = normalized_directory(body["directory"].as_str().unwrap_or(""));
+                self.project_exists(&id)?;
+                ensure_directory_free(&self.db, &directory, Some(&id))?;
+                self.db.execute(
+                    "UPDATE work_projects SET directory=? WHERE id=?",
+                    params![directory, id],
+                )?;
+                Ok(json!({"id":id,"directory":directory,"bound":!directory.is_empty()}))
             }
             ("POST", "/api/v1/memories") => self.create(body),
             ("POST", "/api/v1/search") => self.search(&body),
@@ -1969,5 +2016,100 @@ mod tests {
             .unwrap_err();
         assert_eq!((stale.0, stale.1.as_str()), (400, "memory is not retracted"));
         assert_eq!(store.get(&id).unwrap().version, 4);
+    }
+
+    // P6-A: a project can exist without a directory, be bound later, and only one project may
+    // claim a given directory. Creation and binding must normalize a path identically.
+    #[test]
+    fn project_directory_binding_is_normalized_unique_and_clearable() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let alpha = store
+            .route("POST", "/api/v1/projects", json!({"name":"Alpha"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            store.route("GET", "/api/v1/projects", json!({})).unwrap()["projects"][0]["directory"],
+            ""
+        );
+
+        // Created with a quoted Windows path: stored normalized (forward slashes, lower case,
+        // no trailing separator) so a later cwd comparison can match it.
+        let beta = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"Beta","directory":"  \"E:\\Workspace\\Graph-Memory\\\"  "}),
+            )
+            .unwrap();
+        assert_eq!(beta["directory"], "e:/workspace/graph-memory");
+        assert_eq!(beta["existing"], false);
+
+        // The same folder spelled differently resolves to the existing project instead of a
+        // duplicate, so a folder never ends up on two projects through creation.
+        let again = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"Beta again","directory":"e:/workspace/graph-memory"}),
+            )
+            .unwrap();
+        assert_eq!(again["existing"], true);
+        assert_eq!(again["id"], beta["id"]);
+
+        // Binding a project to a directory another project owns is refused with 409 and does
+        // not move the directory.
+        let taken = store
+            .route(
+                "POST",
+                "/api/v1/projects/bind",
+                json!({"id":alpha,"directory":"E:/workspace/graph-memory/"}),
+            )
+            .unwrap_err();
+        assert_eq!(taken.0, 409);
+        // Unknown project id is 404 rather than creating a second entry.
+        let missing = store
+            .route(
+                "POST",
+                "/api/v1/projects/bind",
+                json!({"id":"does-not-exist","directory":"E:/work/x"}),
+            )
+            .unwrap_err();
+        assert_eq!(missing.0, 404);
+
+        let bound = store
+            .route(
+                "POST",
+                "/api/v1/projects/bind",
+                json!({"id":alpha,"directory":"E:\\work\\Alpha"}),
+            )
+            .unwrap();
+        assert_eq!(bound["directory"], "e:/work/alpha");
+        assert_eq!(bound["bound"], true);
+        // Rebinding the same value is not a conflict with itself.
+        store
+            .route(
+                "POST",
+                "/api/v1/projects/bind",
+                json!({"id":alpha,"directory":"e:/work/alpha"}),
+            )
+            .unwrap();
+
+        // An empty directory is the explicit "unbind" and must free the folder again.
+        let cleared = store
+            .route(
+                "POST",
+                "/api/v1/projects/bind",
+                json!({"id":alpha,"directory":""}),
+            )
+            .unwrap();
+        assert_eq!(cleared["bound"], false);
+        let projects = store.route("GET", "/api/v1/projects", json!({})).unwrap();
+        let list = projects["projects"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list
+            .iter()
+            .any(|p| p["id"] == alpha && p["directory"] == ""));
     }
 }

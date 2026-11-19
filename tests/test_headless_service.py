@@ -77,6 +77,21 @@ class HeadlessServiceTest(unittest.TestCase):
                 self.assertIn('ZX8397',json.dumps(responses[1],ensure_ascii=False))
                 alpha=api(info,'/api/v1/projects',{'name':'Alpha'})['id']
                 beta=api(info,'/api/v1/projects',{'name':'Beta'})['id']
+                # P6-A over real HTTP: binding normalizes the work directory, only one project
+                # may own a directory, and a project can be bound, moved and unbound. Only the
+                # two existing projects are used so project-count assertions stay meaningful.
+                rebound=api(info,'/api/v1/projects/bind',{'id':alpha,'directory':'E:\\Work\\Alpha\\'})
+                self.assertEqual((rebound['directory'],rebound['bound']),('e:/work/alpha',True))
+                with self.assertRaises(urllib.error.HTTPError) as taken:
+                    api(info,'/api/v1/projects/bind',{'id':beta,'directory':'E:/work/alpha'})
+                self.assertEqual(taken.exception.code,409)
+                existing=api(info,'/api/v1/projects',{'name':'Alpha again','directory':'E:/work/ALPHA'})
+                self.assertTrue(existing['existing'])
+                self.assertEqual(existing['id'],alpha)
+                cleared=api(info,'/api/v1/projects/bind',{'id':alpha,'directory':''})
+                self.assertEqual((cleared['directory'],cleared['bound']),('',False))
+                project_rows={p['id']:p['directory'] for p in api(info,'/api/v1/projects')['projects']}
+                self.assertEqual(project_rows,{alpha:'',beta:''})
                 personal={'memory_scope':'personal','event_id':'experience-1','content':'PowerShell may stop child processes on session exit.','title':'Process lifetime','conditions':'Windows PowerShell','source':'verified case note'}
                 experience=api(info,'/api/v1/memories',personal)['memory']
                 self.assertIsNone(experience['project_id'])

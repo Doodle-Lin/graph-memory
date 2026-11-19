@@ -10,7 +10,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 
 service.json 提供实例、协议、PID、URL、目录，客户端通过 GET /api/service 握手。MCP 设置 GM_MEMORY_V1=1、GM_SERVICE_DIR、GM_SERVICE_EXE 后使用新工具，并按需启动服务；GM_API_URL 保留显式地址方式。
 
-work-memory.db 保存项目、project/personal 范围记忆、修订历史和幂等事件。v1 接口包括 projects、memories、search、context、memories/update、memories/undo、memories/history。更新校验 expected_version，创建要求 event_id。重复事件同内容重放原结果，不同内容报冲突。
+work-memory.db 保存项目、project/personal 范围记忆、修订历史和幂等事件。v1 接口包括 projects、memories、search、context、memories/update、memories/undo、memories/history。更新校验 expected_version，创建要求 event_id。重复事件同内容重放原结果，不同内容报冲突。项目目录用 `POST /api/v1/projects/bind`（`{id,directory}`）：空目录即解除绑定，非空目录唯一，被占用时返回 409 且不改动任何一方；创建和绑定共用同一套规范化（去引号、反斜杠转正斜杠、去尾部斜杠、转小写），因此同一目录不会挂到两个项目上。
 
 无项目只返回个人经验；有项目只返回本项目与个人经验。上下文保留来源、条件、版本、原案例引用。复制时重新取最新数据。
 

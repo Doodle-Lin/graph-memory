@@ -575,6 +575,40 @@ try {
         try{System.IO.Directory.Delete(draftHostDirectory,true);}catch{}
         Trace("done");
     }
+    // P6-A：项目目录绑定闭环。未绑定必须在项目列表和项目视图里可见，绑定/更换/解除必须服务端往返，
+    // 目录冲突不能被静默覆盖到另一个项目。
+    {
+        JsonArray Projects()=>client.GetAsync("api/v1/projects").GetAwaiter().GetResult()["projects"]!.AsArray();
+        string Dir(string id)=>Projects().Single(x=>x!["id"]!.GetValue<string>()==id)!["directory"]!.GetValue<string>();
+        var unbound=Post("api/v1/projects",new{name="P6-A 未绑定"})["id"]!.GetValue<string>();
+        var bound=Post("api/v1/projects",new{name="P6-A 已绑定",directory="E:\\work\\p6a"})["id"]!.GetValue<string>();
+        Complete((Task)Invoke("LoadProjects")!);
+        var items=Control<ListBox>("Projects").Items.Cast<ProjectItem>().ToList();
+        Check(items.Single(x=>x.Id==unbound).DisplayName.Contains("未绑定目录",StringComparison.Ordinal),"unbound project is not marked in the project list");
+        Check(!items.Single(x=>x.Id==bound).IsUnbound,"project created with a directory is reported as unbound");
+        Check(items.Single(x=>x.Id==bound).Directory=="e:/work/p6a","desktop did not receive the normalized directory");
+        Complete((Task)Invoke("SwitchScope",items.Single(x=>x.Id==unbound))!);
+        Check(Control<StackPanel>("ProjectDirectoryRow").IsVisible,"directory row is hidden for a selected project");
+        Check(Control<TextBlock>("ProjectDirectoryText").Text!.Contains("未绑定"),"unbound project does not explain the consequence in the view");
+        Check(!Control<Button>("ClearDirectoryButton").IsVisible,"unbound project offers an unbind action");
+        Complete((Task)Invoke("BindProjectDirectory","E:\\work\\p6a2")!);
+        Check(Dir(unbound)=="e:/work/p6a2","binding did not persist the normalized directory");
+        Check(Control<TextBlock>("ProjectDirectoryText").Text!.Contains("e:/work/p6a2"),"view did not refresh the bound directory");
+        Check(Control<Button>("ClearDirectoryButton").IsVisible,"bound project has no unbind action");
+        // 抢占另一个项目已绑定的目录：服务端 409，两个项目的目录都不能变，状态栏要给出原因。
+        Complete((Task)Invoke("BindProjectDirectory","E:\\work\\p6a")!);
+        Check(Dir(unbound)=="e:/work/p6a2","a rejected bind still moved the directory");
+        Check(Dir(bound)=="e:/work/p6a","a rejected bind moved the other project's directory");
+        Check(Control<TextBlock>("Status").Text!.Contains("已绑定到另一个项目"),"rejected bind did not explain the conflict: ["+Control<TextBlock>("Status").Text+"]");
+        // 解除绑定后必须回到“未绑定”，且目录可以被别的项目接管。
+        Complete((Task)Invoke("BindProjectDirectory","")!);
+        Check(Dir(unbound)=="","unbind did not clear the directory");
+        Check(Control<TextBlock>("ProjectDirectoryText").Text!.Contains("未绑定"),"view still shows a directory after unbinding");
+        Check(!Control<Button>("ClearDirectoryButton").IsVisible,"unbind action still offered after clearing");
+        Post("api/v1/projects/bind",new{id=bound,directory="e:/work/p6a2"});
+        Check(Dir(bound)=="e:/work/p6a2","a freed directory could not be bound to another project");
+        Console.WriteLine("OK project directory binds, rejects conflicts and unbinds through real controls");
+    }
     Console.WriteLine($"PASS {checks} editor checks using real XAML controls + isolated HTTP service");
 } finally {
     window?.Close();host.StopOwned();

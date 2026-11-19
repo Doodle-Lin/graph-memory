@@ -14,8 +14,11 @@ internal static class Program {
         var host=new ServiceHost();
         try {
             using var client=new ServiceClient(await host.EnsureAsync(Arguments));
-            var project=await client.PostAsync("api/v1/projects",new {name="Desktop smoke project"});
+            var project=await client.PostAsync("api/v1/projects",new {name="Desktop smoke project",directory="E:\\smoke\\graph-memory"});
             var id=project["id"]!.GetValue<string>();
+            if(project["directory"]!.GetValue<string>()!="e:/smoke/graph-memory")throw new Exception("Project directory was not normalized on create");
+            var bound=await client.PostAsync("api/v1/projects/bind",new {id,directory="E:\\smoke\\graph-memory-2"});
+            if(bound["directory"]!.GetValue<string>()!="e:/smoke/graph-memory-2")throw new Exception("Project directory rebind failed");
             await client.PostAsync("api/v1/memories",new {memory_scope="personal",event_id=Guid.NewGuid().ToString(),content="Desktop smoke experience",title="Smoke",conditions="test only"});
             var personal=await client.PostAsync("api/v1/search",new {project_id=(string?)null,query="smoke"});
             if(personal["memories"]!.AsArray().Count!=1)throw new Exception("Personal memory list failed");

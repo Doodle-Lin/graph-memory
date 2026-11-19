@@ -312,3 +312,12 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 完整本地回归通过：63 Rust、102配置、220编辑/草稿、7 headless、备份与工作日志集成、P4质量门槛、30探针、桌面smoke。代码提交d36dea8已推送，远端Windows CI [44036932849](https://github.com/Doodle-Lin/graph-memory/actions/runs/44036932849)成功；不再沿用4c74914的失败结论。
 - 本机安装到`%LOCALAPPDATA%/GraphMemory/versions/0.4.0`；升级备份位于`%LOCALAPPDATA%/GraphMemory/upgrade-backups/worklogs-20261117-151436/`。先导出/校验原库、恢复副本并用新服务重导出核对payload，再切换唯一实际工作库服务并逐项比较升级前后payload相等。原服务进程身份核对后停止；Codex/Claude只变更Graph Memory命令与服务路径，原workspace-v1不变，共享/Claude技能追加工作日志约定，原配置与技能字节保留。回滚不能用旧服务覆盖已经带work_log的记录；当前旧聊天工具缓存仍需重载。
 - 已将本次真实工作写入Graph Memory项目、日期2026-11-17；当前对话MCP可读回。合成模型验收记录仍仅在隔离库；没有把合成任务混入日常知识库。安装切换不等于Hermes或Codex写入采用已经通过。
+
+## 2026-11-19 P6-A 项目目录绑定
+
+- 用户以多工具并行、忘记自己在做什么为场景，要求先做活跃看板批次。需求、设计与优化顺序见[ACTIVE_BOARD.md](ACTIVE_BOARD.md)；本批只做P6-A（目录绑定闭环），不碰看板端点与hook写入。
+- 起因事实：`work_projects.directory`列存在且服务端已规范化，但桌面建项目只传`name`，`ProjectItem`只有Id/Name，导致所有项目目录为空、记录无法按目录归属。这是看板与自动写入的共同前置。
+- 服务端新增`POST /api/v1/projects/bind`：空目录解除绑定，非空目录唯一，冲突409且不改动任何一方；创建与绑定共用`normalized_directory`，避免两种拼法把同一目录挂到两个项目。
+- 桌面：新建项目可选目录；项目标题下可绑定/更换/解除；列表与标题下方显示"未绑定目录"；409被翻成"这个目录已绑定到另一个项目"，不再误用记录版本冲突文案（Run原有的任意409→"记录已被其他会话修改"映射会误导，本批修正了这条判断边界）。
+- 验证（隔离数据目录，实际运行）：64项Rust通过（新增1项）、236项编辑/草稿通过（新增10项）、7项真实HTTP/MCP通过（含409与既有项目计数断言）、桌面smoke exit0（含创建与改绑断言）。`artifacts/desktop`因用户运行中的`mcp_server.exe`占用未覆盖，改发布到`artifacts/desktop-p6a`验证。
+- 未推送、未替换用户安装、未在真实工作库上执行；存量项目目录仍为空，需用户手动绑定一次，P6-B的cwd归属才能匹配。看板端点（P6-C）与hook自动写入（P6-D）未开始。
