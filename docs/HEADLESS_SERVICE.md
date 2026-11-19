@@ -14,6 +14,8 @@ work-memory.db 保存项目、project/personal 范围记忆、修订历史和幂
 
 归属判定用 `POST /api/v1/attribution`（`{cwd}`），只读、不建项目、不写记录：按已绑定目录做**最长前缀匹配**，且要求停在路径分隔符边界上（`e:/work/app` 不会匹配 `e:/work/app2`），返回 `matched`、`method`（`longest_directory_prefix` 或 `none`）、`project`、`candidates`（由具体到宽泛的候选目录）与 `inbox_id`；`cwd` 为空按 400 拒绝，不当作“匹配全部”。匹配不到时调用方用 `POST /api/v1/projects/inbox` 取得（必要时创建）固定项目 `inbox`（名称“未归属收件箱（项目待确认）”），并在正文写明“项目待确认”；该收件箱项目永不带工作目录，也不能被绑定目录（400）。
 
+活跃看板用 `POST /api/v1/board`（`{limit}`，默认 20、上限 50），同样是纯投影、不落库：按项目聚合未撤回记录，返回 `items[]`（`project`、`band`（`in_progress`/`recently_completed`/`open_items`）、`status{value,declared_date,stale}`、`latest`、`blockers[]`、`next_steps[]`、`last_activity_at`、`last_activity_source`、`review_required`）与 `total_active`/`truncated`/`projects_without_live_records`/`active_rule`。入选条件写在响应的 `active_rule` 里：`work_log` 声明日在本地区时区今天往前 2 天内且为 `in_progress`/`blocked`，或 `completed` 的 `work_log` 在 48 小时内，或存在 72 小时内未撤回的 `blocker`/`next_step`；撤回记录一律不计入，从未有记录的、只有撤回记录的项目都不会出现（后者只计入 `projects_without_live_records`）。排序为“有阻塞 → 有下一步 → 最近活动 → 项目 ID”，`stale=true` 表示最新 `work_log` 声明 `in_progress` 但声明日期已早于该记录自己声明的时区当天，界面必须说明“未确认完成”。
+
 无项目只返回个人经验；有项目只返回本项目与个人经验。上下文保留来源、条件、版本、原案例引用。复制时重新取最新数据。
 
 旧兼容接口使用 service-graph.db，不接触旧 graph.db 或旧全局端口文件。只开启必要的 health/stats/graph/recent/model_status/write/retrieve。新旧模型不自动互通。静态页面及未开放旧接口返回404。

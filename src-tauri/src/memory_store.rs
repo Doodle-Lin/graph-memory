@@ -236,6 +236,41 @@ fn match_terms(body: &Value, pieces: &[Vec<String>]) -> Option<f64> {
     )
 }
 
+/// P6-C: kinds that mean "still open", including the Chinese variants agents actually write.
+const OPEN_BLOCKER_KINDS: [&str; 2] = ["blocker", "阻塞"];
+const OPEN_NEXT_STEP_KINDS: [&str; 4] = ["next_step", "next", "todo", "下一步"];
+
+/// P6-C: "today" in the author's declared offset, so day-precision work logs are judged in their
+/// own calendar instead of the server's.
+fn today_in_offset(offset: &str) -> Option<chrono::NaiveDate> {
+    use std::str::FromStr;
+    let zone = chrono::FixedOffset::from_str(offset).ok()?;
+    Some(chrono::Utc::now().with_timezone(&zone).date_naive())
+}
+
+/// P6-C: hours between a record timestamp and now. `None` means "unreadable timestamp", which
+/// callers treat as unknown age rather than as "just now".
+fn hours_since(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> Option<f64> {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|t| ((now - t.with_timezone(&chrono::Utc)).num_minutes() as f64) / 60.0)
+}
+
+/// P6-C: one line for a board row: the title, else the first non-empty content line, capped.
+fn board_line(title: &str, content: &str) -> String {
+    let source = if title.trim().is_empty() {
+        content.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
+    } else {
+        title
+    };
+    let trimmed = source.trim();
+    if trimmed.chars().count() <= 60 {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(60).collect::<String>() + "…"
+    }
+}
+
 /// P0-A2: owned clones of the records whose `kind` is one of `kinds`, newest first, capped at 10.
 fn grouped_by_kind(memories: &[&Memory], kinds: &[&str]) -> Vec<Memory> {
     let mut group: Vec<Memory> = memories
@@ -359,6 +394,208 @@ impl MemoryStore {
         }
         found.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         Ok(found)
+    }
+    /// P6-C: active-project board. A read-only projection of project records — nothing is stored,
+    /// so a card cannot disagree with the records behind it, and a project with no records never
+    /// shows up as "0% progress".
+    fn board(&self, body: &Value) -> ApiResult<Value> {
+        let limit = body["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
+        let mut st = self.db.prepare(
+            "SELECT p.id,p.name,p.directory,m.body FROM work_projects p \
+             LEFT JOIN work_memories m ON m.project_id=p.id AND m.memory_scope='project' \
+             ORDER BY p.created_at,p.id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut order: Vec<(String, String, String)> = Vec::new();
+        let mut records: std::collections::HashMap<String, Vec<Memory>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let (id, name, directory, payload) = row?;
+            let entry = records.entry(id.clone()).or_insert_with(|| {
+                order.push((id.clone(), name, directory));
+                Vec::new()
+            });
+            if let Some(text) = payload {
+                if let Ok(memory) = serde_json::from_str::<Memory>(&text) {
+                    entry.push(memory);
+                }
+            }
+        }
+
+        let now = chrono::Utc::now();
+        // (has blocker, has next step, last activity, id, card)
+        let mut cards: Vec<(bool, bool, String, String, Value)> = Vec::new();
+        let mut without_records = 0usize;
+        for (id, name, directory) in order {
+            let all = records.remove(&id).unwrap_or_default();
+            let live: Vec<&Memory> = all.iter().filter(|m| m.retracted_at.is_none()).collect();
+            if live.is_empty() {
+                without_records += 1;
+                continue;
+            }
+            let latest_log = live
+                .iter()
+                .filter(|m| m.kind == "work_log" && m.work_log.is_some())
+                .max_by(|a, b| {
+                    let left = a.work_log.as_ref().expect("filtered");
+                    let right = b.work_log.as_ref().expect("filtered");
+                    left.date
+                        .cmp(&right.date)
+                        .then(a.updated_at.cmp(&b.updated_at))
+                        .then(a.id.cmp(&b.id))
+                })
+                .copied();
+            let mut blockers: Vec<&Memory> = live
+                .iter()
+                .copied()
+                .filter(|m| OPEN_BLOCKER_KINDS.contains(&m.kind.as_str()))
+                .collect();
+            blockers.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+            let mut next_records: Vec<&Memory> = live
+                .iter()
+                .copied()
+                .filter(|m| OPEN_NEXT_STEP_KINDS.contains(&m.kind.as_str()))
+                .collect();
+            next_records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+            let recent = |m: &&Memory| hours_since(&m.updated_at, now).map_or(false, |h| h <= 72.0);
+            let recent_blocker = blockers.iter().any(recent);
+            let recent_next = next_records.iter().any(recent);
+            let (last_activity_at, last_activity_source) = live
+                .iter()
+                .max_by(|a, b| a.updated_at.cmp(&b.updated_at).then(a.id.cmp(&b.id)))
+                .map(|m| (m.updated_at.clone(), m.source.clone()))
+                .unwrap_or_default();
+
+            let mut band = "none";
+            let mut stale = false;
+            let mut declared_date = Value::Null;
+            let mut status_value = Value::Null;
+            if let Some(log) = latest_log {
+                let work_log = log.work_log.as_ref().expect("filtered");
+                status_value = json!(work_log.status);
+                declared_date = json!(work_log.date);
+                let declared = chrono::NaiveDate::parse_from_str(&work_log.date, "%Y-%m-%d").ok();
+                let today = today_in_offset(&work_log.utc_offset);
+                let age_days = match (declared, today) {
+                    (Some(d), Some(t)) => (t - d).num_days(),
+                    _ => 0,
+                };
+                stale = work_log.status == "in_progress" && age_days > 0;
+                let declared_recent = (0..=2).contains(&age_days);
+                if declared_recent && (work_log.status == "in_progress" || work_log.status == "blocked")
+                {
+                    band = "in_progress";
+                } else if work_log.status == "completed"
+                    && hours_since(&log.updated_at, now).map_or(false, |h| h <= 48.0)
+                {
+                    band = "recently_completed";
+                }
+            }
+            if band == "none" && (recent_blocker || recent_next) {
+                band = "open_items";
+            }
+            if band == "none" {
+                continue;
+            }
+
+            let mut steps: Vec<Value> = Vec::new();
+            for m in next_records.iter().take(3) {
+                steps.push(json!({
+                    "text": board_line(&m.title, &m.content),
+                    "memory_id": m.id,
+                    "version": m.version,
+                    "origin": "record",
+                    "updated_at": m.updated_at,
+                }));
+            }
+            if let Some(log) = latest_log {
+                if let Some(work_log) = log.work_log.as_ref() {
+                    for text in work_log.next_steps.iter() {
+                        if steps.len() >= 3 {
+                            break;
+                        }
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        steps.push(json!({
+                            "text": board_line("", text),
+                            "memory_id": log.id,
+                            "version": log.version,
+                            "origin": "work_log",
+                            "updated_at": log.updated_at,
+                        }));
+                    }
+                }
+            }
+
+            let latest = latest_log.map(|m| {
+                let work_log = m.work_log.as_ref().expect("filtered");
+                json!({
+                    "memory_id": m.id,
+                    "version": m.version,
+                    "title": m.title,
+                    "outcome": board_line("", &work_log.outcome),
+                    "updated_at": m.updated_at,
+                    "source": m.source,
+                    "evidence_type": m.evidence_type,
+                })
+            });
+            let blocker_rows: Vec<Value> = blockers
+                .iter()
+                .take(3)
+                .map(|m| {
+                    json!({
+                        "memory_id": m.id,
+                        "version": m.version,
+                        "text": board_line(&m.title, &m.content),
+                        "updated_at": m.updated_at,
+                        "source": m.source,
+                    })
+                })
+                .collect();
+            let card = json!({
+                "project": {"id": id, "name": name, "directory": directory},
+                "band": band,
+                "status": {"value": status_value, "declared_date": declared_date, "stale": stale},
+                "latest": latest,
+                "blockers": blocker_rows,
+                "next_steps": steps,
+                "last_activity_at": last_activity_at,
+                "last_activity_source": last_activity_source,
+                "review_required": id == INBOX_PROJECT_ID,
+            });
+            cards.push((
+                !blockers.is_empty(),
+                !steps.is_empty(),
+                last_activity_at,
+                id,
+                card,
+            ));
+        }
+        // Deterministic: open blockers first, then a recorded next step, then recency, then id.
+        cards.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then(b.1.cmp(&a.1))
+                .then(b.2.cmp(&a.2))
+                .then(a.3.cmp(&b.3))
+        });
+        let total_active = cards.len();
+        let items: Vec<Value> = cards.into_iter().take(limit).map(|c| c.4).collect();
+        Ok(json!({
+            "generated_at": now.to_rfc3339(),
+            "total_active": total_active,
+            "truncated": total_active > items.len(),
+            "projects_without_live_records": without_records,
+            "items": items,
+            "active_rule": "declared work log within 2 days and in_progress/blocked, completed work_log within 48 h, or an unretracted blocker/next_step within 72 h; retracted records never count; projects with no records never appear",
+        }))
     }
     fn get(&self, id: &str) -> ApiResult<Memory> {
         let text = self
@@ -696,6 +933,9 @@ impl MemoryStore {
                 }))
             }
             ("POST", "/api/v1/memories") => self.create(body),
+            // P6-C: active-project board for the desktop. Read-only; POST because the v1 router
+            // drops query strings.
+            ("POST", "/api/v1/board") => self.board(&body),
             ("POST", "/api/v1/search") => self.search(&body),
             ("POST", "/api/v1/context") => {
                 let project = body["project_id"].as_str();
@@ -2331,5 +2571,175 @@ mod tests {
             )
             .unwrap();
         assert_eq!(filed["memory"]["project_id"], INBOX_PROJECT_ID);
+    }
+
+    // P6-C: the board is a projection, so what matters is which projects appear, in which order,
+    // and that retracted, empty and too-old projects never do.
+    #[test]
+    fn board_projects_active_work_in_deterministic_order() {
+        use chrono::{Duration, Utc};
+        fn open_project(store: &mut MemoryStore, name: &str) -> String {
+            store
+                .route("POST", "/api/v1/projects", json!({"name":name}))
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn insert(
+            store: &mut MemoryStore,
+            project: &str,
+            id: &str,
+            kind: &str,
+            updated_at: &str,
+            work_log: Option<Value>,
+            retracted: bool,
+        ) {
+            let record = Memory {
+                id: id.into(),
+                version: 1,
+                memory_scope: "project".into(),
+                project_id: Some(project.into()),
+                title: format!("{kind} {id}"),
+                content: "细节".into(),
+                kind: kind.into(),
+                source: "test".into(),
+                conditions: String::new(),
+                evidence_type: "tool_result".into(),
+                origin_memory_id: None,
+                created_at: updated_at.into(),
+                updated_at: updated_at.into(),
+                retracted_at: retracted.then(|| updated_at.to_string()),
+                retract_reason: retracted.then(|| "结论被证伪".to_string()),
+                work_log: work_log.map(|value| serde_json::from_value(value).unwrap()),
+            };
+            store
+                .db
+                .execute(
+                    "INSERT INTO work_memories VALUES(?,?,?,?)",
+                    params![
+                        id,
+                        "project",
+                        project,
+                        serde_json::to_string(&record).unwrap()
+                    ],
+                )
+                .unwrap();
+        }
+
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let blocked = open_project(&mut store, "Blocked");
+        let stepping = open_project(&mut store, "Next step");
+        let working = open_project(&mut store, "Working");
+        let staleish = open_project(&mut store, "Stale in progress");
+        let finished = open_project(&mut store, "Finished");
+        let old_done = open_project(&mut store, "Old completed");
+        let withdrawn = open_project(&mut store, "Retracted blocker");
+        let empty = open_project(&mut store, "No records");
+        let inbox = store.route("POST", "/api/v1/projects/inbox", json!({})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let now = Utc::now();
+        let stamp = |hours: i64| (now - Duration::hours(hours)).to_rfc3339();
+        let today = today_in_offset("+08:00").unwrap();
+        let day = |back: i64| (today - Duration::days(back)).format("%Y-%m-%d").to_string();
+
+        insert(&mut store, &blocked, "b1", "blocker", &stamp(2), None, false);
+        insert(&mut store, &inbox, "i1", "blocker", &stamp(1), None, false);
+        insert(&mut store, &stepping, "s1", "next_step", &stamp(5), None, false);
+        insert(
+            &mut store,
+            &working,
+            "w1",
+            "work_log",
+            &stamp(6),
+            Some(json!({"date":day(0),"utc_offset":"+08:00","status":"in_progress","outcome":"推进看板","next_steps":["补桌面列表"]})),
+            false,
+        );
+        insert(
+            &mut store,
+            &staleish,
+            "p1",
+            "work_log",
+            &stamp(3),
+            Some(json!({"date":day(1),"utc_offset":"+08:00","status":"in_progress","outcome":"昨天声明进行中","next_steps":[]})),
+            false,
+        );
+        insert(
+            &mut store,
+            &finished,
+            "f1",
+            "work_log",
+            &stamp(30),
+            Some(json!({"date":day(1),"utc_offset":"+08:00","status":"completed","outcome":"已完成","next_steps":[]})),
+            false,
+        );
+        insert(
+            &mut store,
+            &old_done,
+            "o1",
+            "work_log",
+            &stamp(100),
+            Some(json!({"date":day(5),"utc_offset":"+08:00","status":"completed","outcome":"早就完成","next_steps":[]})),
+            false,
+        );
+        // A retracted blocker must not keep a project on the board.
+        insert(&mut store, &withdrawn, "r1", "blocker", &stamp(4), None, true);
+
+        let board = store.route("POST", "/api/v1/board", json!({"limit":20})).unwrap();
+        let ids: Vec<&str> = board["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["project"]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                inbox.as_str(),
+                blocked.as_str(),
+                stepping.as_str(),
+                working.as_str(),
+                staleish.as_str(),
+                finished.as_str()
+            ],
+            "board order or membership changed: {ids:?}"
+        );
+        assert_eq!(board["total_active"], 6);
+        assert_eq!(board["truncated"], false);
+        // Two skipped projects: one never had a record, one only has a retracted record.
+        assert_eq!(board["projects_without_live_records"], 2);
+        let card = |id: &str| {
+            board["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["project"]["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(card(&inbox)["review_required"], true);
+        assert_eq!(card(&working)["band"], "in_progress");
+        assert_eq!(card(&working)["status"]["stale"], false);
+        assert_eq!(card(&staleish)["band"], "in_progress");
+        assert_eq!(card(&staleish)["status"]["stale"], true);
+        assert_eq!(card(&stepping)["band"], "open_items");
+        assert!(card(&stepping)["latest"].is_null());
+        assert_eq!(card(&finished)["band"], "recently_completed");
+        // The work log's own next steps surface even without a next_step record.
+        assert_eq!(card(&working)["next_steps"][0]["text"], "补桌面列表");
+        assert_eq!(card(&working)["next_steps"][0]["origin"], "work_log");
+        assert!(card(&blocked)["blockers"][0]["memory_id"] == "b1");
+        assert!(card(&finished)["blockers"].as_array().unwrap().is_empty());
+
+        // A page keeps the same head and reports that more projects exist.
+        let page = store.route("POST", "/api/v1/board", json!({"limit":2})).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        assert_eq!(page["total_active"], 6);
+        assert_eq!(page["truncated"], true);
+        assert_eq!(page["items"][0]["project"]["id"], inbox);
     }
 }

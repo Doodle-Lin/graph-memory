@@ -329,3 +329,11 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 验证（隔离数据目录）：65项Rust通过（新增1项：边界/嵌套/规范化/空cwd/收件箱幂等与不可绑定/可承载记录）；8项真实HTTP/MCP通过（新增加属用例：20条合成cwd全部与预期一致，含`app2`/`app20`/`appx`/`e:/work`/`e:/`反例，候选目录顺序与`longest_directory_prefix`方法字段）；工作日志、备份CLI各自通过；236项编辑器回归通过、smoke此前已通过。
 - 过程偏差如实记录：编辑器回归在与Python套件并行时卡住超10分钟，未得到结论即中止，其后改为串行、直接运行Release DLL（CI同款入口）得到236项PASS与exit0；并行运行多套本地服务测试在本机不稳定，不作为证据。期间清掉一个11:08遗留的调试服务进程（仓库debug二进制）；用户`%LOCALAPPDATA%`下的0.4.0服务未动。
 - 未做：hook/CLI尚未调用这两个端点（P6-D），桌面未单独标识收件箱项目；未推送、未替换用户安装、未在真实库执行。
+
+## 2026-11-19 P6-C 活跃看板
+
+- `POST /api/v1/board`（`{limit}`，默认20上限50）纯投影、不落库：按项目聚合未撤回记录，输出`band`（`in_progress`/`recently_completed`/`open_items`）、`status{value,declared_date,stale}`、`latest`、`blockers[]`、`next_steps[]`（记录与work_log自身的下一步合并）、`last_activity_at/source`、`review_required`，以及`total_active`/`truncated`/`projects_without_live_records`/`active_rule`。入选窗口：声明日在该条记录自身时区今天往前2天内且`in_progress`/`blocked`、`completed`在48小时内、或72小时内未撤回的`blocker`/`next_step`；排序为有阻塞→有下一步→最近活动→ID。
+- 桌面首页顶部"正在做"列表：点一行切到该项目，不写库；项目若由其他宿主新建而本地列表尚未加载，先重读项目再切换（否则会误报"项目不在列表里"）。
+- 过程偏差：最初把看板刷新挂在10秒调用统计定时器上，headless编辑器套件出现"打印PASS后仍exit4"与直接卡住两种症状；改回只在打开/刷新/切换范围时重读后，243项PASS、exit0。另确认两次长时间挂起是测试子服务进程继承了重定向管道导致的父进程阻塞（清理调试二进制遗留服务后终止）。这两条都写进文档，不把"曾经打印过PASS"当作通过。
+- 验证（串行、隔离数据目录）：66项Rust、243项编辑/草稿、8项真实HTTP/MCP、102项配置、备份CLI、工作日志MCP、P4质量门槛、30条误召回探针、桌面smoke全部通过。看板仍无在场（presence）信息，`stale`只表示声明日已过、不代表有人在做。
+- 未做：hook自动写入（P6-D）、presence与dormant降级、桌面翻页；未推送、未替换用户安装、未在真实库执行。

@@ -24,21 +24,30 @@
     <TextBlock x:Name="RetractedBanner" Grid.Row="1" Grid.ColumnSpan="5" IsVisible="False" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,0"/>
    </Grid>
    <Grid Grid.Row="3">
-    <Grid x:Name="HomePanel" RowDefinitions="Auto,Auto,Auto,*">
-     <Border x:Name="ContextPanel" IsVisible="False" Background="{DynamicResource SurfaceBrush}" CornerRadius="8" Padding="20" Margin="0,0,0,20">
+    <Grid x:Name="HomePanel" RowDefinitions="Auto,Auto,Auto,Auto,*">
+     <Border x:Name="BoardPanel" IsVisible="False" Background="{DynamicResource SurfaceBrush}" CornerRadius="8" Padding="18" Margin="0,0,0,18">
+      <StackPanel Spacing="10">
+       <Grid ColumnDefinitions="*,Auto"><TextBlock Text="正在做" FontSize="18" VerticalAlignment="Center"/><TextBlock x:Name="BoardCount" Grid.Column="1" FontSize="12" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/></Grid>
+       <ListBox x:Name="BoardList" SelectionChanged="BoardItemChanged" Background="Transparent">
+        <ListBox.ItemTemplate><DataTemplate><StackPanel Spacing="6" Margin="0,6"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="{Binding NextStep}" TextWrapping="Wrap"/><TextBlock Text="{Binding Blocker}" IsVisible="{Binding HasBlocker}" Foreground="#B4553B" FontSize="12" TextWrapping="Wrap"/><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="{Binding BandLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBlock Text="{Binding ActivityLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/><TextBlock Text="{Binding SourceLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}"/></StackPanel></StackPanel></DataTemplate></ListBox.ItemTemplate>
+       </ListBox>
+       <TextBlock x:Name="BoardHint" IsVisible="False" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
+      </StackPanel>
+     </Border>
+     <Border x:Name="ContextPanel" Grid.Row="1" IsVisible="False" Background="{DynamicResource SurfaceBrush}" CornerRadius="8" Padding="20" Margin="0,0,0,20">
       <StackPanel Spacing="12">
        <Grid ColumnDefinitions="*,Auto"><TextBlock Text="背景已准备好" FontSize="18" VerticalAlignment="Center"/><Button Grid.Column="1" x:Name="CopyContextButton" Content="复制并用于新会话" Click="CopyClick" Classes="primary" MinWidth="180"/></Grid>
        <Expander Header="查看背景"><TextBox x:Name="ContextText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="180"/></Expander>
       </StackPanel>
      </Border>
-     <Expander x:Name="ContinuationExpander" Grid.Row="1" IsVisible="False" Header="续接：当前阻塞与下一步" Margin="0,0,0,18">
+     <Expander x:Name="ContinuationExpander" Grid.Row="2" IsVisible="False" Header="续接：当前阻塞与下一步" Margin="0,0,0,18">
       <StackPanel Spacing="8">
        <TextBlock Text="来自本地服务的续接摘要（结论优先）。阻塞与下一步只作对照，不会自动执行。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}"/>
        <TextBox x:Name="ContinuationText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="220"/>
       </StackPanel>
      </Expander>
-     <TextBlock Grid.Row="2" x:Name="ListHeading" Text="最近记忆" FontSize="18" Margin="0,0,0,14"/>
-     <Grid Grid.Row="3">
+     <TextBlock Grid.Row="3" x:Name="ListHeading" Text="最近记忆" FontSize="18" Margin="0,0,0,14"/>
+     <Grid Grid.Row="4">
       <ListBox x:Name="Memories" SelectionChanged="MemoryChanged" Background="Transparent">
        <ListBox.ItemTemplate><DataTemplate><StackPanel Spacing="8" Margin="0,8"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/><TextBlock Text="{Binding Preview}" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding RetractSummary}" IsVisible="{Binding IsRetracted}" Foreground="#B4553B" FontSize="12" TextWrapping="Wrap"/><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="{Binding ScopeLabel}" Foreground="{DynamicResource MutedBrush}" FontSize="12"/><TextBlock Text="{Binding EvidenceLabel}" Foreground="{DynamicResource MutedBrush}" FontSize="12"/></StackPanel></StackPanel></DataTemplate></ListBox.ItemTemplate>
       </ListBox>

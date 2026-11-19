@@ -609,6 +609,30 @@ try {
         Check(Dir(bound)=="e:/work/p6a2","a freed directory could not be bound to another project");
         Console.WriteLine("OK project directory binds, rejects conflicts and unbinds through real controls");
     }
+    // P6-C：看板卡片只做展示与跳转；撤回后项目必须从看板消失。
+    {
+        var boardProject=Post("api/v1/projects",new{name="P6-C 看板"})["id"]!.GetValue<string>();
+        var today=DateTimeOffset.Now.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd");
+        var boardMemory=Post("api/v1/memories",new{memory_scope="project",project_id=boardProject,event_id=Guid.NewGuid().ToString(),kind="work_log",content="看板进展",work_log=new{date=today,utc_offset="+08:00",status="in_progress",outcome="看板进展细节",next_steps=new[]{"补桌面列表"}}})["memory"]!;
+        Complete((Task)Invoke("LoadBoard")!);
+        Check(Control<Border>("BoardPanel").IsVisible,"board panel stayed hidden while an active project exists");
+        var cards=Control<ListBox>("BoardList").Items.Cast<BoardCardItem>().ToList();
+        var card=cards.FirstOrDefault(x=>x.ProjectId==boardProject);
+        Check(card!=null,"the active project is missing from the board");
+        Check(card!.NextStep.Contains("补桌面列表"),"board card ignored the work log next step: "+card.NextStep);
+        Check(card.BandLabel=="进行中","board card band label is wrong: "+card.BandLabel);
+        Check(card.SourceLabel!="","board card has no source label");
+        // 点卡片=切到那个项目
+        Control<ListBox>("BoardList").SelectedItem=card;
+        Pump(()=>!(bool)typeof(MainWindow).GetField("busy",flags)!.GetValue(window)!);
+        var current=(ProjectItem?)typeof(MainWindow).GetField("project",flags)!.GetValue(window);
+        Check(current?.Id==boardProject,"clicking a board card did not switch to that project");
+        // 撤回唯一记录后，项目不再算"活跃"
+        Post("api/v1/memories/retract",new{id=boardMemory["id"]!.GetValue<string>(),expected_version=1,reason="测试撤回"});
+        Complete((Task)Invoke("LoadBoard")!);
+        Check(!Control<ListBox>("BoardList").Items.Cast<BoardCardItem>().Any(x=>x.ProjectId==boardProject),"a retracted work log still keeps the project on the board");
+        Console.WriteLine("OK board shows active work, switches project on click and drops retracted records");
+    }
     Console.WriteLine($"PASS {checks} editor checks using real XAML controls + isolated HTTP service");
 } finally {
     window?.Close();host.StopOwned();

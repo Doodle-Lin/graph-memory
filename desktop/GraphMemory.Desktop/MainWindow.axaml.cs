@@ -54,6 +54,31 @@ public static class EvidenceTags {
 public sealed record EvidenceOption(string Value,string Label){public override string ToString()=>Label;}
 // ComboBox 选项：Value 是写回服务端的原始 kind 字符串，Label 是人类可读文案（含自定义 kind）。
 public sealed record KindOption(string Value,string Label) { public override string ToString()=>Label; }
+// P6-C：看板条目只做展示与跳转，不重新判断"活跃"——顺序、band 与是否过期都由服务端按记录算。
+public sealed record BoardCardItem(JsonNode Data){
+    public string ProjectId{get{try{return Data["project"]!["id"]!.GetValue<string>();}catch{return "";}}}
+    public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();return (Data["review_required"]?.GetValue<bool>()??false)?name+"（待归类）":name;}catch{return "未命名项目";}}}
+    public string NextStep{get{try{var steps=Data["next_steps"]!.AsArray();return steps.Count>0?"下一步："+steps[0]!["text"]!.GetValue<string>():"未记录下一步";}catch{return "未记录下一步";}}}
+    public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
+    public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
+    public bool Stale{get{try{return Data["status"]!["stale"]!.GetValue<bool>();}catch{return false;}}}
+    public string BandLabel{get{try{return Data["band"]!.GetValue<string>() switch{"in_progress"=>"进行中","recently_completed"=>"刚结束","open_items"=>"有待办",_=>"记录"};}catch{return "记录";}}}
+    // 过期只在有 work_log 时才有意义：文案必须说清"未确认完成"，不能当成已完成。
+    public string ActivityLabel=>Stale?BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"")+"，上次声明进行中、未确认完成":BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
+    public string SourceLabel{get{try{var s=Data["last_activity_source"]?.GetValue<string>()??"";return string.IsNullOrWhiteSpace(s)?"来源未声明":"来自 "+s;}catch{return "来源未声明";}}}
+    public override string ToString()=>Title;
+}
+static class BoardTime {
+    public static string Ago(string? ts){
+        if(string.IsNullOrWhiteSpace(ts))return "";
+        if(!DateTimeOffset.TryParse(ts,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out var when))return ts!;
+        var span=DateTimeOffset.Now-when;
+        if(span.TotalMinutes<1)return "刚刚";
+        if(span.TotalMinutes<60)return $"{(int)span.TotalMinutes} 分钟前";
+        if(span.TotalHours<24)return $"{(int)span.TotalHours} 小时前";
+        return $"{(int)span.TotalDays} 天前";
+    }
+}
 public partial class MainWindow : Window {
     readonly ServiceHost host=new();
     readonly DispatcherTimer activityTimer=new(){Interval=TimeSpan.FromSeconds(10)};
@@ -302,6 +327,45 @@ public partial class MainWindow : Window {
     ServiceClient Api()=>client??throw new InvalidOperationException("服务尚未连接，请点击重新连接。");
     async Task LoadProjects(){var response=await Api().GetAsync("api/v1/projects");switching=true;Find<ListBox>("Projects").ItemsSource=response["projects"]!.AsArray().Select(x=>new ProjectItem(x!["id"]!.GetValue<string>(),x["name"]!.GetValue<string>(),x["directory"]?.GetValue<string>()??"")).ToList();Find<ListBox>("Projects").SelectedItem=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==project?.Id);Find<ListBox>("Projects").IsVisible=response["projects"]!.AsArray().Count>0;Find<TextBlock>("ProjectHeading").IsVisible=Find<ListBox>("Projects").IsVisible;switching=false;}
     void EmptyStateOff()=>Find<StackPanel>("EmptyState").IsVisible=false;
+    // P6-C：首页"正在做"列表。只读服务端投影；失败时显示原因并保持记忆列表可用，不静默留白。
+    bool boardSwitching;
+    async Task LoadBoard(){
+        if(client==null)return;
+        // 整段都在 try 里：这是每 10 秒的后台刷新，任何失败（服务重启、窗口已关闭、控制树不在）
+        // 都只能变成一行提示，不能让 async void 的调用方崩掉整个桌面。
+        try{
+            var response=await Api().PostAsync("api/v1/board",new{limit=7});
+            var cards=response["items"]!.AsArray().Select(x=>new BoardCardItem(x!.DeepClone())).ToList();
+            int total=TryInt(response["total_active"]);
+            boardSwitching=true;
+            Find<ListBox>("BoardList").ItemsSource=cards;
+            Find<ListBox>("BoardList").SelectedItem=null;
+            Find<ListBox>("BoardList").IsVisible=true;
+            boardSwitching=false;
+            Find<TextBlock>("BoardHint").IsVisible=false;
+            Find<Border>("BoardPanel").IsVisible=cards.Count>0;
+            Find<TextBlock>("BoardCount").Text=cards.Count==0?"":total>cards.Count?$"另有 {total-cards.Count} 个未显示":$"{cards.Count} 个";
+        }catch(Exception e){
+            boardSwitching=false;
+            Find<Border>("BoardPanel").IsVisible=true;Find<ListBox>("BoardList").IsVisible=false;
+            Find<TextBlock>("BoardCount").Text="";
+            Find<TextBlock>("BoardHint").IsVisible=true;
+            Find<TextBlock>("BoardHint").Text="看板暂时无法加载："+FailureNote(e)+"\n记忆列表不受影响，可点“重试连接”。";
+        }
+    }
+    // 点卡片=切到那个项目，不写入、不撤回任何记录；纠错仍然是用户的第二个显式动作。
+    async void BoardItemChanged(object? s,SelectionChangedEventArgs e){
+        if(boardSwitching)return;
+        if(Find<ListBox>("BoardList").SelectedItem is not BoardCardItem card||card.ProjectId=="")return;
+        var item=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==card.ProjectId);
+        if(item==null){
+            // 项目可能是别的宿主刚建的，本地列表还没有：先重读一次再判断，别直接说找不到。
+            await Run(LoadProjects);
+            item=Find<ListBox>("Projects").Items.Cast<ProjectItem>().FirstOrDefault(x=>x.Id==card.ProjectId);
+            if(item==null){StatusMessage("这个项目已经不在项目列表里，请点“刷新记忆”后再试。");return;}
+        }
+        await Run(()=>SwitchScope(item));
+    }
     // 首屏数据装载后的草稿恢复入口：刷新记忆列表后由 RefreshClick 调用（LoadMemories 自身被 SwitchScope 复用，避免重复触发）。
     async Task RestoreDraftsAfterLoad()=>await SelectFirstAsync();
     // 首屏自动加载：进入个人视图或项目视图都会调用；失败时保留可操作提示与“重试连接”，不会静默留白。
@@ -333,6 +397,7 @@ public partial class MainWindow : Window {
         banner.IsVisible=ShowRetracted()||excluded>0;
         banner.Text=ShowRetracted()?$"已显示撤回记录 {shown} 条；默认不显示时服务端排除了 {excluded} 条。":$"另有 {excluded} 条已撤回记录未显示，可勾选“显示已撤回”查看。";
         await LoadContinuation();
+        await LoadBoard();
     }
     // 续接区：仅当续接摘要里出现阻塞或下一步时才显示，检查的是服务端返回的 memory.kind，而不是 text 里的自然语言。
     async Task LoadContinuation(){

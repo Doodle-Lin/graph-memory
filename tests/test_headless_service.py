@@ -570,6 +570,25 @@ class ProtocolLimitsTest(unittest.TestCase):
                 filed=api('/api/v1/memories',{'memory_scope':'project','project_id':'inbox','event_id':'inbox-1','kind':'note','content':'项目待确认：目录未匹配任何项目'})['memory']
                 self.assertEqual(filed['project_id'],'inbox')
                 self.assertIn('项目待确认',api('/api/v1/context',{'project_id':'inbox','query':''})['text'])
+                # P6-C: the board is a projection over these records over real HTTP, and a
+                # retracted blocker must not keep a project on it.
+                from datetime import datetime,timedelta,timezone
+                today=datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+                work=api('/api/v1/memories',{'memory_scope':'project','project_id':app,'event_id':'board-1','kind':'work_log','content':'推进看板','work_log':{'date':today,'utc_offset':'+08:00','status':'in_progress','outcome':'推进看板','next_steps':['补桌面列表']}})['memory']
+                board=api('/api/v1/board',{'limit':7})
+                self.assertEqual(board['total_active'],1)
+                card=board['items'][0]
+                self.assertEqual((card['project']['id'],card['band'],card['status']['stale']),(app,'in_progress',False))
+                self.assertEqual(card['next_steps'][0]['text'],'补桌面列表')
+                self.assertEqual(card['next_steps'][0]['origin'],'work_log')
+                blocker=api('/api/v1/memories',{'memory_scope':'project','project_id':sibling,'event_id':'board-2','kind':'blocker','content':'迁移脚本未验证'})['memory']
+                ordered=[c['project']['id'] for c in api('/api/v1/board',{'limit':7})['items']]
+                self.assertEqual(ordered,[sibling,app])
+                api('/api/v1/memories/retract',{'id':blocker['id'],'expected_version':1,'reason':'测试撤回'})
+                self.assertEqual([c['project']['id'] for c in api('/api/v1/board',{'limit':7})['items']],[app])
+                paged=api('/api/v1/board',{'limit':1})
+                self.assertEqual((len(paged['items']),paged['total_active'],paged['truncated']),(1,1,False))
+                self.assertEqual(work['version'],1)
             finally:
                 if process.poll() is None:
                     process.kill()

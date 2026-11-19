@@ -205,3 +205,11 @@ P6-D 是关键路径：**没有它，P6-C/P6-E 只是空看板**。
 - 验证（本地、隔离数据目录）：Rust 65 项通过（新增 1 项覆盖边界、嵌套、大小写/斜杠、空 cwd、收件箱幂等与不可绑定）；`tests/test_headless_service.py` 8 项通过（新增真实 HTTP 用例：20 条合成 cwd 全部命中预期归属，含 `app2`/`app20`/`appx`/`e:/work`/`e:/` 等反例）。
 - 未做：hook/CLI 尚未调用这两个端点（P6-D），桌面也还没把收件箱项目单独标识；这些属于后续批次。
 - 环境备注：本轮编辑器回归曾在与 Python 套件并行时卡住超过 10 分钟，改为直接运行 Release DLL（CI 同款入口）后 236 项通过、exit 0；并行跑多套服务测试在本机不稳定，串行执行才作为证据。
+
+### P6-C 进度（2026-11-19，已实现并本地验证）
+
+- 服务端 `POST /api/v1/board`（`{limit}`，默认 20、上限 50）是纯投影，不落库：按项目聚合未撤回记录，输出 `items[]`（`project`、`band`、`status{value,declared_date,stale}`、`latest`、`blockers[]`、`next_steps[]`、`last_activity_at`、`last_activity_source`、`review_required`）与 `total_active`/`truncated`/`projects_without_live_records`/`active_rule`。入选与排序规则见 [无界面服务说明](../../docs/HEADLESS_SERVICE.md)；只有撤回记录的项目计入 `projects_without_live_records` 而不出现在看板上。
+- 桌面首页顶部"正在做"列表：项目名 / 下一步 / 阻塞 / 最近活动 + 来源；点一行切到那个项目，不写库、不撤回任何记录。若项目是别的宿主新建而本地列表还没有，先重读一次项目再切换。
+- **一个被测试逼出来的设计修正**：最初把看板刷新挂在 10 秒调用统计定时器上，结果 headless 编辑器套件出现"打完 PASS 仍 exit 4"和直接卡死两种症状；根因是后台 async 定时刷新的续体和测试手动泵 dispatcher 相互干扰，也让关闭路径多了一层竞态。改成只在打开/刷新/切换范围时重读后，243 项通过、exit 0。产品上也更合理：看板不该跟着调用统计的定时器跑。
+- 验证（本地、串行、隔离数据目录）：66 项 Rust（新增看板投影/排序/撤回排除/分页/过期标记 1 项）；243 项编辑与草稿（新增 7 项：面板可见性、下一步文案、band 文案、来源标签、点击切项目、撤回后消失、空看板隐藏）；8 项真实 HTTP/MCP（新增看板断言含排序与撤回）；102 项配置、备份 CLI、工作日志 MCP、P4 质量门槛、30 条误召回探针、桌面 smoke 全部通过。
+- 未做：在场（presence）与"哪个会话正在做"、dormant 降级、hook 自动写入（P6-D）、桌面端翻页（当前显示前 7 条 + "另有 N 个未显示"）。
