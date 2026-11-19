@@ -14,6 +14,102 @@ using GraphMemory.Desktop;
 using System.Reflection;
 using System.Text.Json.Nodes;
 
+// First-run walkthrough: from an empty library to "the project is on the board", driven through
+// the real controls, with per-step timings. This measures the mechanical path a new user takes
+// (plus the agent's first write), not human comprehension.
+if (args.Length > 0 && args[0] == "--first-run")
+{
+    var cliPath = args.Length > 1 ? args[1] : "src-tauri/target/debug/graph-memory-cli.exe";
+    var serviceExe = args.Length > 2 ? args[2] : "src-tauri/target/debug/graph-memory-service.exe";
+    var firstDir = Path.Combine(Path.GetTempPath(), "gm-first-run-" + Guid.NewGuid().ToString("N"));
+    var firstOutDir = Path.GetFullPath(args.Length > 3 ? args[3] : "artifacts/visual-headless");
+    Directory.CreateDirectory(firstOutDir);
+    var workDir = Path.Combine(firstDir, "project");
+    Directory.CreateDirectory(workDir);
+    var firstHost = new ServiceHost();
+    var steps = new List<(string Name, double Seconds)>();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    void Mark(string name) { steps.Add((name, watch.Elapsed.TotalSeconds)); watch.Restart(); }
+    try
+    {
+        var url = firstHost.EnsureAsync(["--data-dir", firstDir, "--service-exe", serviceExe]).GetAwaiter().GetResult();
+        using var client = new ServiceClient(url);
+        typeof(MainWindow).Assembly.GetType("GraphMemory.Desktop.Program")!
+            .GetField("Arguments", BindingFlags.Static | BindingFlags.Public)!
+            .SetValue(null, new[] { "--service-url", url });
+        AppBuilder.Configure<App>().UseSkia()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .SetupWithoutStarting();
+        var width = 1160; var height = 780;
+        var window = new MainWindow { Width = width, Height = height };
+        const BindingFlags f = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(MainWindow).GetField("client", f)!.SetValue(window, new ServiceClient(url));
+        window.Show();
+        // Stop as soon as the window is actually usable; a fixed sleep would inflate the number.
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        var emptyState = window.FindControl<StackPanel>("EmptyState")!;
+        while (DateTime.UtcNow < deadline && !emptyState.IsVisible) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(10); }
+        Dispatcher.UIThread.RunJobs();
+        if (!emptyState.IsVisible) { Console.Error.WriteLine("first-run: empty state not shown on an empty library"); return 1; }
+        Mark("打开应用（空库空态出现）");
+
+        // Step 1: add a project and bind its work directory with the keyboard.
+        window.FindControl<Expander>("AddProjectExpander")!.IsExpanded = true;
+        window.FindControl<TextBox>("ProjectName")!.Text = "first-run";
+        window.FindControl<TextBox>("ProjectDirectory")!.Text = workDir;
+        window.FindControl<TextBox>("ProjectName")!.RaiseEvent(new Avalonia.Input.KeyEventArgs
+        { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        var createdDeadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < createdDeadline && !window.FindControl<ListBox>("Projects")!.Items.Cast<ProjectItem>().Any(x => x.Name == "first-run"))
+        { Dispatcher.UIThread.RunJobs(); Thread.Sleep(10); }
+        var projects = window.FindControl<ListBox>("Projects")!.Items.Cast<ProjectItem>().ToList();
+        if (!projects.Any(x => x.Name == "first-run")) { Console.Error.WriteLine("first-run: project was not created"); return 1; }
+        var created = projects.First(x => x.Name == "first-run");
+        if (created.IsUnbound) { Console.Error.WriteLine("first-run: project was created without a work directory"); return 1; }
+        Mark("添加项目并绑定工作目录");
+
+        // Step 2: the agent writes its first record (the same command the docs hand out).
+        var psi = new System.Diagnostics.ProcessStartInfo(cliPath)
+        {
+            ArgumentList = { "log", "--host", "claude-code", "--session", "first-run-1", "--cwd", workDir, "--outcome", "第一次自动记录：接入完成" },
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+        };
+        // The child must talk to the isolated service, not to the machine-wide one.
+        psi.Environment["GM_API_URL"] = url;
+        var run = System.Diagnostics.Process.Start(psi)!;
+        run.WaitForExit(20000);
+        var wrote = run.StandardOutput.ReadToEnd();
+        if (run.ExitCode != 0) { Console.Error.WriteLine("first-run: CLI write failed: " + run.StandardError.ReadToEnd()); return 1; }
+        Mark("Agent 写入第一条记录");
+
+        // Step 3: the record is visible without any manual refresh beyond reopening the list.
+        var constructorArgs = typeof(MainWindow).GetMethod("LoadMemories", f)!;
+        var loadTask = (Task)constructorArgs.Invoke(window, null)!;
+        while (!loadTask.IsCompleted) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(10); }
+        Dispatcher.UIThread.RunJobs();
+        var board = window.FindControl<ListBox>("BoardList")!;
+        var cards = board.Items.Cast<BoardCardItem>().ToList();
+        if (!cards.Any(c => c.ProjectId == created.Id)) { Console.Error.WriteLine("first-run: project did not appear on the board: " + wrote); return 1; }
+        Mark("在首页看到这条进展");
+        var frame = window.CaptureRenderedFrame();
+        var shot = Path.Combine(firstOutDir, "first-run.png");
+        frame?.Save(shot);
+        window.Close();
+        foreach (var (name, seconds) in steps) Console.WriteLine($"STEP {name,-28} {seconds,7:F2}s");
+        Console.WriteLine($"FIRST-RUN PASS total {steps.Sum(s => s.Seconds):F2}s screenshot={shot}");
+        return 0;
+    }
+    catch (Exception e)
+    {
+        Console.Error.WriteLine(e.ToString());
+        return 1;
+    }
+    finally
+    {
+        firstHost.StopOwned();
+        try { Directory.Delete(firstDir, true); } catch { }
+    }
+}
 var binary = Path.GetFullPath(args.Length > 0 ? args[0] : "src-tauri/target/debug/graph-memory-service.exe");
 var outDir = Path.GetFullPath(args.Length > 1 ? args[1] : "artifacts/visual-headless");
 Directory.CreateDirectory(outDir);

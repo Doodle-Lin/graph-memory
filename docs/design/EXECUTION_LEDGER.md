@@ -424,3 +424,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 新增 scripts/rollback-drill.ps1：把 LOCALAPPDATA 重定向到临时树，依次跑 演练→apply→rollback，并把结果与日志逐条断言（含"回滚不得选中其它版本的备份"负例）。实测 **19 秒跑完、9 项全 PASS**：dry-run 不替换文件 / apply 成功 / apply 校验到活跃看板 / apply 替换了构建 / rollback 成功 / 忽略 9.9.9 版本备份 / 还原到旧构建 / 保留标记文件 / rollback 后看板校验通过。
 - 已接入 scripts/test-windows.ps1（用发布目录 rtifacts/ci-desktop 作为源），回滚路径从此是 CI 门槛而不是一次性手测。README 升级小节列出该命令。
 - 目标④另一项"备份恢复"此前已由可靠性审计实测通过（5 表逐表逐行逐列一致，非空/不存在/截断均被拒）。**仍缺**：3 天连续浸泡、首次使用计时（①）、Codex/DSH 插件级事件（②）。
+
+## 2026-11-19 目标第六轮：四宿主写入实测 + 首次使用机械计时
+
+- ② 四宿主写入：新增 	est_four_host_write_paths_all_attribute_to_the_project，四条路径各写一条并断言 source 与归属：Claude Code（stdin payload → claude-code:cc-1）、Codex（显式参数 → codex:cx-1）、DSH（一行式 + DSH_SESSION_ID → dsh:dsh-session-1）、任意 shell（CLI 直调 → shell:sh-1）；4 条全部落在同一个项目、inbox 为 0、互不覆盖。**未归属率 0/4**。测试 12 项通过。
+- **过程事故（如实记录）**：该用例首次运行时，一行式脚本 graph-memory-log.ps1 把 GM_SERVICE_DIR 覆盖成机器级工作库，导致一条测试记录写进了真实库（inbox，id e59890fc…）。已按规范撤回（version 2，原因写明"测试误写"），并修正优先级：显式 GM_API_URL / GM_SERVICE_DIR 一律优先于自动发现。修正后重跑，真实库总数保持 16 条不变。这条 bug 对用户同样是隐患（隔离环境里被静默改道），修得值。
+- ① 首次使用：Desktop.Visual.Tests --first-run 从空库走"打开应用 → 回车建项目并绑定目录 → Agent 写入第一条记录 → 首页看到它"，用真实控件与真实 CLI，实测 **1.54s**（打开 1.28s / 建项目绑定 0.06s / 写入 0.13s / 出现在看板 0.07s），断言项目被创建且已绑定、记录出现在看板，并输出截图 artifacts/visual-headless/first-run.png。**这是机械路径计时，不是人类认知耗时**；"≤10 分钟"仍需真实新用户验证，不能据此宣称达成。
+- 已把 --first-run 接入 scripts/test-windows.ps1；顺手让"添加项目"表单在创建成功后自动收起。

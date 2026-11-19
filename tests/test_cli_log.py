@@ -234,5 +234,51 @@ class CliLogTest(unittest.TestCase):
         self.assertEqual(self.work_logs(project)['memories'], [], 'dry run wrote a record')
 
 
+    def test_four_host_write_paths_all_attribute_to_the_project(self):
+        # Goal criterion ②: four host kinds share one contract. Each path must produce a record
+        # whose source names its host and whose project comes from cwd, with zero unattributed.
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        if not shell:
+            self.skipTest('no PowerShell host available to exercise the hook scripts')
+        project_dir = self.root / 'repo'
+        project_dir.mkdir()
+        project = self.api('/api/v1/projects', {'name': 'Four hosts', 'directory': project_dir.as_posix()})['id']
+        hook = ROOT / 'scripts' / 'graph-memory-hook.ps1'
+        wrapper = ROOT / 'scripts' / 'graph-memory-log.ps1'
+        cli = BIN / ('graph-memory-cli' + SUFFIX)
+
+        # 1) Claude Code: hook payload on stdin.
+        payload = json.dumps({'hook_event_name': 'Stop', 'session_id': 'cc-1', 'cwd': str(project_dir)})
+        claude = subprocess.run(
+            [shell, '-NoProfile', '-File', str(hook), '-CliExe', str(cli), '-Outcome', 'Claude Code 通过 Stop hook 写入'],
+            input=payload, text=True, encoding='utf8', capture_output=True, timeout=120, env=self.env)
+        self.assertEqual(claude.returncode, 0, claude.stderr)
+        # 2) Codex: explicit host parameters, no payload.
+        codex = subprocess.run(
+            [shell, '-NoProfile', '-File', str(hook), '-CliExe', str(cli), '-HostName', 'codex',
+             '-Session', 'cx-1', '-Cwd', str(project_dir), '-Outcome', 'Codex 通过显式参数写入'],
+            capture_output=True, text=True, encoding='utf8', timeout=120, env=self.env)
+        self.assertEqual(codex.returncode, 0, codex.stderr)
+        # 3) DSH: one-line wrapper; host and session come from the environment.
+        dsh = subprocess.run(
+            [shell, '-NoProfile', '-File', str(wrapper), '-CliExe', str(cli), '-Outcome', 'DSH 通过一行式写入'],
+            capture_output=True, text=True, encoding='utf8', timeout=120, cwd=str(project_dir),
+            env={**self.env, 'DSH_SESSION_ID': 'dsh-session-1'})
+        self.assertEqual(dsh.returncode, 0, dsh.stderr)
+        # 4) Any host that can run a command: the CLI itself.
+        code, _, err = self.cli('log', '--host', 'shell', '--session', 'sh-1',
+                                '--cwd', str(project_dir), '--outcome', '任意 shell 直接调用 CLI')
+        self.assertEqual(code, 0, err)
+
+        logs = self.work_logs(project)['memories']
+        self.assertEqual(len(logs), 4, [l['source'] for l in logs])
+        self.assertEqual(sorted(l['source'] for l in logs),
+                         ['claude-code:cc-1', 'codex:cx-1', 'dsh:dsh-session-1', 'shell:sh-1'])
+        inbox = self.api('/api/v1/projects/inbox', {})['id']
+        self.assertEqual(self.api('/api/v1/search', {'scope': 'project', 'project_id': inbox})['total'], 0,
+                         'a record was filed into the inbox instead of the project')
+        self.assertEqual(len({l['work_log']['outcome'] for l in logs}), 4, 'hosts overwrote each other')
+
+
 if __name__ == '__main__':
     unittest.main()

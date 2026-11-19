@@ -537,6 +537,7 @@ ShowEditor(false);project=next;switching=true;Find<ListBox>("Projects").Selected
         var id=response["id"]!.GetValue<string>();
         var existing=response["existing"]?.GetValue<bool>()??false;
         Set("ProjectName","");Set("ProjectDirectory","");
+        Find<Expander>("AddProjectExpander").IsExpanded=false;   // 建完就收起，别把空表单留在侧栏
         await LoadProjects();
         var next=Find<ListBox>("Projects").Items.Cast<ProjectItem>().First(x=>x.Id==id);
         await SwitchScope(next);

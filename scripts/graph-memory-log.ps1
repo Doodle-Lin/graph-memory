@@ -64,14 +64,21 @@ if (-not $Session) {
 }
 if (-not $Cwd) { $Cwd = (Get-Location).Path }
 
-# A managed service is discovered the same way the MCP transport does it.
-if (-not $env:GM_SERVICE_DIR) {
+# A managed service is discovered the same way the MCP transport does it, but an explicit
+# GM_API_URL or GM_SERVICE_DIR always wins: otherwise a wrapper started with GM_API_URL pointed at
+# an isolated service would still be re-routed into the machine-wide library.
+if (-not $env:GM_API_URL -and -not $env:GM_SERVICE_DIR) {
     $managed = Join-Path $env:LOCALAPPDATA 'GraphMemory\workspace-v1'
     if (Test-Path -LiteralPath (Join-Path $managed 'service.json')) { $env:GM_SERVICE_DIR = $managed }
 }
-if (-not $env:GM_SERVICE_EXE) {
-    $exe = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions\0.4.0\graph-memory-service.exe'
-    if (Test-Path -LiteralPath $exe) { $env:GM_SERVICE_EXE = $exe }
+if (-not $env:GM_API_URL -and -not $env:GM_SERVICE_EXE) {
+    $versions = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions'
+    if (Test-Path -LiteralPath $versions) {
+        $exe = Get-ChildItem -LiteralPath $versions -Directory | Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'graph-memory-service.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($exe) { $env:GM_SERVICE_EXE = $exe }
+    }
 }
 
 $arguments = @('log', '--host', $HostName, '--session', $Session, '--cwd', $Cwd, '--outcome', $Outcome, '--status', $Status)
