@@ -20,6 +20,8 @@ param(
     [string]$Status = 'in_progress',
     [string[]]$Next = @(),
     [string]$TranscriptPath = '',
+    # Explicit service address; needed when the desktop runs against a non-default service.
+    [string]$ServiceUrl = '',
     # Dry run prints what would be written and stores nothing; the documentation's first check
     # step relies on this.
     [switch]$DryRun

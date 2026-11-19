@@ -449,3 +449,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 另：codex-hook agent 取证——Codex 0.170.0 内置 Stop 生命周期钩子（stdin payload 含 session_id/cwd/transcript_path/last_assistant_message），codex features list 显示 hooks stable，用 -c 内存覆盖解析配置片段的 exit=0；**notify 已被 computer-use 占用，不可替换**。hook 脚本已改为优先使用 last_assistant_message（Codex 的 rollout 与 Claude transcript 结构不同），并新增对应用例。DSH 侧确认可订阅 	urn/end / gent/turn-stopping，但插件未实现。
 - soak 系列（3×5 分钟）：82/83/83 条写入，各 3 次崩溃全部自愈，记录数一致；首轮有 1 次写入因落在崩溃窗口失败，已由上面的 CLI 重试修复。
 - 验证：266 编辑器、13 CLI、10 帧视觉、首次使用机械路径 1.67s，均通过。
+
+## 2026-11-19 目标第九轮：冷启动复测暴露"修复未生效"，已真修并端到端验证
+
+- 第二次冷启动实测（同一位只准看界面的 agent）发现**上一轮的 -ServiceUrl 修复没生效**：两个脚本的 param() 里根本没有 $ServiceUrl，界面下发的命令一执行就 A parameter cannot be found that matches parameter name 'ServiceUrl'（exit 1）。比"静默写错库"更糟：既不给可用命令也不解释。根因是我用文本替换加参数时匹配失败却没有校验。
+- 本轮真正修好并**端到端验证**：按界面命令的原文形状执行（脚本 + -ServiceUrl http://127.0.0.1:19013，cwd 在绑定目录）→ exit 0、saved work_log … project=<隔离项目ID>、隔离库里查到 1 条记录。发布目录与用户安装目录里的脚本都已确认含 [string]。
+- 同轮修掉复测里的其余摩擦：写入后界面自动刷新（5 秒轮询，仅在窗口前台、无草稿、不忙时执行；连跑两遍 266 项编辑器用例稳定）、"刷新记忆"不再跳进单条记录、横幅明确写"（CLI / hook 写入不计入这个计数）"、个人经验空态说明项目记录在左侧项目里、一行式命令提示"要在绑定的工作目录里执行"。
+- 已把该构建安装到 %LOCALAPPDATA%\GraphMemory\versions\0.4.0（upgrade -Apply，board 校验 4 个项目）。第三次冷启动复测正在进行，用来给"首次使用 ≤10 分钟"一个修复后的真实数字。

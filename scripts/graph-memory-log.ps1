@@ -18,6 +18,9 @@ param(
     [string]$HostName = '',
     [string]$Session = '',
     [string]$CliExe = '',
+    # Explicit service address; a desktop started with --service-url must pin it here, or the CLI
+    # would discover the machine-wide library instead.
+    [string]$ServiceUrl = '',
     [switch]$DryRun
 )
 

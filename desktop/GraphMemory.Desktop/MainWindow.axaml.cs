@@ -113,6 +113,9 @@ public partial class MainWindow : Window {
     string serviceUrl="";
     readonly ServiceHost host=new();
     readonly DispatcherTimer activityTimer=new(){Interval=TimeSpan.FromSeconds(10)};
+    // 写入发生在别的进程（Agent/CLI），界面只能靠轮询知道。只在窗口前台、没有草稿、不忙时刷新，
+    // 避免打断正在编辑的内容，也避免后台空转。
+    readonly DispatcherTimer refreshTimer=new(){Interval=TimeSpan.FromSeconds(5)};
     // 主流程要能只用键盘走完：单行输入回车提交，多行正文用 Ctrl+Enter 保存。
     void WireKeyboard(){
         void Enter(TextBox box,Action action)=>box.KeyDown+=(_,e)=>{if(e.Key!=Avalonia.Input.Key.Enter)return;e.Handled=true;action();};
@@ -137,13 +140,13 @@ public partial class MainWindow : Window {
             var entries=status["activity"]!.AsArray();
             var reads=entries.Where(x=>x!["tool"]!.GetValue<string>() is "memory_search" or "memory_context").Sum(x=>x!["successes"]!.GetValue<long>());
             var writes=entries.Where(x=>x!["tool"]!.GetValue<string>() is "memory_write" or "memory_update").Sum(x=>x!["successes"]!.GetValue<long>());
-            Find<TextBlock>("AgentStatus").Text=entries.Count==0?"服务可用，尚未观察到 MCP 调用":$"已观察到 MCP 成功调用：检索 {reads} 次，写入 / 更新 {writes} 次";
+            Find<TextBlock>("AgentStatus").Text=entries.Count==0?"服务可用；尚未观察到 MCP 调用（CLI / hook 写入不计入这个计数）":$"已观察到 MCP 成功调用：检索 {reads} 次，写入 / 更新 {writes} 次（CLI / hook 写入不计入）";
             var latest=entries.FirstOrDefault();
             Find<TextBlock>("AgentDetail").Text=latest==null?"首次接入一次，之后由 Agent 按任务检索和沉淀，无需逐次复制。":$"最近调用：{latest["tool"]} · {BoardTime.Ago(latest["last_at"]?.GetValue<string>()??"")} · {(latest["last_ok"]!.GetValue<bool>()?"成功":"失败，请检查宿主工具错误")}。记录不代表 Agent 已采用结果。";
         }catch{Find<TextBlock>("AgentStatus").Text="接入状态暂不可用";Find<TextBlock>("AgentDetail").Text="请刷新或重试连接；未将服务可用推断为 Agent 已接入。";}
         finally{checkingActivity=false;}
     }
-    async void RefreshClick(object? s,RoutedEventArgs e)=>await Run(async()=>{await RefreshWorkspaceDirectoryAsync();await LoadProjects();await LoadMemories();await RestoreDraftsAfterLoad();await LoadAgentStatus();});
+    async void RefreshClick(object? s,RoutedEventArgs e)=>await Run(async()=>{await RefreshWorkspaceDirectoryAsync();await LoadProjects();await LoadMemories();if(drafts.Count>0)await RestoreDraftsAfterLoad();await LoadAgentStatus();});
     readonly Dictionary<string,(DispatcherTimer timer,object? label)> copyFeedback=new();
     // Restart the acknowledgement on repeat clicks; timers never hold the busy gate.
     void ShowCopied(string name){
@@ -354,7 +357,7 @@ public partial class MainWindow : Window {
     void ShowListStatus(string text){Find<Border>("ListStatusPanel").IsVisible=true;Find<TextBlock>("ListStatus").Text=text;}
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
-    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
+    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();refreshTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();refreshTimer.Tick+=(_,_)=>{if(busy||!IsActive||HasDraft())return;_=LoadMemories();};Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();refreshTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
     async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();
@@ -480,7 +483,7 @@ public partial class MainWindow : Window {
         // 否则会出现"上面有卡片、下面说还没有记忆"的自相矛盾。
         Find<StackPanel>("EmptyState").IsVisible=empty;Find<TextBlock>("ListHeading").Text=searching?"搜索结果":project==null?"最近记录":"本项目记录（含相关个人经验）";
         Find<TextBlock>("EmptyHeading").Text=searching?"没有找到相关记忆":excluded>0?"没有未撤回的记忆":project==null?"还没有记录":"这个项目还没有记录";
-        Find<TextBlock>("EmptyHint").Text=searching?"试试更短的关键词，或清空搜索。":excluded>0?"其余记录已撤回，可勾选上方“显示已撤回”查看原因。":project==null?"接入 Agent 后踩坑与方法会自动沉淀；也可以点“记一条”。":"Agent 写入后会出现在这里；也可以点“记一条”手动补充。";
+        Find<TextBlock>("EmptyHint").Text=searching?"试试更短的关键词，或清空搜索。":excluded>0?"其余记录已撤回，可勾选上方“显示已撤回”查看原因。":project==null?"接入 Agent 后踩坑与方法会自动沉淀；也可以点“记一条”。项目里的记录在左侧项目中查看。":"Agent 写入后会出现在这里；也可以点“记一条”手动补充。";
         Find<StackPanel>("EmptySteps").IsVisible=!searching&&excluded==0;
         var banner=Find<TextBlock>("RetractedBanner");
         banner.IsVisible=ShowRetracted()||excluded>0;

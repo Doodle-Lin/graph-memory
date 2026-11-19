@@ -57,7 +57,7 @@ public partial class MainWindow {
         if(!File.Exists(OneLineScript()))throw new InvalidOperationException("安装目录里没有 graph-memory-log.ps1，请使用完整安装目录。");
         var text=BuildOneLineCommand();
         await Clipboard.SetTextAsync(text);
-        Find<TextBlock>("HookHint").Text="已复制。这是最小写入命令：宿主、会话与工作目录会自动推断，只需填本次结论。适合 Codex、DSH、ZCode 或任何能执行命令的工具。";
+        Find<TextBlock>("HookHint").Text="已复制。这是最小写入命令：宿主、会话与工作目录会自动推断，只需填本次结论。请在你绑定的那个工作目录里执行它，否则记录会进未归属收件箱。适合 Codex、DSH、ZCode 或任何能执行命令的工具。";
         ShowCopied("CopyOneLineCommandButton");
         StatusMessage("一行式命令已复制。");
     });
