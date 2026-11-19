@@ -1,0 +1,74 @@
+﻿# One-line work log from any agent shell.
+#
+# Fills in what the shell already knows — the working directory, the host, the session id — so the
+# caller only has to pass the conclusion. In a DSH session the host and session come from the
+# DSH_* environment; elsewhere pass -HostName and optionally -Session.
+#
+#   .\scripts\graph-memory-log.ps1 -Outcome "改完看板判定，跑到真实库验证" -Next "把规范落到 DSH 侧"
+#
+# Exit codes are the CLI's: 0 written (or -DryRun), 2 bad arguments, 3 service/HTTP failure,
+# 4 the service rejected a reused event id.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Outcome,
+    [string[]]$Next = @(),
+    [ValidateSet('in_progress', 'completed', 'blocked', 'planned')][string]$Status = 'in_progress',
+    [string]$Project = '',
+    [string]$Cwd = '',
+    [string]$HostName = '',
+    [string]$Session = '',
+    [string]$CliExe = '',
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Resolve-Cli {
+    if ($CliExe -and (Test-Path -LiteralPath $CliExe)) { return $CliExe }
+    if ($env:GM_CLI_EXE -and (Test-Path -LiteralPath $env:GM_CLI_EXE)) { return $env:GM_CLI_EXE }
+    $installed = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions\0.4.0\graph-memory-cli.exe'
+    if (Test-Path -LiteralPath $installed) { return $installed }
+    $beside = Join-Path $PSScriptRoot 'graph-memory-cli.exe'
+    if (Test-Path -LiteralPath $beside) { return $beside }
+    $packaged = Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts\desktop\graph-memory-cli.exe'
+    if (Test-Path -LiteralPath $packaged) { return $packaged }
+    $found = Get-Command 'graph-memory-cli' -ErrorAction SilentlyContinue
+    if ($found) { return $found.Source }
+    return ''
+}
+
+$cli = Resolve-Cli
+if (-not $cli) { throw 'graph-memory-cli.exe not found; set GM_CLI_EXE or run the installer/upgrade script.' }
+
+if (-not $HostName) {
+    $HostName = if ($env:DSH_SESSION_ID) { 'dsh' }
+                elseif ($env:CLAUDE_SESSION_ID) { 'claude-code' }
+                elseif ($env:CODEX_HOME) { 'codex' }
+                else { 'shell' }
+}
+if (-not $Session) {
+    $Session = if ($env:DSH_SESSION_ID) { $env:DSH_SESSION_ID } else { 'adhoc-' + (Get-Date -Format 'yyyyMMdd-HHmmss') }
+}
+if (-not $Cwd) { $Cwd = (Get-Location).Path }
+
+# A managed service is discovered the same way the MCP transport does it.
+if (-not $env:GM_SERVICE_DIR) {
+    $managed = Join-Path $env:LOCALAPPDATA 'GraphMemory\workspace-v1'
+    if (Test-Path -LiteralPath (Join-Path $managed 'service.json')) { $env:GM_SERVICE_DIR = $managed }
+}
+if (-not $env:GM_SERVICE_EXE) {
+    $exe = Join-Path $env:LOCALAPPDATA 'GraphMemory\versions\0.4.0\graph-memory-service.exe'
+    if (Test-Path -LiteralPath $exe) { $env:GM_SERVICE_EXE = $exe }
+}
+
+$arguments = @('log', '--host', $HostName, '--session', $Session, '--cwd', $Cwd, '--outcome', $Outcome, '--status', $Status)
+# `powershell -File script.ps1 -Next a,b` binds the pair as one string, so split it here instead
+# of silently writing "a,b" as a single next step.
+$steps = @()
+foreach ($item in $Next) { foreach ($part in ($item -split ',')) { if ($part.Trim()) { $steps += $part.Trim() } } }
+foreach ($step in $steps) { $arguments += @('--next', $step) }
+if ($Project) { $arguments += @('--project', $Project) }
+if ($DryRun) { $arguments += '--dry-run' }
+
+& $cli @arguments
+exit $LASTEXITCODE

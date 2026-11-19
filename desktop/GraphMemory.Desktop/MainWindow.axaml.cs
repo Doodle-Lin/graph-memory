@@ -62,7 +62,7 @@ public sealed record KindOption(string Value,string Label) { public override str
 public sealed record BoardCardItem(JsonNode Data){
     public string ProjectId{get{try{return Data["project"]!["id"]!.GetValue<string>();}catch{return "";}}}
     public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();return (Data["review_required"]?.GetValue<bool>()??false)?name+"（待归类）":name;}catch{return "未命名项目";}}}
-    public string NextStep{get{try{var steps=Data["next_steps"]!.AsArray();return steps.Count>0?"下一步："+steps[0]!["text"]!.GetValue<string>():"未记录下一步";}catch{return "未记录下一步";}}}
+    public string NextStep{get{try{var steps=Data["next_steps"]!.AsArray();if(steps.Count==0)return "未记录下一步";var first="下一步："+steps[0]!["text"]!.GetValue<string>();return steps.Count>1?$"{first}（还有 {steps.Count-1} 项）":first;}catch{return "未记录下一步";}}}
     public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
     public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
     public bool Stale{get{try{return Data["status"]!["stale"]!.GetValue<bool>();}catch{return false;}}}

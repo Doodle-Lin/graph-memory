@@ -29,19 +29,60 @@ public class WinCap {
 '@
 }
 
+if (-not ('WinCapEnum' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class WinCapEnum {
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    public static List<IntPtr> ForProcess(uint pid) {
+        var found = new List<IntPtr>();
+        EnumWindows((h, l) => {
+            uint owner;
+            GetWindowThreadProcessId(h, out owner);
+            if (owner == pid && IsWindowVisible(h)) { found.Add(h); }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+}
+
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $handle = [IntPtr]::Zero
+$bestArea = 0
+$rect = New-Object WinCap+RECT
 while ((Get-Date) -lt $deadline) {
-    $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if (-not $process) { throw "process $ProcessId is gone" }
-    $process.Refresh()
-    if ($process.MainWindowHandle -ne 0 -and [WinCap]::IsWindowVisible($process.MainWindowHandle)) {
-        $handle = $process.MainWindowHandle
-        break
+    if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { throw "process $ProcessId is gone" }
+    # A window that was minimised reports a rect far off screen, and a window still initialising
+    # can report a tiny one, so restore the likely main window first and then keep the largest
+    # visible top-level window of the process.
+    $main = (Get-Process -Id $ProcessId).MainWindowHandle
+    if ($main -ne 0 -and [WinCapEnum]::IsIconic($main)) {
+        [void][WinCap]::ShowWindow($main, 9)      # SW_RESTORE
+        Start-Sleep -Milliseconds 500
     }
-    Start-Sleep -Milliseconds 200
+    foreach ($candidate in [WinCapEnum]::ForProcess([uint32]$ProcessId)) {
+        if ([WinCap]::GetWindowRect($candidate, [ref]$rect)) {
+            $area = ($rect.Right - $rect.Left) * ($rect.Bottom - $rect.Top)
+            if ($area -gt $bestArea -and ($rect.Right - $rect.Left) -ge 300 -and ($rect.Bottom - $rect.Top) -ge 200) {
+                $bestArea = $area
+                $handle = $candidate
+            }
+        }
+    }
+    if ($handle -ne [IntPtr]::Zero) { break }
+    Start-Sleep -Milliseconds 250
 }
-if ($handle -eq [IntPtr]::Zero) { throw "process $ProcessId has no visible main window" }
+if ($handle -eq [IntPtr]::Zero) { throw "process $ProcessId has no visible main window of usable size" }
 
 if ($ResizeWidth -gt 0 -and $ResizeHeight -gt 0) {
     if (-not ('WinCapMove' -as [type])) {

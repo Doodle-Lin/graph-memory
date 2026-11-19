@@ -370,3 +370,12 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - CLI对真实服务自检通过：`graph-memory-cli projects`列出4个项目，3个标注no work directory、Graph Memory为e:/workspace/graph-memory。
 - 边界：被停的9个mcp_server进程由宿主按需重启，期间其调用会失败；未改用户任何MCP/指令配置；DSH/Codex仍需自行调用hook命令才能自动写入。快照与旧安装位于upgrade-backups/p6-20261119-164416/。
 - 升级后 MCP 通道端到端复验：用安装目录里的 mcp_server.exe 对真实服务执行 initialize / tools/list / tools/call(memory_projects)，退出码 0、列出五个 v1 工具、返回 4 个真实项目（3 个无目录、Graph Memory 绑定 e:/workspace/graph-memory）。说明升级没有破坏既有宿主连接契约。
+
+## 2026-11-19 P6-G DSH 侧接入与一行式写入
+
+- 新增scripts/graph-memory-log.ps1：一行式工作日志。宿主与会话自动取自DSH_SESSION_ID / CLAUDE_SESSION_ID / CODEX_HOME（缺省shell+时间戳），cwd取当前目录，CLI与工作库按安装目录+service.json自动发现；-Next支持逗号拆分（`powershell -File`传数组会把a,b绑成一个字符串，实测踩到）。
+- 在真实安装上验证：本会话（DSH，DSH_SESSION_ID=session-5c6f15d1…）用该脚本写入真实库，cwd匹配到Graph Memory项目；同一结论重试重放原结果（幂等），换结论产生新记录；看板显示"进行中·刚刚·来自 dsh（会话 session-…）·3 条记录"。
+- 数据纠正：第一次用Invoke-RestMethod改记录时未声明UTF-8，中文被写成'?'；改用UTF-8字节数组+charset重新纠正至v3，核对无问号。该坑写进docs/AGENT_ADOPTION.md。
+- 交互：看板"下一步"显示首条并标注"（还有 N 项）"，不再让人以为只有一条待办。
+- 视觉验证工具加固：capture-window.ps1在窗口最小化时先SW_RESTORE，并枚举该进程所有顶层窗口取最大者（MainWindowHandle曾指向初始化中的小窗口，报160x28）。真实安装重截图1176×819与916×659。
+- 边界：DSH仍无插件级turn/end事件，自动写入要靠会话按规范调用该脚本；未改用户任何宿主配置。未推送。

@@ -76,6 +76,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<安装目录>\graph-memory
 
 Claude Code 的 `Stop` 事件会把 JSON 从 stdin 传进来，此时**不需要**任何参数，脚本自动取 `session_id` / `cwd` / `transcript_path`；文件是 UTF-8 **带 BOM**，否则 Windows PowerShell 按 ANSI 解码会语法错误。脚本永远 exit 0，失败写 `%LOCALAPPDATA%\GraphMemory\hook-failures\`。
 
+### 2.5 一行式（DSH / Codex / 任何 shell 都适用）
+
+```powershell
+.\scripts\graph-memory-log.ps1 -Outcome "改完看板判定，并在真实库上验证" -Next "把写入固化","补归类入口"
+```
+
+宿主、会话、工作目录都自动取：`DSH_SESSION_ID` / `CLAUDE_SESSION_ID` / `CODEX_HOME` 决定 `--host` 与 `--session`（都没有时用 `shell` + 时间戳），`cwd` 取当前目录，CLI 与工作库按安装目录与 `service.json` 自动发现。这是"Agent 自己就能接完"的最小形态——不需要 Graph Memory 为该宿主写适配。
+
+两个实测踩到的坑：
+- `powershell -File script.ps1 -Next a,b` 会把 `a,b` 绑成一个字符串，脚本会按逗号拆开；用 `& .\script.ps1 -Next a,b` 传数组也可以。
+- 如果你自己写 HTTP 客户端调 `/api/v1/memories`，**必须声明 UTF-8**（`Content-Type: application/json; charset=utf-8` 或用 UTF-8 字节数组）。PowerShell 的 `Invoke-RestMethod` 传字符串时默认按本地编码发送，会把中文写成 `?`——本机实测踩到并已修复。
+
 ## 3. 宿主对照
 
 | 宿主 | 配置位置 | 自动写入 | 精确恢复会话 |
