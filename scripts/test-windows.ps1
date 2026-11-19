@@ -101,8 +101,12 @@ try {
         '-X', 'utf8', 'tests/eval/check_false_recall.py', '--exe', 'src-tauri/target/debug/graph-memory-service.exe'
     )
 
-    Invoke-Native -Label 'Work log MCP and restore' -FilePath $Python -CommandArgs @(
+    Invoke-Native -Label 'Python: work log and hook CLI tests' -FilePath $Python -CommandArgs @(
         '-X', 'utf8', 'tests/test_work_logs.py'
+    )
+
+    Invoke-Native -Label 'Python: hook CLI and Claude hook script' -FilePath $Python -CommandArgs @(
+        '-X', 'utf8', 'tests/test_cli_log.py'
     )
 
     Invoke-Native -Label 'Setup console tests' -FilePath $Dotnet -CommandArgs @(

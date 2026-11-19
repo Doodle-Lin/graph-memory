@@ -33,6 +33,10 @@ path = "src/bin/mcp_server.rs"
 name = "graph-memory-backup"
 path = "src/bin/graph-memory-backup.rs"
 
+[[bin]]
+name = "graph-memory-cli"
+path = "src/bin/graph-memory-cli.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
 

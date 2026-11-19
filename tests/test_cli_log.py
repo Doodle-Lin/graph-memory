@@ -1,0 +1,169 @@
+"""Hook path integration: real service, real graph-memory-cli.exe, synthetic host payloads.
+
+This covers the chain that P6-D adds — host hook -> CLI -> attribution -> work log — without a
+model in the loop, so a failure here means the automation itself is broken rather than a model
+declining to call a tool.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / 'src-tauri' / 'target' / 'debug'
+FLAGS = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+SUFFIX = '.exe' if os.name == 'nt' else ''
+
+
+class CliLogTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='gm-cli-')
+        self.root = Path(self.tmp.name)
+        self.data = self.root / 'isolated'
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GM_')}
+        self.proc = subprocess.Popen(
+            [str(BIN / ('graph-memory-service' + SUFFIX)), '--data-dir', str(self.data)],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=FLAGS)
+        deadline = time.monotonic() + 15
+        info = None
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                self.fail(self.proc.communicate()[1].decode(errors='replace'))
+            try:
+                info = json.loads((self.data / 'service.json').read_text())
+                break
+            except (OSError, ValueError):
+                time.sleep(.05)
+        self.assertIsNotNone(info, 'service did not advertise itself')
+        env['GM_API_URL'] = info['api_url']
+        self.env = env
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.communicate(timeout=5)
+        self.tmp.cleanup()
+
+    def api(self, path, body=None):
+        request = urllib.request.Request(
+            self.env['GM_API_URL'] + path,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+    def cli(self, *args, exe=None):
+        result = subprocess.run(
+            [str(exe or BIN / ('graph-memory-cli' + SUFFIX)), *args],
+            cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf8', timeout=60,
+            creationflags=FLAGS)
+        return result.returncode, result.stdout, result.stderr
+
+    def work_logs(self, project_id):
+        return self.api('/api/v1/search', {'scope': 'project', 'project_id': project_id, 'kind': 'work_log'})
+
+    def test_matched_cwd_writes_one_traceable_work_log(self):
+        project = self.api('/api/v1/projects', {'name': 'Cli project', 'directory': 'E:\\work\\cli'})['id']
+        code, out, err = self.cli('log', '--host', 'claude-code', '--session', 's-42',
+                                  '--cwd', 'E:/work/cli', '--outcome', '修好了构建脚本',
+                                  '--next', '补一条回归用例')
+        self.assertEqual(code, 0, err)
+        self.assertIn('project=' + project, out)
+        logs = self.work_logs(project)['memories']
+        self.assertEqual(len(logs), 1, logs)
+        record = logs[0]
+        self.assertEqual(record['kind'], 'work_log')
+        self.assertEqual(record['source'], 'claude-code:s-42')
+        self.assertEqual(record['work_log']['status'], 'in_progress')
+        self.assertEqual(record['work_log']['next_steps'], ['补一条回归用例'])
+        self.assertIn('修好了构建脚本', record['content'])
+        self.assertIn('E:/work/cli', record['content'])
+
+    def test_repeating_the_same_call_writes_nothing_new(self):
+        project = self.api('/api/v1/projects', {'name': 'Repeat', 'directory': 'E:\\work\\repeat'})['id']
+        for _ in range(2):
+            code, _, err = self.cli('log', '--host', 'claude-code', '--session', 's-1',
+                                    '--cwd', 'E:/work/repeat', '--outcome', '同一件事')
+            self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.work_logs(project)['memories']), 1)
+        # A different outcome in the same session is a different milestone, not a duplicate.
+        code, _, err = self.cli('log', '--host', 'claude-code', '--session', 's-1',
+                                '--cwd', 'E:/work/repeat', '--outcome', '换了一件事')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.work_logs(project)['memories']), 2)
+
+    def test_unmatched_folder_is_stated_not_guessed(self):
+        code, out, err = self.cli('log', '--host', 'codex', '--session', 's-9',
+                                  '--cwd', 'D:/no/such/project', '--outcome', '在别的地方干的活')
+        self.assertEqual(code, 0, err)
+        self.assertIn('项目待确认', out)
+        self.assertTrue(self.api('/api/v1/search', {'scope': 'project', 'project_id': 'inbox'})['memories'])
+        self.assertIn('项目待确认', self.api('/api/v1/search', {'scope': 'project', 'project_id': 'inbox'})['memories'][0]['content'])
+
+    def test_bad_arguments_write_nothing(self):
+        code, _, err = self.cli('log', '--host', 'claude-code', '--session', 's-1', '--outcome', '  ')
+        self.assertEqual(code, 2, err)
+        code, _, err = self.cli('log', '--host', 'claude-code', '--session', 's-1',
+                                '--outcome', 'x', '--status', 'done')
+        self.assertEqual(code, 2, err)
+        code, _, err = self.cli('log', '--host', 'claude-code', '--session', 's-1',
+                                '--outcome', 'x', '--date', '2026-02-30')
+        self.assertEqual(code, 2, err)
+        code, _, err = self.cli('log', '--host', 'claude-code', '--session', 's-1', '--outcome', 'x', '--nope')
+        self.assertEqual(code, 2, err)
+        self.assertEqual(self.api('/api/v1/search', {'scope': 'all'})['total'], 0)
+
+    def test_dry_run_prints_the_request_and_writes_nothing(self):
+        project = self.api('/api/v1/projects', {'name': 'Dry', 'directory': 'E:\\work\\dry'})['id']
+        code, out, err = self.cli('log', '--host', 'dsh', '--session', 's-7',
+                                  '--cwd', 'E:/work/dry', '--outcome', '只演练', '--dry-run')
+        self.assertEqual(code, 0, err)
+        body = json.loads(out)
+        self.assertEqual(body['project_id'], project)
+        self.assertTrue(body['event_id'].startswith('wl1:dsh:s-7:'))
+        self.assertEqual(self.api('/api/v1/search', {'scope': 'all'})['total'], 0)
+
+    def test_json_flag_returns_the_service_response(self):
+        self.api('/api/v1/projects', {'name': 'Json', 'directory': 'E:\\work\\json'})
+        code, out, err = self.cli('log', '--host', 'dsh', '--session', 's-3',
+                                  '--cwd', 'E:/work/json', '--outcome', '结构化输出', '--json')
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload['memory']['kind'], 'work_log')
+        self.assertEqual(payload['memory']['work_log']['outcome'], '结构化输出')
+
+    def test_claude_stop_hook_script_redacts_and_records(self):
+        # The hook runs under whichever PowerShell the host machine has; only Windows PowerShell
+        # is guaranteed here, so do not assume pwsh.
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        if not shell:
+            self.skipTest('no PowerShell host available to exercise the hook script')
+        project = self.api('/api/v1/projects', {'name': 'Hooked', 'directory': self.root.as_posix()})['id']
+        transcript = self.root / 'transcript.jsonl'
+        transcript.write_text('\n'.join([
+            json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '先看一眼'}]}}),
+            json.dumps({'type': 'assistant', 'message': {'content': [
+                {'type': 'text', 'text': '改完了 hook 链路，token=abcdef123456 用完就撤。'}]}}),
+        ]) + '\n', encoding='utf8')
+        payload = json.dumps({'session_id': 'hook-session', 'cwd': str(self.root), 'transcript_path': str(transcript)})
+        script = ROOT / 'scripts' / 'graph-memory-hook.ps1'
+        result = subprocess.run(
+            [shell, '-NoProfile', '-File', str(script), '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX))],
+            input=payload, text=True, encoding='utf8', capture_output=True, timeout=120, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        logs = self.work_logs(project)['memories']
+        self.assertEqual(len(logs), 1, logs)
+        content = logs[0]['content']
+        self.assertIn('改完了 hook 链路', content)
+        self.assertNotIn('abcdef123456', content, 'the hook must not store a secret from the transcript')
+        self.assertIn('已隐去', content)
+        self.assertEqual(logs[0]['source'], 'claude-code:hook-session')
+
+
+if __name__ == '__main__':
+    unittest.main()

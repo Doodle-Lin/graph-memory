@@ -16,6 +16,10 @@ work-memory.db 保存项目、project/personal 范围记忆、修订历史和幂
 
 活跃看板用 `POST /api/v1/board`（`{limit}`，默认 20、上限 50），同样是纯投影、不落库：按项目聚合未撤回记录，返回 `items[]`（`project`、`band`（`in_progress`/`recently_completed`/`open_items`）、`status{value,declared_date,stale}`、`latest`、`blockers[]`、`next_steps[]`、`last_activity_at`、`last_activity_source`、`review_required`）与 `total_active`/`truncated`/`projects_without_live_records`/`active_rule`。入选条件写在响应的 `active_rule` 里：`work_log` 声明日在本地区时区今天往前 2 天内且为 `in_progress`/`blocked`，或 `completed` 的 `work_log` 在 48 小时内，或存在 72 小时内未撤回的 `blocker`/`next_step`；撤回记录一律不计入，从未有记录的、只有撤回记录的项目都不会出现（后者只计入 `projects_without_live_records`）。排序为“有阻塞 → 有下一步 → 最近活动 → 项目 ID”，`stale=true` 表示最新 `work_log` 声明 `in_progress` 但声明日期已早于该记录自己声明的时区当天，界面必须说明“未确认完成”。
 
+## Hook 写入 CLI
+
+`graph-memory-cli.exe log --host <宿主> --session <会话> --outcome <结论> [--cwd <目录>] [--status ...] [--next ...] [--project <id>] [--date/--offset] [--dry-run] [--json]` 是给宿主 hook 用的**单次写入口**，不经过 MCP、不要求模型配合：先 `POST /api/v1/attribution` 解析 `cwd`，命中写该项目，未命中则 `POST /api/v1/projects/inbox` 并在正文首行写“项目待确认（目录未匹配任何项目）”；随后 `POST /api/v1/memories` 写 `kind=work_log`，`event_id` 由宿主/会话/项目/日期/结论哈希组成，重复调用重放原结果。服务地址与 MCP 用同一套发现规则（`GM_SERVICE_DIR`+`service.json`，或 `GM_API_URL`），两者必须指向同一工作目录才能看到同一批记录。退出码：0 已写入（或 `--dry-run`），2 参数不合法未写入，3 服务或 HTTP 失败，4 服务拒绝了复用的事件 ID。每个请求 3 秒超时；`scripts/graph-memory-hook.ps1` 是 Claude Code `Stop` 的封装，仅从 transcript 末尾取最后一条助手文本、脱敏后调用本 CLI，失败写入 `%LOCALAPPDATA%\GraphMemory\hook-failures\` 并始终以 0 退出。
+
 无项目只返回个人经验；有项目只返回本项目与个人经验。上下文保留来源、条件、版本、原案例引用。复制时重新取最新数据。
 
 旧兼容接口使用 service-graph.db，不接触旧 graph.db 或旧全局端口文件。只开启必要的 health/stats/graph/recent/model_status/write/retrieve。新旧模型不自动互通。静态页面及未开放旧接口返回404。

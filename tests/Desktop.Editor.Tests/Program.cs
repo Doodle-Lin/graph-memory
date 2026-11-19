@@ -281,7 +281,8 @@ try {
     Trace("start");
     // 探针子进程写完后会停住等父进程 Kill(整棵树) 来模拟崩溃，整段必须有硬超时，否则失败会留下孤儿进程。
     var draftDeadline=DateTime.UtcNow.AddMinutes(4);
-    var draftWatchdog=new Thread(()=>{while(DateTime.UtcNow<draftDeadline)Thread.Sleep(500);Trace("watchdog timeout");Environment.Exit(4);}){IsBackground=true};
+    var draftDone=false;
+    var draftWatchdog=new Thread(()=>{while(!draftDone&&DateTime.UtcNow<draftDeadline)Thread.Sleep(500);if(draftDone){Trace("watchdog disarmed");return;}Trace("watchdog timeout");Environment.Exit(4);}){IsBackground=true};
     draftWatchdog.Start();
     try{
         Trace("host service");
@@ -568,7 +569,10 @@ try {
             Console.WriteLine("OK stale baseline warns, 409 keeps the persisted draft, reload clears it");
         } finally { otherHost.StopOwned(); }
     } finally {
-        draftDeadline=DateTime.UtcNow;
+        // 草稿段已结束：解除看门狗，而不是把期限设为"此刻"。后者会让看门狗在下一次 500ms
+        // 醒来时 Environment.Exit(4)，把之后已经通过的用例变成假失败——本批实测踩到：
+        // 套件打印若干 OK 后静默 exit 4，且没有异常栈，因为退出发生在看门狗线程里。
+        draftDone=true;
         draftWindow?.Close();
         draftHost.StopOwned();
         try{System.IO.Directory.Delete(draftRoot,true);}catch{}
@@ -622,11 +626,13 @@ try {
         Check(card!.NextStep.Contains("补桌面列表"),"board card ignored the work log next step: "+card.NextStep);
         Check(card.BandLabel=="进行中","board card band label is wrong: "+card.BandLabel);
         Check(card.SourceLabel!="","board card has no source label");
-        // 点卡片=切到那个项目
+        // 点卡片=切到那个项目。这里等"实际切过去"而不是等 busy 归位：SelectionChanged 的
+        // async void 处理器可能还没开始跑，busy 仍是 false，只等 busy 会假通过。
         Control<ListBox>("BoardList").SelectedItem=card;
-        Pump(()=>!(bool)typeof(MainWindow).GetField("busy",flags)!.GetValue(window)!);
-        var current=(ProjectItem?)typeof(MainWindow).GetField("project",flags)!.GetValue(window);
-        Check(current?.Id==boardProject,"clicking a board card did not switch to that project");
+        var switched=()=>(typeof(MainWindow).GetField("project",flags)!.GetValue(window) as ProjectItem)?.Id==boardProject;
+        var switchDeadline=DateTime.UtcNow.AddSeconds(10);
+        while(!switched()&&DateTime.UtcNow<switchDeadline){Dispatcher.UIThread.RunJobs();Thread.Sleep(5);}
+        Check(switched(),"clicking a board card did not switch to that project");
         // 撤回唯一记录后，项目不再算"活跃"
         Post("api/v1/memories/retract",new{id=boardMemory["id"]!.GetValue<string>(),expected_version=1,reason="测试撤回"});
         Complete((Task)Invoke("LoadBoard")!);

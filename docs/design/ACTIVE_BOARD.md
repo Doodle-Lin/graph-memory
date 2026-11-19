@@ -213,3 +213,12 @@ P6-D 是关键路径：**没有它，P6-C/P6-E 只是空看板**。
 - **一个被测试逼出来的设计修正**：最初把看板刷新挂在 10 秒调用统计定时器上，结果 headless 编辑器套件出现"打完 PASS 仍 exit 4"和直接卡死两种症状；根因是后台 async 定时刷新的续体和测试手动泵 dispatcher 相互干扰，也让关闭路径多了一层竞态。改成只在打开/刷新/切换范围时重读后，243 项通过、exit 0。产品上也更合理：看板不该跟着调用统计的定时器跑。
 - 验证（本地、串行、隔离数据目录）：66 项 Rust（新增看板投影/排序/撤回排除/分页/过期标记 1 项）；243 项编辑与草稿（新增 7 项：面板可见性、下一步文案、band 文案、来源标签、点击切项目、撤回后消失、空看板隐藏）；8 项真实 HTTP/MCP（新增看板断言含排序与撤回）；102 项配置、备份 CLI、工作日志 MCP、P4 质量门槛、30 条误召回探针、桌面 smoke 全部通过。
 - 未做：在场（presence）与"哪个会话正在做"、dormant 降级、hook 自动写入（P6-D）、桌面端翻页（当前显示前 7 条 + "另有 N 个未显示"）。
+
+### P6-D 进度（2026-11-19，已实现并本地验证，仅 Claude Code）
+
+- 新增 `graph-memory-cli.exe log`：hook 用的单次写入口，不经过 MCP。先 `POST /api/v1/attribution` 解析 `cwd`，命中写该项目，未命中走 `POST /api/v1/projects/inbox` 且正文首行写"项目待确认（目录未匹配任何项目）"；再 `POST /api/v1/memories` 写 `kind=work_log`。`event_id = wl1:{host}:{session}:{project}:{date}:{outcome 哈希}`，重复调用重放原结果，换结论/换天/换宿主才是新记录。退出码 0/2/3/4，每个请求 3 秒超时。
+- 纯逻辑（事件 ID、参数校验、正文与标题组装、本地偏移格式）挪进 `hook_log.rs`，用 `--lib` 单测覆盖；CLI 只剩参数解析与 HTTP。
+- 实例发现抽成 `service_discovery` 模块，`mcp_server` 改为引用同一份实现——否则 hook 可能写到与 Agent 不同的工作库。
+- `scripts/graph-memory-hook.ps1`：Claude Code `Stop` 封装，读 stdin 事件、从 transcript 末尾取最后一条助手文本、脱敏（`sk-`/`Bearer`/`api_key=`/`token=`/cookie）、600 字截断后调 CLI；失败写 `%LOCALAPPDATA%\GraphMemory\hook-failures\` 并**始终 exit 0**，不阻塞宿主。文件必须是 UTF-8 **带 BOM**，否则 Windows PowerShell 按 ANSI 解码中文会直接语法错误（本轮实测踩到）。
+- 验证：`tests/test_cli_log.py` 7 项通过（命中归属写入、重复调用不重复、换结论新增、未匹配进收件箱并标注、四类非法参数都不写、`--dry-run` 不写、`--json` 结构、真实调用 hook 脚本并断言密钥被脱敏）；Rust 5 项新单测覆盖事件 ID 稳定性/敏感性、参数校验、正文与标题规则。
+- 未做：DSH（`turn/end`）、Codex、ZCode 的钩子；**没有改动用户真实的 `~/.claude/settings.json`**；hook 是"回合结束"触发而非"任务完成"，一天会积累多条 `in_progress`；脱敏是正则，无法穷尽。接入步骤与排查见 [宿主 hook](../HOOKS.md)。

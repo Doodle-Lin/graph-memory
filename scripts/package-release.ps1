@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     Builds the Graph Memory release package for Windows x64.
@@ -42,7 +42,7 @@ $Csproj = Join-Path $RepoRoot 'desktop/GraphMemory.Desktop/GraphMemory.Desktop.c
 $McpSource = Join-Path $RepoRoot 'src-tauri/src/bin/mcp_server.rs'
 $ReleaseRoot = Join-Path $RepoRoot 'artifacts/release'
 $RustRelease = Join-Path $RepoRoot 'src-tauri/target/release'
-$RustBins = @('graph-memory-service.exe', 'mcp_server.exe', 'graph-memory-backup.exe')
+$RustBins = @('graph-memory-service.exe', 'mcp_server.exe', 'graph-memory-backup.exe', 'graph-memory-cli.exe')
 
 function Write-Step([string]$Message) {
     Write-Host ""
@@ -211,6 +211,7 @@ $readmeTail = @'
 - graph-memory-service.exe：本地 v1 HTTP 服务，数据目录 --data-dir，端口 --port。
 - mcp_server.exe：MCP stdio 服务（serverInfo.version = __VERSION__）。
 - graph-memory-backup.exe：export / verify / restore 备份 CLI。恢复只写入空目录，绝不覆盖现有工作库。
+- graph-memory-cli.exe：宿主 hook 用的一次性写入 CLI（`log` 子命令）。配合 scripts/graph-memory-hook.ps1 使用，见 docs/HOOKS.md。
 - VERSION.txt：本包版本；SHA256SUMS.txt：目录内所有文件的 sha256，可逐项校验。
 - 自检：scripts/verify-release.ps1 会校验完整性、哈希、版本一致性、解压后 smoke 测试与一次真实导出→校验→恢复往返。
 '@

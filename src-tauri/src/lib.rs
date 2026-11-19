@@ -14,3 +14,5 @@ mod desktop;
 pub use desktop::run;
 
 pub mod work_log;
+pub mod service_discovery;
+pub mod hook_log;

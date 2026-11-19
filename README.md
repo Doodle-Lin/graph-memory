@@ -26,6 +26,8 @@
 
 新增结构化工作日志：实际工作日期、项目、具体过程、结果、状态和下一步，可跨会话按任意日期区间检索。宿主采用自动日志约定后，在有意义的多轮任务节点写入；仅连接MCP不保证所有模型自动调用。见[工作日志使用说明](docs/WORK_LOGS.md)。现有安装需升级服务/MCP并重载工具；本批未自动改动真实宿主配置。
 
+不依赖模型自觉的路径是宿主 hook：`scripts/graph-memory-hook.ps1` + `graph-memory-cli.exe log`，在 Claude Code 的 `Stop` 事件里按工作目录解析项目并写一条 `work_log`，未匹配目录进"未归属收件箱（项目待确认）"。接入方式与排查见[宿主 hook](docs/HOOKS.md)；Graph Memory 不会自动改你的 hooks 配置。
+
 ## 五个 MCP 工具（v1）
 
 | 工具 | 用途 |

@@ -337,3 +337,12 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 过程偏差：最初把看板刷新挂在10秒调用统计定时器上，headless编辑器套件出现"打印PASS后仍exit4"与直接卡住两种症状；改回只在打开/刷新/切换范围时重读后，243项PASS、exit0。另确认两次长时间挂起是测试子服务进程继承了重定向管道导致的父进程阻塞（清理调试二进制遗留服务后终止）。这两条都写进文档，不把"曾经打印过PASS"当作通过。
 - 验证（串行、隔离数据目录）：66项Rust、243项编辑/草稿、8项真实HTTP/MCP、102项配置、备份CLI、工作日志MCP、P4质量门槛、30条误召回探针、桌面smoke全部通过。看板仍无在场（presence）信息，`stale`只表示声明日已过、不代表有人在做。
 - 未做：hook自动写入（P6-D）、presence与dormant降级、桌面翻页；未推送、未替换用户安装、未在真实库执行。
+
+## 2026-11-19 P6-D Hook 写入链路（Claude Code）
+
+- 新增`graph-memory-cli.exe log`：不经过MCP的单次写入口，先`POST /api/v1/attribution`解析`cwd`，未命中走`POST /api/v1/projects/inbox`并在正文首行写“项目待确认（目录未匹配任何项目）”，再`POST /api/v1/memories`写`kind=work_log`；`event_id`由宿主/会话/项目/日期/结论哈希组成，重复调用重放原结果；退出码0已写入/2参数错误/3服务失败/4事件ID冲突，每请求3秒超时。
+- 纯逻辑抽到`hook_log.rs`并用`--lib`单测覆盖；实例发现抽成`service_discovery`模块，`mcp_server`改为引用同一实现——两套发现规则会让hook与Agent指向不同工作库。
+- `scripts/graph-memory-hook.ps1`封装Claude Code `Stop`：读stdin事件、取transcript末尾最后一条助手文本、正则脱敏后调用CLI；失败写`%LOCALAPPDATA%\GraphMemory\hook-failures\`并始终exit0，不阻塞宿主。实测Windows PowerShell按ANSI解码无BOM脚本会中文语法错误，故该脚本必须是UTF-8带BOM。
+- 验证：`tests/test_cli_log.py` 7项通过（命中归属、重复幂等、换结论新增、未匹配进收件箱并标注、四类非法参数不写、dry-run不写、json结构、真实跑hook脚本并断言密钥脱敏）；新增5项Rust单测；`scripts/test-windows.ps1`已纳入该套件。发布脚本RustBins与桌面复制目标已加入`graph-memory-cli.exe`。
+- 编辑器套件曾反复"打印若干OK后静默exit4"：探针发现根因是既有的草稿段看门狗在`finally`里把期限设为"此刻"，随后在下一次500ms醒来时执行`Environment.Exit(4)`；此前该套件在草稿段后即结束所以侥幸获胜，本批新增的P6-A/P6-C用例排在它后面才稳定暴露。改为`draftDone`标志显式解除看门狗后，243项PASS且exit0。另确认把套件输出管到`Select-Object`时，子服务继承管道会让父进程等不到EOF而挂起，故一律改为cmd重定向到文件。
+- 未做：DSH/Codex/ZCode钩子；未改动用户真实`~/.claude/settings.json`（文档给出可复制的hooks片段）；hook是回合级触发，不能判断任务真正完成；脱敏仅正则，无法穷尽凭据形态。未推送、未替换用户安装、未在真实库执行。

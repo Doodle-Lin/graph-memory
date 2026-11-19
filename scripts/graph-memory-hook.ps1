@@ -1,0 +1,104 @@
+﻿# Claude Code `Stop` hook -> one work log per finished turn.
+#
+# Invoked by Claude Code with the hook payload on stdin. It must never block or fail the host, so:
+# every error is swallowed, the CLI has its own 3 second HTTP timeouts, and the script always exits
+# 0. A failure is appended to %LOCALAPPDATA%\GraphMemory\hook-failures\ so it is discoverable
+# instead of silent.
+#
+# Nothing here writes into the work library by itself: the CLI resolves the project from the
+# working directory and the service decides what to store.
+
+[CmdletBinding()]
+param(
+    [string]$CliExe = '',
+    [int]$MaxChars = 600
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Write-Failure([string]$Message) {
+    try {
+        $dir = Join-Path $env:LOCALAPPDATA 'GraphMemory\hook-failures'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $file = Join-Path $dir ((Get-Date).ToString('yyyy-MM-dd') + '.log')
+        Add-Content -LiteralPath $file -Value ("{0} {1}" -f (Get-Date).ToString('o'), $Message) -Encoding utf8
+    } catch { }
+}
+
+function Resolve-Cli {
+    if ($CliExe -and (Test-Path -LiteralPath $CliExe)) { return $CliExe }
+    if ($env:GM_CLI_EXE -and (Test-Path -LiteralPath $env:GM_CLI_EXE)) { return $env:GM_CLI_EXE }
+    $beside = Join-Path $PSScriptRoot 'graph-memory-cli.exe'
+    if (Test-Path -LiteralPath $beside) { return $beside }
+    $packaged = Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts\desktop\graph-memory-cli.exe'
+    if (Test-Path -LiteralPath $packaged) { return $packaged }
+    $found = Get-Command 'graph-memory-cli' -ErrorAction SilentlyContinue
+    if ($found) { return $found.Source }
+    return ''
+}
+
+# Secrets must never reach the work library, even when a transcript quotes them.
+function Remove-Secrets([string]$Text) {
+    if (-not $Text) { return '' }
+    $Text = $Text -replace '(?i)\bsk-[A-Za-z0-9_\-]{8,}', '[已隐去密钥]'
+    $Text = $Text -replace '(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}', 'Bearer [已隐去]'
+    $Text = $Text -replace '(?i)\b(api[_-]?key|token|secret|password)\s*[=:]\s*\S+', '$1=[已隐去]'
+    $Text = $Text -replace '(?i)\b(cookie|set-cookie)\s*:\s*[^\r\n]+', '$1: [已隐去]'
+    return $Text
+}
+
+# The last assistant text in the transcript is the closest thing to "what just happened".
+function Get-LastAssistantText([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    try {
+        $lines = Get-Content -LiteralPath $Path -Tail 200 -Encoding utf8
+    } catch { return '' }
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $line = $lines[$i]
+        if (-not $line -or $line -notmatch 'assistant') { continue }
+        try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+        if ($entry.type -ne 'assistant') { continue }
+        $blocks = $entry.message.content
+        if (-not $blocks) { continue }
+        foreach ($block in $blocks) {
+            if ($block.type -eq 'text' -and $block.text) {
+                $text = [string]$block.text
+                if ($text.Trim()) { return $text }
+            }
+        }
+    }
+    return ''
+}
+
+try {
+    $raw = [Console]::In.ReadToEnd()
+    $payload = $null
+    if ($raw.Trim()) {
+        try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { Write-Failure "unreadable hook payload: $($_.Exception.Message)" }
+    }
+    $session = if ($payload -and $payload.session_id) { [string]$payload.session_id } else { 'unknown-session' }
+    $cwd = if ($payload -and $payload.cwd) { [string]$payload.cwd } else { (Get-Location).Path }
+    $transcript = if ($payload -and $payload.transcript_path) { [string]$payload.transcript_path } else { '' }
+
+    $summary = Remove-Secrets (Get-LastAssistantText $transcript)
+    $summary = ($summary -replace '\s+', ' ').Trim()
+    if (-not $summary) {
+        $summary = "会话结束，未取到可解析的助手回复（cwd=$cwd）。"
+    }
+    if ($summary.Length -gt $MaxChars) {
+        $summary = $summary.Substring(0, $MaxChars) + '…'
+    }
+
+    $cli = Resolve-Cli
+    if (-not $cli) {
+        Write-Failure 'graph-memory-cli.exe not found; set GM_CLI_EXE or copy it next to this script. No record was written.'
+        exit 0
+    }
+    $output = & $cli log --host 'claude-code' --session $session --cwd $cwd --outcome $summary 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Failure "cli exit $LASTEXITCODE for session $session : $output"
+    }
+} catch {
+    Write-Failure "hook failed: $($_.Exception.Message)"
+}
+exit 0
