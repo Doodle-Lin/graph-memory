@@ -57,6 +57,21 @@ function Start-Service-Hidden {
     }
     throw 'service did not advertise itself'
 }
+function Invoke-Bounded([string]$exe, [string[]]$cliArgs, [int]$timeoutSeconds) {
+    # A hung child would stall the whole soak silently (one six hour run lost an hour this way), so
+    # every external tool call is bounded and reported.
+    $outFile = Join-Path $run ('bounded-' + [guid]::NewGuid().ToString('N') + '.log')
+    $argLine = ($cliArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    $command = '/c ""' + $exe + '" ' + $argLine + ' > "' + $outFile + '" 2>&1"'
+    $p = Start-Process -FilePath 'cmd.exe' -ArgumentList $command -PassThru -WindowStyle Hidden
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    if (-not $p.HasExited) {
+        try { $p.Kill() } catch { }
+        return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; Log = $outFile }
+    }
+    return [pscustomobject]@{ ExitCode = $p.ExitCode; TimedOut = $false; Log = $outFile }
+}
 function Invoke-Cli([string[]]$cliArgs) {
     # Run through cmd with file redirection: ProcessStartInfo.ArgumentList does not exist on
     # Windows PowerShell (it is .NET Core only), and PowerShell-owned pipes keep this script
@@ -97,8 +112,15 @@ try {
     $nextCrash = $started.AddSeconds($CrashEverySeconds)
     $i = 0
     $expected = 0
+    $iterationWatch = [System.Diagnostics.Stopwatch]::StartNew()
     while (((Get-Date) - $started).TotalMinutes -lt $Minutes) {
         $i++
+        if ($i -gt 1) {
+            $elapsedMs = [int]$iterationWatch.ElapsedMilliseconds
+            if ($elapsedMs -gt 120000) { Say "SLOW: iteration $($i-1) took $elapsedMs ms"; $report.failures += "iteration $($i-1) took $elapsedMs ms" }
+            elseif ($i % 10 -eq 0) { Say "iteration $($i-1) took $elapsedMs ms" }
+        }
+        $iterationWatch.Restart()
         $outcome = "soak write $i at " + (Get-Date).ToString('HH:mm:ss')
         $result = Invoke-Cli @('log', '--host', 'soak', '--session', "s-$i", '--cwd', $projectDir,
             '--outcome', $outcome, '--next', 'continue soaking')
@@ -130,14 +152,14 @@ try {
         }
         if ($i % 20 -eq 0) {
             $backupFile = Join-Path $run ("backup-$i.gmbackup")
-            & (Resolve-Path $BackupExe).Path export --data-dir $dataDir --output $backupFile | Out-Null
-            if ($LASTEXITCODE -eq 0) { $report.backups_ok++ } else { $report.backups_failed++; $report.failures += "backup export failed at write $i" }
-            & (Resolve-Path $BackupExe).Path verify $backupFile | Out-Null
-            if ($LASTEXITCODE -ne 0) { $report.failures += "backup verify failed at write $i" }
+            $export = Invoke-Bounded (Resolve-Path $BackupExe).Path @('export','--data-dir',$dataDir,'--output',$backupFile) 120
+            if ($export.ExitCode -eq 0) { $report.backups_ok++ } else { $report.backups_failed++; $report.failures += "backup export failed at write $i (exit=$($export.ExitCode) timedout=$($export.TimedOut))" }
+            $verify = Invoke-Bounded (Resolve-Path $BackupExe).Path @('verify',$backupFile) 120
+            if ($verify.ExitCode -ne 0) { $report.failures += "backup verify failed at write $i (exit=$($verify.ExitCode) timedout=$($verify.TimedOut))" }
             $restoreDir = Join-Path $run ("restore-$i")
             New-Item -ItemType Directory -Path $restoreDir -Force | Out-Null
-            & (Resolve-Path $BackupExe).Path restore --input $backupFile --data-dir $restoreDir | Out-Null
-            if ($LASTEXITCODE -eq 0) {
+            $restore = Invoke-Bounded (Resolve-Path $BackupExe).Path @('restore','--input',$backupFile,'--data-dir',$restoreDir) 180
+            if ($restore.ExitCode -eq 0) {
                 $report.restores_ok++
                 # Count records inside the restored copy through its own service.
                 $restoreLog = Join-Path $run ("restore-$i-service.log")
@@ -168,6 +190,7 @@ try {
         }
         Start-Sleep -Seconds $IntervalSeconds
     }
+    if ($i -gt 1) { Say "iteration $($i-1) took $([int]$iterationWatch.ElapsedMilliseconds) ms" }
     $final = Api '/api/v1/search' @{ scope = 'all'; include_retracted = $true }
     $report.records_expected = $expected
     $report.records_final = $final.total
