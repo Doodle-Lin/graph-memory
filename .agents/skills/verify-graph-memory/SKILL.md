@@ -5,7 +5,7 @@ description: Verify Graph Memory end to end through isolated MCP work logs, date
 
 # Graph Memory verification
 
-Run from the repository root (currently `E:/workspace/graph-memory`). Read `docs/WORK_LOGS.md`, `docs/design/EXECUTION_LEDGER.md` and the [feature map](features/README.md) first. Current source baseline is P4 plus work logs, 0.4.0; P5 on `codex/p5-semantic-hold-20261116` is unaccepted. Recheck these facts on future runs; do not assume a clean working tree or current binaries. Reuse this skill rather than creating a second verifier for the same product.
+Run from the repository root (currently `E:/workspace/graph-memory`). Read `docs/WORK_LOGS.md`, `docs/design/EXECUTION_LEDGER.md` and the [feature map](features/README.md) first. Current source baseline is 0.4.0 with work logs, inbox reassignment and the adoption scripts; the desktop adds board/editor/onboarding views, the CLI adds `adopt` and `-ServiceUrl`, and `scripts/` carries the hook, wrapper, upgrade/rollback and soak tooling. Verify these claims against the tree before trusting them. Recheck these facts on future runs; do not assume a clean working tree or current binaries. Reuse this skill rather than creating a second verifier for the same product.
 
 ## Launch and dependencies
 
@@ -59,6 +59,6 @@ For native UI, save/discard only synthetic drafts, close the owned window, then 
 
 ## Broader checks and limits
 
-`scripts/test-windows.ps1 -Dotnet <dotnet-path> -Python python` runs full source regression and P4 quality gates. Editor.Tests uses headless controls/reflection for some paths; its current 220 assertions are not native input/screenshot proof. `--smoke-test` skips window creation. `scripts/verify-release.ps1` separately checks an actual package; debug success does not validate a ZIP. [Model adoption](features/model-adoption.md) uses `scripts/verify-work-log-adoption.py`, a real external model route excluded from the default offline verifier. The older `scripts/verify-claude-mcp.py` explicitly asks for writes; it does not test spontaneous work-log adoption.
+`scripts/test-windows.ps1 -Dotnet <dotnet-path> -Python python` runs full source regression and P4 quality gates. Editor.Tests uses headless controls/reflection for some paths; its current 266 assertions are not native input/screenshot proof. `--smoke-test` skips window creation. `scripts/verify-release.ps1` separately checks an actual package; debug success does not validate a ZIP. [Model adoption](features/model-adoption.md) uses `scripts/verify-work-log-adoption.py`, a real external model route excluded from the default offline verifier. The older `scripts/verify-claude-mcp.py` explicitly asks for writes; it does not test spontaneous work-log adoption.
 
 Current self-validation and gaps are in `features/README.md`. Use `$maintain-verification-skill` when source, controls, CLI or package behavior changes. This skill grants no deployment or host-configuration permission and creates no schedule.

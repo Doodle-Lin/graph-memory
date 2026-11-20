@@ -4,6 +4,7 @@
 |---|---|---|
 | [MCP memory continuity](mcp-continuity.md) | fresh actual stdio processes + isolated HTTP service | Fresh pass 2026-11-17; not model adoption |
 | [Work logs and period recall](work-logs.md) | project creation + actual MCP + restore readback | Fresh pass 2026-11-17; dates, project boundaries, two-page recall, corrections and metadata restore |
+| [Inbox reassignment](inbox-reassign.md) | public HTTP project/inbox + actual MCP write + reassign/history | Fresh pass 2026-11-20; versioned move, 409/400 rules, history kept |
 | [Backup and restore](backup-restore.md) | actual CLI + restored service | Fresh pass 2026-11-17; full payload equal, excludes merge/overwrite/UI |
 | [Native desktop editing](desktop-editing.md) | real Windows input + screenshots + HTTP readback | Not rerun this update; previous functional pass, visual capture blocked |
 | [Model adoption](model-adoption.md) | real Claude multi-turn/new session + optional Codex reader | Not rerun this update; prior 0.4.0 sample passed; Codex writing/Hermes unverified |
@@ -21,3 +22,5 @@ Original successful evidence: `artifacts/verification/run-e6ae3f06ea764896aac8c2
 Failed attempts retained: `run-9ac51e49823a4ea6838d32f34858e2a8` (Windows extended path string mismatch; repaired with samefile), `run-d229de05474d4c8da788a99de43572f3` (search's transient score incorrectly compared as persisted field; now removed only that field before full record equality). Both failed runs cleaned owned state. These were verifier errors, not weakened product requirements.
 
 Claude supplied a desktop workflow draft with tools disabled. Its screenshot-only evidence rule and guessed host-configuration actions were rejected; final instructions require public state readback and exclude host configuration changes.
+
+Current self-validation (2026-11-20): `artifacts/verification/run-bf901eb830844fbe89a9d96dba73a8bc/`, source 4d37e3a plus this feature addition, actual MCP version 0.4.0. Four mapped offline features ran in one pass — mcp_continuity, work_logs, **inbox_reassign (new)**, backup_restore — all passed; both owned services stopped, scratch removed, actions/inbox-reassign/work-logs/backup/build/result evidence retained. The inbox feature was added because the desktop gained 移到该项目 and the service gained `POST /api/v1/memories/reassign`; the earlier verifier had no coverage for it. The 2026-11-17 run (`run-44be0b67a1034a9f98dd73f68ce215d0`) covers only the three original features.

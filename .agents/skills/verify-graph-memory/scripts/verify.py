@@ -46,7 +46,7 @@ def run(bin_dir):
     env['GM_DRAFT_DIR'] = str(scratch / 'drafts')
     events, processes, handles = [], [], []
     result = {'status': 'failed', 'evidence': str(evidence), 'scratch': str(scratch)}
-    result['features'] = {name: 'not_run' for name in ('mcp_continuity', 'work_logs', 'backup_restore')}
+    result['features'] = {name: 'not_run' for name in ('mcp_continuity', 'work_logs', 'inbox_reassign', 'backup_restore')}
 
     def save(name, obj):
         (evidence / name).write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding='utf8')
@@ -101,6 +101,23 @@ def run(bin_dir):
         if expect_error:
             return response['result']
         return json.loads(response['result']['content'][0]['text'])
+
+    def http(info, method, path, body):
+        """Call the public v1 API and return (status, payload) without raising on 4xx."""
+        request = urllib.request.Request(info['api_url'] + path, method=method,
+            data=json.dumps(body).encode('utf8') if body is not None else None,
+            headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                status, text = response.status, response.read().decode('utf8')
+        except urllib.error.HTTPError as error:
+            status, text = error.code, error.read().decode('utf8')
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = text
+        events.append({'method': method, 'path': path, 'body': body, 'status': status, 'result': payload})
+        return status, payload
 
     def project(info, name):
         body = {'name': name}
@@ -197,6 +214,44 @@ def run(bin_dir):
         save('source-final-doctor.json', doctor(info['api_url'], info['pid'], data))
         save('restored-final-doctor.json', doctor(copy['api_url'], copy['pid'], restored))
         result['features']['backup_restore'] = 'passed'
+        # Unfiled records move into a project as a versioned move, never as a silent rewrite.
+        inbox_status, inbox = http(info, 'POST', '/api/v1/projects/inbox', {})
+        require(inbox_status in (200, 201) and inbox['id'] == 'inbox', 'inbox project did not resolve')
+        filed = mcp(info, 'memory_write', {'memory_scope': 'project', 'project_id': 'inbox',
+            'event_id': 'reassign-' + uuid.uuid4().hex, 'title': '待归类记录',
+            'content': 'REASSIGN：这条记录还没归到项目。', 'kind': 'note'})['memory']
+        moved_status, moved = http(info, 'POST', '/api/v1/memories/reassign',
+            {'id': filed['id'], 'expected_version': 1, 'project_id': alpha})
+        require(moved_status == 200 and moved['changed'] is True, 'reassign did not report a change')
+        require(moved['memory']['project_id'] == alpha and moved['memory']['version'] == 2,
+                'reassign did not move the record or bump its version')
+        require(moved['previous_project_id'] == 'inbox', 'reassign lost the previous project')
+        in_alpha = mcp(info, 'memory_search', {'scope': 'project', 'project_id': alpha, 'limit': 100})
+        in_inbox = mcp(info, 'memory_search', {'scope': 'project', 'project_id': 'inbox', 'limit': 100})
+        require(any(m['id'] == filed['id'] for m in in_alpha['memories']), 'moved record missing from its new project')
+        require(all(m['id'] != filed['id'] for m in in_inbox['memories']), 'moved record is still listed in the inbox')
+        stale_status, _ = http(info, 'POST', '/api/v1/memories/reassign',
+            {'id': filed['id'], 'expected_version': 1, 'project_id': 'inbox'})
+        require(stale_status == 409, 'a stale expected_version was not a conflict')
+        personal_status, _ = http(info, 'POST', '/api/v1/memories/reassign',
+            {'id': written['id'], 'expected_version': updated['version'], 'project_id': alpha})
+        require(personal_status == 400, 'a personal note was movable between projects')
+        noop_status, noop = http(info, 'POST', '/api/v1/memories/reassign',
+            {'id': filed['id'], 'expected_version': 2, 'project_id': alpha})
+        require(noop_status == 200 and noop['changed'] is False and noop['memory']['version'] == 2,
+                'moving a record where it already is bumped the version')
+        retract_status, retracted = http(info, 'POST', '/api/v1/memories/retract',
+            {'id': filed['id'], 'expected_version': 2, 'reason': 'isolated verifier'})
+        require(retract_status == 200 and retracted['memory']['version'] == 3, 'retracting the moved record failed')
+        blocked_status, _ = http(info, 'POST', '/api/v1/memories/reassign',
+            {'id': filed['id'], 'expected_version': 3, 'project_id': 'inbox'})
+        require(blocked_status == 400, 'a retracted record was movable')
+        history_status, history = http(info, 'POST', '/api/v1/memories/history', {'id': filed['id']})
+        require(history_status == 200 and [v['version'] for v in history['history']] == [3, 2, 1],
+                'history lost the move or the retraction')
+        save('inbox-reassign.json', {'filed': filed, 'moved': moved, 'noop': noop,
+                                     'history': history, 'alpha': in_alpha, 'inbox': in_inbox})
+        result['features']['inbox_reassign'] = 'passed'
         result['status'] = 'passed'
     except Exception as error:
         result['error'] = str(error)
