@@ -494,3 +494,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 产品延迟实测（隔离服务）：CLI 写入 133ms、board 6ms、cmd 往返 414ms——确认此前"每轮 2 分钟"是流程卡顿而非产品慢。
 - 已启动 3 天连续浸泡：scripts/soak.ps1 -Minutes 4320 -IntervalSeconds 60 -CrashEverySeconds 1800 -OutRoot artifacts/soak-3day（run 20261120-085527，已确认服务 up 并开始写入）。**需要真实 72 小时**，期间可用 scripts/soak-status.ps1 -OutRoot artifacts/soak-3day 查看进度。
 - 仍未达成：3 天跑满；DSH 插件级事件未安装验证。
+
+## 2026-11-20 目标第十五轮：项目自带的验证 skill 补齐收件箱归类（maintainer 结论 changed）
+
+- 按 erify-graph-memory 原有流程跑了一遍：**4 个离线特性全通过**（mcp_continuity / work_logs / backup_restore + 本轮新增 inbox_reassign），MCP 0.4.0，两个自持服务已停、scratch 已删、证据保留在 rtifacts/verification/run-bf901eb830844fbe89a9d96dba73a8bc/。
+- 修的是**验证器的覆盖缺口**（不是产品）：验证器早于 POST /api/v1/memories/reassign 与桌面"移到该项目"，故新增 eatures/inbox-reassign.md 和 verify.py 的对应动作：从公共 API 建收件箱 → 用真实 stdio MCP 写入 → 移到项目，断言 changed=true、version=2、previous_project_id、新项目可见/旧项目不可见、stale 409、个人记录 400、原地移动不升版、已撤回 400、history 仍为 [3,2,1]。
+- 顺带修文档漂移：SKILL.md 里"baseline 是 P4"的描述已过期（现含 board/editor/onboarding 视图、CLI adopt 与 -ServiceUrl、hook/wrapper/upgrade/soak 脚本），断言数 220 → 266；features/README.md 增加索引行与本轮自验证段落。
+- 3 天浸泡（run 20261120-085527）正在推进：90 秒内记录数 3→5（约 45–60 秒一条），服务 up。需要真实 72 小时，预计 2026-11-23 08:55 结束。
