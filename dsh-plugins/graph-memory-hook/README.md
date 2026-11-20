@@ -31,14 +31,21 @@ read the plugin's log output before assuming the shell command is wrong.
 
 ## What has actually been verified
 
-- The bundle manifest, patch, locale JSON and icon are syntactically valid and `index.js` imports
-  cleanly under Node 24.
-- A fake cordis context confirms the plugin subscribes to `assistant/message`, `session/event` and
-  `turn/end`, and that `turn/end` spawns `powershell` with the expected arguments (the child exits 0).
-- **The spawned child did not produce a record in an isolated service, and wrote no failure entry,
-  while the same script with the same arguments writes correctly when invoked directly.** The root
-  cause is not known. Do not assume the plugin works because the child exits 0: the hook script
-  always exits 0 by design.
+`node tests/simulate-dsh-plugin.mjs` (wired into `scripts/test-windows.ps1`) fakes the cordis
+context, feeds `assistant/message` and `turn/end`, and requires a real record — `source` starting
+with `dsh:`, content taken from the assistant text, filed under the session's project — inside an
+isolated service the script starts and removes itself. It passes.
+
+The first version of this plugin spawned `powershell` with `detached: true` and wrote nothing: on
+this Windows setup a DETACHED_PROCESS powershell exits immediately (exit 0) without running the
+script. The spawn is no longer detached; `stdio: 'ignore'` plus `unref()` already keeps the hook out
+of the turn's way. Set `GM_HOOK_DEBUG=1` in the session environment to have the hook record what it
+did to `%LOCALAPPDATA%\GraphMemory\hook-failures\debug.log`.
+
+What is still **not** verified: the plugin has never been installed in a profile, so the real DSH
+event names, payload shapes and the fact that DSH calls this handler at all remain unobserved. The
+simulation proves the plugin's own logic against a real hook script and a real service; it cannot
+prove DSH's wiring.
 
 ## Why it is not installed for you
 

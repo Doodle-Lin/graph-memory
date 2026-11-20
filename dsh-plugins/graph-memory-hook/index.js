@@ -119,8 +119,10 @@ export function apply(ctx, config = {}) {
     ]
     if (serviceUrl) args.push('-ServiceUrl', serviceUrl)
     try {
+      // Not detached: on this Windows setup a DETACHED_PROCESS powershell exits immediately
+      // without running the script (measured: exit 0, nothing happens). stdio ignore plus unref
+      // already keeps the hook out of the turn's way.
       const child = spawn('powershell', args, {
-        detached: true,
         stdio: 'ignore',
         windowsHide: true,
         cwd: workingDirectory(payload),

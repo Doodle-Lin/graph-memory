@@ -73,3 +73,7 @@ Get-Content .\scripts\sample-claude-hook.json -Raw | powershell -NoProfile -File
 - 摘要来自 transcript 的最后一段文本，不是结构化结论；质量不如模型主动 `memory_write`。
 - 脱敏是正则，不可能穷尽；transcript 里出现未匹配形态的凭据仍可能入库。不要把含密钥的对话当作安全场景。
 - 本地任何进程都能调这个服务，hook 不改变这一点；它不是认证机制。
+
+## 排查：hook 明明执行了却没写进库
+
+把环境变量 GM_HOOK_DEBUG=1 设上再跑一次，hook 会把每一次执行（宿主、会话、cwd、解析到的 CLI、服务地址、退出码与输出）追加到 %LOCALAPPDATA%\\GraphMemory\\hook-failures\\debug.log。失败（非零退出）仍然写同目录的按日期文件。

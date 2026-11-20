@@ -501,3 +501,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 修的是**验证器的覆盖缺口**（不是产品）：验证器早于 POST /api/v1/memories/reassign 与桌面"移到该项目"，故新增 eatures/inbox-reassign.md 和 verify.py 的对应动作：从公共 API 建收件箱 → 用真实 stdio MCP 写入 → 移到项目，断言 changed=true、version=2、previous_project_id、新项目可见/旧项目不可见、stale 409、个人记录 400、原地移动不升版、已撤回 400、history 仍为 [3,2,1]。
 - 顺带修文档漂移：SKILL.md 里"baseline 是 P4"的描述已过期（现含 board/editor/onboarding 视图、CLI adopt 与 -ServiceUrl、hook/wrapper/upgrade/soak 脚本），断言数 220 → 266；features/README.md 增加索引行与本轮自验证段落。
 - 3 天浸泡（run 20261120-085527）正在推进：90 秒内记录数 3→5（约 45–60 秒一条），服务 up。需要真实 72 小时，预计 2026-11-23 08:55 结束。
+
+## 2026-11-20 目标第十六轮：插件"写不进库"的根因找到并修复
+
+- 根因：Node 用 spawn('powershell', args, { detached: true, stdio: 'ignore' }) 启动的子进程在本机**根本不执行脚本**（父进程看到 exit 0，脚本一行没跑）。最小复现：同参数去掉 detached 后立刻写文件成功；detached 两种 windowsHide 组合都不执行。这是 Windows 上 DETACHED_PROCESS 无控制台导致 powershell 立即退出的行为，与插件逻辑无关。
+- 修复：插件改为非 detached + stdio: 'ignore' + unref()（同样不阻塞回合）。修复后 	ests/simulate-dsh-plugin.mjs **通过**：假 cordis ctx 喂 ssistant/message 与 	urn/end → 真实 hook → 真实 CLI → 隔离服务里出现 source=dsh:sim-session-1、正文取自助手文本、归属到会话项目。模拟器改为自带服务与临时库（自己在 20s 内起停并清理），并接入 scripts/test-windows.ps1。
+- 顺带修 hook 的 stdin 判定：原先"有 -Outcome 就不读 stdin"会让同时给 payload 与 -Outcome 的宿主丢掉 session/cwd（四宿主用例因此掉了 Claude 那条）。改为 IsInputRedirected + Peek() >= 0 才读取，并用三种情况实测：payload+Outcome（session 取到、结论取显式）、仅 payload（取 last_assistant_message）、stdin 为 NUL（670ms 返回、不阻塞）；13 项 hook CLI 测试恢复全绿。
+- 新增可诊断性：GM_HOOK_DEBUG=1 时 hook 把每次执行（宿主、会话、cwd、解析到的 CLI、服务地址、退出码、输出）写进 hook-failures\debug.log；HOOKS.md 补了这一节。插件 README/DETAIL 与 AGENT_ADOPTION 已改为"插件逻辑已验证、DSH 真实接线仍未观察"。

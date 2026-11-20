@@ -103,10 +103,11 @@ try {
     # friends instead. Only read stdin when it is actually redirected, otherwise a manual run would
     # hang waiting for input.
     $payload = $null
-    # Only read stdin when the caller did not pass -Outcome: a detached child (for example a DSH
-    # plugin spawning this script) gets NUL on stdin, and ReadToEnd() there can block forever.
-    if ([Console]::IsInputRedirected -and -not $Outcome) {
-        $raw = [Console]::In.ReadToEnd()
+    # Read stdin only when bytes are actually waiting. A detached child gets NUL on stdin, where
+    # ReadToEnd() can block forever; Peek() returns -1 there and cannot block.
+    if ([Console]::IsInputRedirected) {
+        $raw = ''
+        try { if ([Console]::In.Peek() -ge 0) { $raw = [Console]::In.ReadToEnd() } } catch { $raw = '' }
         if ($raw.Trim()) {
             try { $payload = $raw | ConvertFrom-Json -ErrorAction Stop } catch { Write-Failure "unreadable hook payload: $($_.Exception.Message)" }
         }
@@ -145,6 +146,17 @@ try {
     if ($DryRun) { $output | ForEach-Object { Write-Output $_ } }
     if ($LASTEXITCODE -ne 0) {
         Write-Failure "cli exit $LASTEXITCODE for host $hostKind session $session : $output"
+    }
+    # Opt-in diagnostics: "why did my hook not write?" is the hardest question a user can have here,
+    # and the host normally discards this script output entirely.
+    if ($env:GM_HOOK_DEBUG) {
+        try {
+            $dir = Join-Path $env:LOCALAPPDATA 'GraphMemory\hook-failures'
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $line = "{0} host={1} session={2} cwd={3} cli={4} api={5} exit={6} out={7}" -f `
+                (Get-Date).ToString('o'), $hostKind, $session, $cwd, $cli, $env:GM_API_URL, $LASTEXITCODE, ($output -join ' | ')
+            Add-Content -LiteralPath (Join-Path $dir 'debug.log') -Value $line -Encoding utf8
+        } catch { }
     }
 } catch {
     Write-Failure "hook failed: $($_.Exception.Message)"

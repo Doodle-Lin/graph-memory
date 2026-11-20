@@ -113,7 +113,7 @@ statusMessage = 'Graph Memory 记录工作日志'
 
 ### 2.7 DSH：插件可订阅回合结束（可行，未实现）
 
-DSH 的插件 API 有 `ctx.on('session/event', ...)`，事件里包含 `turn/end`；另有专门的 `agent/turn-stopping` 生命周期点。**本仓库尚未提供 DSH 插件**，所以 DSH 目前仍走 2.5 的一行式命令（由会话在收尾时调用）。实现一个订阅 `turn/end` 的插件是下一步，不在已交付范围内。
+DSH 的插件 API 有 `ctx.on('session/event', ...)`，事件里包含 `turn/end`；另有专门的 `agent/turn-stopping` 生命周期点。本仓库已提供 `dsh-plugins/graph-memory-hook/`（bundle 源码）：`node tests/simulate-dsh-plugin.mjs` 用假 cordis 上下文驱动 `assistant/message` 与 `turn/end`，要求真实落在隔离库里的记录（source 以 `dsh:` 开头、正文取自助手文本、归属到会话项目），**已通过**并接入 `scripts/test-windows.ps1`。**尚未安装到任何 profile**，所以 DSH 的真实事件与调用时机仍未观察；在那之前，DSH 的生产路径仍是 2.5 的一行式命令。
 
 ## 3. 宿主对照
 
