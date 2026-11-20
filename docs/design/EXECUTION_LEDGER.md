@@ -486,3 +486,11 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 加固：所有外部工具调用改为 Invoke-Bounded（cmd 重定向 + 轮询 + 超时 Kill + 记录 exit/timedout），逐轮计时超 120s 记 SLOW 并计入 failures；短跑验证 3 分钟/2 次崩溃/1 次备份全部通过（33/33 条、备份副本 21 条一致）。
 - 长跑现场（6 小时 run 20261119-201150）：**85 条记录、2 次崩溃自愈、4 次备份（最近副本 82 条校验一致）**，服务 up。
 - 仍未达成：连续 3 天（需要真实时间）；DSH 插件级事件仍未安装验证。
+
+## 2026-11-20 目标第十四轮：6 小时连续浸泡通过，3 天浸泡已启动
+
+- 6 小时连续运行（run 20261119-201150，interval 15s、每 10 分钟注入崩溃、每 20 条备份）**最终结果：360 分钟、85 次写入 0 失败、2 次崩溃全部自愈、4 次 export→verify→restore 全部成功、16 次 board 抽样通过、85/85 条记录无丢失、failures=0、finished=True**（report.json 已落盘）。
+- 同轮把浸泡加固完成：所有外部工具调用走 Invoke-Bounded（超时 Kill + 记录 exit/timedout），逐轮计时超 120s 记 SLOW。3 分钟验证跑通过（33/33、2 崩溃、1 备份副本 21 条一致）。
+- 产品延迟实测（隔离服务）：CLI 写入 133ms、board 6ms、cmd 往返 414ms——确认此前"每轮 2 分钟"是流程卡顿而非产品慢。
+- 已启动 3 天连续浸泡：scripts/soak.ps1 -Minutes 4320 -IntervalSeconds 60 -CrashEverySeconds 1800 -OutRoot artifacts/soak-3day（run 20261120-085527，已确认服务 up 并开始写入）。**需要真实 72 小时**，期间可用 scripts/soak-status.ps1 -OutRoot artifacts/soak-3day 查看进度。
+- 仍未达成：3 天跑满；DSH 插件级事件未安装验证。
