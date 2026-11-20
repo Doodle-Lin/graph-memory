@@ -508,3 +508,10 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 修复：插件改为非 detached + stdio: 'ignore' + unref()（同样不阻塞回合）。修复后 	ests/simulate-dsh-plugin.mjs **通过**：假 cordis ctx 喂 ssistant/message 与 	urn/end → 真实 hook → 真实 CLI → 隔离服务里出现 source=dsh:sim-session-1、正文取自助手文本、归属到会话项目。模拟器改为自带服务与临时库（自己在 20s 内起停并清理），并接入 scripts/test-windows.ps1。
 - 顺带修 hook 的 stdin 判定：原先"有 -Outcome 就不读 stdin"会让同时给 payload 与 -Outcome 的宿主丢掉 session/cwd（四宿主用例因此掉了 Claude 那条）。改为 IsInputRedirected + Peek() >= 0 才读取，并用三种情况实测：payload+Outcome（session 取到、结论取显式）、仅 payload（取 last_assistant_message）、stdin 为 NUL（670ms 返回、不阻塞）；13 项 hook CLI 测试恢复全绿。
 - 新增可诊断性：GM_HOOK_DEBUG=1 时 hook 把每次执行（宿主、会话、cwd、解析到的 CLI、服务地址、退出码、输出）写进 hook-failures\debug.log；HOOKS.md 补了这一节。插件 README/DETAIL 与 AGENT_ADOPTION 已改为"插件逻辑已验证、DSH 真实接线仍未观察"。
+
+## 2026-11-20 目标第十七轮：整条 CI 一次跑通（绿），并修掉两个"环境敏感"缺陷
+
+- scripts/test-windows.ps1 全流程**一次通过**（artifacts/r50-ci.log）：Rust 72 项、桌面发布、headless 8 项、备份 1 项、P4 recall 质量门、误召回探针、work log + hook CLI、hook CLI 13 项、Setup console、编辑器 266 项、**升级回滚演练 9 项 PASS**、视觉 harness、**DSH 插件模拟 PASS**、压缩浸泡 **39/39 条 + 2 次崩溃自愈 + 1 次备份**、首次使用 1.46s、**10 帧视觉**、桌面 smoke + Windows v1 contract PASS。
+- 修掉的缺陷都不在产品逻辑，而在"环境敏感"处：① concurrency_limit_rejects_excess_connections_with_503 假定能立刻拿满 64 个名额，但同进程其它测试也会占用 → 改为限时重试后再失败（"确实满额"的断言不变）；② hook 输出原先受控制台代码页影响，GBK 控制台下宿主/测试解码整行失败 → hook 强制 UTF-8 输出，测试侧 errors='replace'，chcp 936 与 chcp 65001 两种代码页下 13 项全过；③ 升级脚本服务就绪等待 25s→60s、回滚用的恢复服务等待 20s→40s（满载时启动慢），单独跑演练 9/9 通过；④ 浸泡的 -OutDir/-OutRoot 不一致用 alias 兼容，并加了每轮 heartbeat。
+- 3 天浸泡改用**脱离会话的独立进程**启动（后台作业会被节流：6 小时那次实际横跨 8h19m）：run 20261120-1003…，实测约 1 条/分钟，heartbeat 每轮更新；scripts/soak-status.ps1 -OutRoot artifacts/soak-3day 可查。它必须独占机器运行——CI 与测试清理会停掉调试版服务，两者并行时浸泡会被掐断（上一轮观察到的"卡住"即此）。
+- 顺手恢复了用户安装目录的服务（%LOCALAPPDATA%\GraphMemory\versions\0.4.0，health=ok）。

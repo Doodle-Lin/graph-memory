@@ -73,7 +73,7 @@ function Start-ManagedService {
     # — which is what made this script appear to hang after a successful upgrade.
     $command = '/c ""' + $exe + '" --data-dir "' + $DataDir + '" > "' + $errFile + '" 2>&1"'
     $process = Start-Process -FilePath 'cmd.exe' -ArgumentList $command -PassThru -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(25)
+    $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
         $info = Get-ServiceInfo
         if ($info -and $info.instance_id -ne $before -and $info.api_url) {

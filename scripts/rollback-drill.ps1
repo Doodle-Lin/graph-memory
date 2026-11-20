@@ -38,7 +38,7 @@ try {
     New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
     Say 'creating a throwaway library'
     $service = Start-Process -FilePath $ServiceExe -ArgumentList @('--data-dir', $dataDir) -PassThru -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(20)
+    $deadline = (Get-Date).AddSeconds(40)
     while (-not (Test-Path (Join-Path $dataDir 'service.json')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     Start-Sleep -Milliseconds 600
     $info = Get-Content -LiteralPath (Join-Path $dataDir 'service.json') -Raw | ConvertFrom-Json
