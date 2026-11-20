@@ -60,11 +60,30 @@ public sealed record EvidenceOption(string Value,string Label){public override s
 public sealed record KindOption(string Value,string Label) { public override string ToString()=>Label; }
 static class PathText {
     // 服务端为了唯一性把目录规范化成小写正斜杠；给人看时要还原成 Windows 习惯写法。
+    // 目录真实存在时按磁盘上的真实大小写显示，否则用户拿它和资源管理器对照会以为路径不对。
     public static string Pretty(string path){
         if(string.IsNullOrWhiteSpace(path))return "";
         var text=path.Replace('/','\\');
         if(text.Length>=2&&text[1]==':')text=char.ToUpperInvariant(text[0])+text[1..];
-        return text;
+        return RealCasing(text);
+    }
+    static string RealCasing(string text){
+        try{
+            var root=System.IO.Path.GetPathRoot(text);
+            if(string.IsNullOrEmpty(root)||!System.IO.Directory.Exists(root))return text;
+            var current=root;
+            foreach(var part in text[root.Length..].Split('\\',System.StringSplitOptions.RemoveEmptyEntries)){
+                string? match=null;
+                try{
+                    if(System.IO.Directory.Exists(current))
+                        match=System.IO.Directory.EnumerateFileSystemEntries(current)
+                            .Select(System.IO.Path.GetFileName)
+                            .FirstOrDefault(name=>string.Equals(name,part,System.StringComparison.OrdinalIgnoreCase));
+                }catch{ match=null; }
+                current=System.IO.Path.Combine(current,match??part);
+            }
+            return current;
+        }catch{ return text; }
     }
 }
 // P6-C：看板条目只做展示与跳转，不重新判断"活跃"——顺序、band 与是否过期都由服务端按记录算。

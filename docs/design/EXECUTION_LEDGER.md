@@ -515,3 +515,9 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 修掉的缺陷都不在产品逻辑，而在"环境敏感"处：① concurrency_limit_rejects_excess_connections_with_503 假定能立刻拿满 64 个名额，但同进程其它测试也会占用 → 改为限时重试后再失败（"确实满额"的断言不变）；② hook 输出原先受控制台代码页影响，GBK 控制台下宿主/测试解码整行失败 → hook 强制 UTF-8 输出，测试侧 errors='replace'，chcp 936 与 chcp 65001 两种代码页下 13 项全过；③ 升级脚本服务就绪等待 25s→60s、回滚用的恢复服务等待 20s→40s（满载时启动慢），单独跑演练 9/9 通过；④ 浸泡的 -OutDir/-OutRoot 不一致用 alias 兼容，并加了每轮 heartbeat。
 - 3 天浸泡改用**脱离会话的独立进程**启动（后台作业会被节流：6 小时那次实际横跨 8h19m）：run 20261120-1003…，实测约 1 条/分钟，heartbeat 每轮更新；scripts/soak-status.ps1 -OutRoot artifacts/soak-3day 可查。它必须独占机器运行——CI 与测试清理会停掉调试版服务，两者并行时浸泡会被掐断（上一轮观察到的"卡住"即此）。
 - 顺手恢复了用户安装目录的服务（%LOCALAPPDATA%\GraphMemory\versions\0.4.0，health=ok）。
+
+## 2026-11-20 目标第十八轮：路径真实大小写 + 验收对照表
+
+- 桌面路径显示改用**磁盘真实大小写**（服务端为唯一性把目录规范化为小写，之前显示 e:/workspace/graph-memory，现在显示 E:\workspace\graph-memory），冷启动实测提到的 K5 关闭。截图 artifacts/visual-headless/project-1176x819.png；编辑器 266 项、10 帧视觉复跑通过。
+- 新增 docs/design/ACCEPTANCE.md：五条验收标准逐条给出结论与可复查证据（命令、日志路径、截图），并明确标注 ① 是 agent 代理值、④ 的 3 天未达成。
+- 3 天浸泡再次中断（heartbeat 停在 iteration 2）：本会话启动的子进程会随工具调用结束被清理，与节流是两个不同的问题。已把结论写进验收表：长跑必须由用户在自己的终端执行并独占机器。scripts/soak-status.ps1 可随时只读查看，中断的遗留服务已清理。
