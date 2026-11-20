@@ -37,7 +37,7 @@
 
 新增结构化工作日志：实际工作日期、项目、具体过程、结果、状态和下一步，可跨会话按任意日期区间检索。宿主采用自动日志约定后，在有意义的多轮任务节点写入；仅连接MCP不保证所有模型自动调用。见[工作日志使用说明](docs/WORK_LOGS.md)。现有安装需升级服务/MCP并重载工具；本批未自动改动真实宿主配置。
 
-不依赖模型自觉的路径是宿主 hook：`scripts/graph-memory-hook.ps1` + `graph-memory-cli.exe log`，在 Claude Code 的 `Stop` 事件里按工作目录解析项目并写一条 `work_log`，未匹配目录进"未归属收件箱（项目待确认）"。接入方式与排查见[宿主 hook](docs/HOOKS.md)；Graph Memory 不会自动改你的 hooks 配置。
+不依赖模型自觉的路径是宿主 hook：`scripts/graph-memory-hook.ps1` + `graph-memory-cli.exe log`，在 Claude Code 的 `Stop` 事件里按工作目录解析项目并写一条 `work_log`，未匹配目录进"未归属收件箱（项目待确认）"。接入方式与排查见[宿主 hook](docs/HOOKS.md)；桌面端不改你的 hooks 配置，要自动写入请跑下面那条安装命令。
 
 ## 五个 MCP 工具（v1）
 
@@ -58,6 +58,16 @@
 1. 打开“接入 Agent”，选择 Claude Code、Codex 或 Hermes，点击“检测配置”与“一键接入”，再在宿主中重载 MCP 或重启宿主。
 2. 将 [Agent 使用约定](desktop/AGENT_INSTRUCTIONS.md) 加入宿主指令；桌面端不会自动改写宿主全局指令。
 3. 建议验收：在隔离数据目录启动 MCP，创建一条个人经验、检索同一关键词、按版本纠正后再检索，桌面端应能看到对应调用。
+
+**让宿主真的自动写入**（不必手改 4 个配置文件，一条命令；默认只演练，`-Apply` 才写，`-Uninstall` 只删自己加的那条）：
+
+```powershell
+.\scripts\install-host-hooks.ps1            # 演练：打印将插入的精确片段，不写文件
+.\scripts\install-host-hooks.ps1 -Apply     # 写 ~/.claude/settings.json 的 hooks.Stop 与 ~/.codex/config.toml 的 [[hooks.Stop]]（先做时间戳备份）
+.\scripts\install-host-hooks.ps1 -Uninstall # 撤销：只删它自己加的那一条，文件字节级还原
+```
+
+默认 `-Hosts claude,codex`；DSH 只打印插件安装说明（插件需人工启用），ZCode 只有一行式命令。装完用 `$env:GM_HOOK_DEBUG = 1` 跑一轮宿主，再看 `%LOCALAPPDATA%\GraphMemory\hook-failures\debug.log` 与桌面看板确认；细节见[宿主 hook](docs/HOOKS.md)。
 
 默认工作库为 `%LOCALAPPDATA%/GraphMemory/workspace-v1/work-memory.db`；`--data-dir <目录>` 可指定独立目录。新旧数据不自动互通。
 

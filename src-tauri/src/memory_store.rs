@@ -400,6 +400,143 @@ impl MemoryStore {
     /// P6-C: active-project board. A read-only projection of project records — nothing is stored,
     /// so a card cannot disagree with the records behind it, and a project with no records never
     /// shows up as "0% progress".
+    /// Merge one project into another, then drop the emptied source.
+    ///
+    /// A user with several worktrees of the same repository ends up with several projects on the
+    /// board; this is how they become one product again without rewriting any history: every record
+    /// gets a new version, the old bodies stay in `work_revisions`, and the source row only goes away
+    /// once nothing is left in it.
+    fn merge_projects(&mut self, body: Value) -> ApiResult<Value> {
+        let from = required(&body, "from_id")?;
+        let into = required(&body, "into_id")?;
+        if from == into {
+            return Err(ApiError(400, "from_id and into_id must differ".into()));
+        }
+        if from == INBOX_PROJECT_ID || into == INBOX_PROJECT_ID {
+            return Err(ApiError(
+                400,
+                "the unfiled inbox cannot be merged; file its records into a project first".into(),
+            ));
+        }
+        self.project_exists(&from)?;
+        self.project_exists(&into)?;
+        let ids: Vec<String> = {
+            let mut st = self
+                .db
+                .prepare("SELECT id FROM work_memories WHERE project_id=?")?;
+            let rows = st.query_map(params![from], |r| r.get::<_, String>(0))?;
+            let collected = rows.collect::<Result<Vec<String>, _>>()?;
+            collected
+        };
+        let mut moved = 0usize;
+        for id in ids {
+            let record = self.get(&id)?;
+            let mut next = record.clone();
+            next.project_id = Some(into.clone());
+            next.version = record.version + 1;
+            next.updated_at = now();
+            let raw = serde_json::to_string(&next)?;
+            let tx = self.db.transaction()?;
+            tx.execute(
+                "UPDATE work_memories SET body=?,project_id=? WHERE id=?",
+                params![raw, into, id],
+            )?;
+            tx.execute(
+                "INSERT INTO work_revisions VALUES(?,?,?)",
+                params![id, next.version, raw],
+            )?;
+            tx.commit()?;
+            moved += 1;
+        }
+        // Only an empty source disappears; anything left behind keeps the project alive.
+        let remaining: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM work_memories WHERE project_id=?",
+            params![from],
+            |r| r.get(0),
+        )?;
+        // `keep_source` leaves an empty shell behind instead of deleting the row: nothing is lost and
+        // the board already hides projects without live records.
+        let keep_source = body["keep_source"].as_bool().unwrap_or(false);
+        let deleted = if remaining == 0 && !keep_source {
+            self.db
+                .execute("DELETE FROM work_projects WHERE id=?", params![from])?;
+            true
+        } else {
+            false
+        };
+        Ok(json!({
+            "from_id": from,
+            "into_id": into,
+            "moved": moved,
+            "source_deleted": deleted,
+            "remaining_in_source": remaining,
+        }))
+    }
+    /// Delete a project that holds nothing. Refusing non-empty projects keeps this from becoming a
+    /// way to lose records by accident.
+    fn delete_project(&mut self, body: Value) -> ApiResult<Value> {
+        let id = required(&body, "id")?;
+        if id == INBOX_PROJECT_ID {
+            return Err(ApiError(400, "the unfiled inbox cannot be deleted".into()));
+        }
+        self.project_exists(&id)?;
+        let remaining: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM work_memories WHERE project_id=?",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if remaining > 0 {
+            return Err(ApiError(
+                409,
+                format!("project still holds {remaining} record(s); merge or retract them first"),
+            ));
+        }
+        self.db
+            .execute("DELETE FROM work_projects WHERE id=?", params![id])?;
+        Ok(json!({"deleted": true, "id": id}))
+    }
+    /// Which hosts have actually written records recently.
+    ///
+    /// The old agent banner counted MCP route calls only, so a user whose hooks wrote through the
+    /// CLI saw "尚未观察到 MCP 调用" and could not tell whether they were connected at all.
+    fn host_activity(&self, body: &Value) -> ApiResult<Value> {
+        let days = body["days"].as_u64().unwrap_or(30).clamp(1, 365);
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(days as i64);
+        let mut st = self.db.prepare("SELECT body FROM work_memories WHERE memory_scope='project'")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        let mut hosts: std::collections::HashMap<String, (u64, String)> = Default::default();
+        for row in rows {
+            let Ok(memory) = serde_json::from_str::<Memory>(&row?) else { continue };
+            if memory.retracted_at.is_some() {
+                continue;
+            }
+            // Timestamps carry variable fraction digits, so compare parsed instants, not strings.
+            let Ok(when) = chrono::DateTime::parse_from_rfc3339(&memory.updated_at) else { continue };
+            if when < cutoff {
+                continue;
+            }
+            let raw = memory.source.split(':').next().unwrap_or("").trim();
+            let host = if raw.is_empty() { "unknown".to_string() } else { raw.to_string() };
+            let entry = hosts.entry(host).or_insert((0, String::new()));
+            entry.0 += 1;
+            if memory.updated_at > entry.1 {
+                entry.1 = memory.updated_at.clone();
+            }
+        }
+        let mut list: Vec<Value> = hosts
+            .into_iter()
+            .map(|(host, (records, last_at))| json!({"host": host, "records": records, "last_at": last_at}))
+            .collect();
+        list.sort_by(|a, b| {
+            b["last_at"].as_str().unwrap_or("").cmp(a["last_at"].as_str().unwrap_or(""))
+        });
+        Ok(json!({
+            "days": days,
+            "hosts": list,
+            "known": ["claude-code", "codex", "dsh", "zcode", "shell"],
+            "evidence": "records actually written in this window, whatever host produced them",
+        }))
+    }
     fn board(&self, body: &Value) -> ApiResult<Value> {
         let limit = body["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
         let window_days = body["window_days"].as_u64().unwrap_or(14).clamp(1, 365);
@@ -434,7 +571,8 @@ impl MemoryStore {
 
         let now = chrono::Utc::now();
         // (has blocker, has next step, last activity, id, card)
-        let mut cards: Vec<(bool, bool, String, String, Value)> = Vec::new();
+        // (has blocker, has next step, work date, last activity, id, card)
+        let mut cards: Vec<(bool, bool, String, String, String, Value)> = Vec::new();
         let mut without_records = 0usize;
         let mut notes_only = 0usize;
         for (id, name, directory) in order {
@@ -604,12 +742,15 @@ impl MemoryStore {
             cards.push((
                 !blockers.is_empty(),
                 !steps.is_empty(),
+                latest_log
+                    .and_then(|m| m.work_log.as_ref().map(|w| w.date.clone()))
+                    .unwrap_or_default(),
                 last_activity_at,
                 id,
                 card,
             ));
         }
-        // Deterministic: open blockers first, then a recorded next step, then recency, then id.
+        // Deterministic: open blockers first, then a recorded next step, then the day the work belongs
         cards.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then(b.1.cmp(&a.1))
@@ -617,7 +758,7 @@ impl MemoryStore {
                 .then(a.3.cmp(&b.3))
         });
         let total_active = cards.len();
-        let items: Vec<Value> = cards.into_iter().take(limit).map(|c| c.4).collect();
+        let items: Vec<Value> = cards.into_iter().take(limit).map(|c| c.5).collect();
         Ok(json!({
             "generated_at": now.to_rfc3339(),
             "total_active": total_active,
@@ -967,6 +1108,9 @@ impl MemoryStore {
             // P6-C: active-project board for the desktop. Read-only; POST because the v1 router
             // drops query strings.
             ("POST", "/api/v1/board") => self.board(&body),
+            ("POST", "/api/v1/activity/hosts") => self.host_activity(&body),
+            ("POST", "/api/v1/projects/merge") => self.merge_projects(body.clone()),
+            ("POST", "/api/v1/projects/delete") => self.delete_project(body.clone()),
             // P7: move a record between projects (inbox cleanup), versioned like any correction.
             ("POST", "/api/v1/memories/reassign") => self.reassign(body),
             ("POST", "/api/v1/search") => self.search(&body),
@@ -2741,6 +2885,118 @@ mod tests {
     // P6-C: the board is a projection, so what matters is which projects appear, in which order,
     // and that retracted, empty and too-old projects never do.
     #[test]
+    // 同一个仓库的三个 worktree 变成了三个项目；合并要把记录搬过去并删掉空壳，而不是让用户手动一条条移。
+    #[test]
+    fn merge_projects_moves_records_and_deletes_the_empty_source() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let keep = store
+            .route("POST", "/api/v1/projects", json!({"name":"aizhihui"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let worktree = store
+            .route("POST", "/api/v1/projects", json!({"name":"aizhihui-upload-cleanup"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let today = today_in_offset("+08:00").unwrap();
+        for (event, project) in [("m1", &keep), ("m2", &worktree), ("m3", &worktree)] {
+            store
+                .route("POST", "/api/v1/memories", json!({
+                    "memory_scope":"project","project_id":project,"event_id":event,
+                    "kind":"work_log","title":"工作","content":"内容",
+                    "work_log":{"date":today,"utc_offset":"+08:00","status":"completed","outcome":"做完","next_steps":[]}
+                }))
+                .unwrap();
+        }
+        let merged = store
+            .route("POST", "/api/v1/projects/merge", json!({"from_id":worktree,"into_id":keep}))
+            .unwrap();
+        assert_eq!(merged["moved"], 2);
+        assert_eq!(merged["source_deleted"], true);
+        assert_eq!(merged["remaining_in_source"], 0);
+
+        let kept = store
+            .route("POST", "/api/v1/search", json!({"scope":"project","project_id":keep,"limit":50}))
+            .unwrap();
+        assert_eq!(kept["total"], 3, "all records must live in the target project");
+        let projects = store.route("GET", "/api/v1/projects", json!({})).unwrap();
+        let names: Vec<&str> = projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert!(!names.contains(&"aizhihui-upload-cleanup"), "empty source must be gone: {names:?}");
+
+        // History keeps the move, and the inbox is never mergeable.
+        let moved_id = kept["memories"].as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+        let history = store
+            .route("POST", "/api/v1/memories/history", json!({"id":moved_id}))
+            .unwrap();
+        assert!(history["history"].as_array().unwrap().len() >= 2);
+        let inbox = store.route("POST", "/api/v1/projects/inbox", json!({})).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            store
+                .route("POST", "/api/v1/projects/merge", json!({"from_id":inbox,"into_id":keep}))
+                .unwrap_err()
+                .0,
+            400
+        );
+        // A project that still holds records cannot be deleted.
+        assert_eq!(
+            store
+                .route("POST", "/api/v1/projects/delete", json!({"id":keep}))
+                .unwrap_err()
+                .0,
+            409
+        );
+    }
+    // "接上没有"必须看真实记录来源，而不是 MCP 调用计数（hook / CLI 写入不经过 MCP）。
+    #[test]
+    fn host_activity_reports_who_writes_and_ignores_retracted() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let project = store
+            .route("POST", "/api/v1/projects", json!({"name":"Hosts"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let today = today_in_offset("+08:00").unwrap();
+        let mut write = |store: &mut MemoryStore, event: &str, source: &str| -> String {
+            store
+                .route("POST", "/api/v1/memories", json!({
+                    "memory_scope":"project","project_id":project,"event_id":event,
+                    "kind":"work_log","title":"工作","content":"内容","source":source,
+                    "work_log":{"date":today,"utc_offset":"+08:00","status":"in_progress","outcome":"做完","next_steps":[]}
+                }))
+                .unwrap()["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        write(&mut store, "h1", "claude-code:session-a");
+        write(&mut store, "h2", "codex:session-b");
+        let withdrawn = write(&mut store, "h3", "codex:session-c");
+        store
+            .route("POST", "/api/v1/memories/retract", json!({"id":withdrawn,"expected_version":1,"reason":"test"}))
+            .unwrap();
+
+        let activity = store.route("POST", "/api/v1/activity/hosts", json!({"days":30})).unwrap();
+        let hosts = activity["hosts"].as_array().unwrap();
+        let find = |name: &str| hosts.iter().find(|h| h["host"] == name).cloned();
+        assert_eq!(find("claude-code").expect("claude-code missing")["records"], 1);
+        let codex = find("codex").expect("codex missing");
+        assert_eq!(codex["records"], 1, "a retracted record must not count as evidence");
+        assert!(!codex["last_at"].as_str().unwrap_or("").is_empty());
+        assert!(find("dsh").is_none(), "a host that never wrote must not be listed");
+        assert_eq!(activity["known"].as_array().unwrap().len(), 5);
+    }
     // 用户反馈："看板上这些不是我最近在做的项目"——那些是旧库迁移来的案例笔记。
     // 看板只回答"现在该继续什么"，纯笔记项目不该占位；写进一条工作日志后必须重新出现。
     #[test]

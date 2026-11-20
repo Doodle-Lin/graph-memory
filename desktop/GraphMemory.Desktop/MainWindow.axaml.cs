@@ -91,12 +91,26 @@ public sealed record BoardCardItem(JsonNode Data){
     public string ProjectId{get{try{return Data["project"]!["id"]!.GetValue<string>();}catch{return "";}}}
     public string Title{get{try{var name=Data["project"]!["name"]!.GetValue<string>();if(!(Data["review_required"]?.GetValue<bool>()??false))return name;return name.Contains("待确认")?"未归属收件箱 · 待归类":name+"（待归类）";}catch{return "未命名项目";}}}
     public string NextStep{get{try{var steps=Data["next_steps"]!.AsArray();if(steps.Count==0)return "未记录下一步";var first="下一步："+steps[0]!["text"]!.GetValue<string>();return steps.Count>1?$"{first}（还有 {steps.Count-1} 项）":first;}catch{return "未记录下一步";}}}
+    // 同名项目（同一仓库的不同 worktree）只看名字区分不了，这时补上目录末两段。
+    public bool ShowDirectory{get;set;}
+    public string DirectoryHint{
+        get{
+            try{
+                var dir=Data["project"]!["directory"]?.GetValue<string>()??"";
+                if(string.IsNullOrWhiteSpace(dir))return "";
+                var parts=PathText.Pretty(dir).Split('\\',System.StringSplitOptions.RemoveEmptyEntries);
+                return parts.Length<=2?PathText.Pretty(dir):string.Join(" / ",parts[^2..]);
+            }catch{return "";}
+        }
+    }
     public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
     public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
     public bool Stale{get{try{return Data["status"]!["stale"]!.GetValue<bool>();}catch{return false;}}}
     public string Band{get{try{return Data["band"]!.GetValue<string>();}catch{return "none";}}}
     // "已结束"的卡片不该再要求下一步：那是已完成的事，不是待办。
-    public bool ShowNextStep=>Band!="recently_completed";
+    // "最近完成"是最常见的状态；把它当作"不用显示下一步"等于在最需要的时候藏起最有用的信息。
+    // 没有下一步就直说"未记录下一步"，那是可操作的信息。
+    public bool ShowNextStep=>true;
     // 阻塞必须显示成阻塞；把 blocked 说成"进行中"会让看板每次都撒同一个谎。
     public string BandLabel=>Band switch{"in_progress"=>"进行中","blocked"=>"阻塞中","recently_completed"=>"最近完成","open_items"=>"有待办","recent_activity"=>"有更新","stale_activity"=>"很久没动",_=>"记录"};
     public string RecordCountLabel{get{try{var n=Data["record_count"]?.GetValue<int>()??0;return n>0?$"{n} 条记录":"";}catch{return "";}}}
@@ -166,6 +180,29 @@ public partial class MainWindow : Window {
     bool checkingActivity;
     // 编辑器只需要范围标题作为上下文：状态卡与搜索行写作时没用，收起来让"保存"留在首屏。
     void SetUtilityChrome(bool visible){Find<Border>("AgentStatusCard").IsVisible=visible;Find<Grid>("SearchRow").IsVisible=visible;}
+    // "谁在往这里写"：按记录实际来源统计，不再用"已观察到 MCP 调用"这种间接信号——
+    // hook / CLI 写入不经过 MCP，用旧指标会让接了钩子的人以为自己没接上。
+    async Task LoadHostActivity(){
+        if(client==null)return;
+        try{
+            var response=await Api().PostAsync("api/v1/activity/hosts",new{days=30});
+            var known=new[]{"claude-code","codex","dsh","zcode","shell"};
+            var seen=new System.Collections.Generic.Dictionary<string,(int Count,string Last)>(StringComparer.OrdinalIgnoreCase);
+            foreach(var item in response["hosts"]!.AsArray()){
+                var host=item!["host"]!.GetValue<string>();
+                seen[host]=(TryInt(item["records"]),item["last_at"]!.GetValue<string>());
+            }
+            var lines=new System.Collections.Generic.List<string>();
+            foreach(var host in known){
+                lines.Add(seen.TryGetValue(host,out var hit)
+                    ? $"✓ {host}：近 30 天 {hit.Count} 条，最近 {BoardTime.Ago(hit.Last)}"
+                    : $"· {host}：近 30 天没有写入");
+            }
+            var extra=seen.Keys.Where(k=>!known.Contains(k,StringComparer.OrdinalIgnoreCase)).Select(k=>$"{k}（{seen[k].Count} 条）");
+            if(extra.Any())lines.Add("其它来源："+string.Join("、",extra));
+            Find<TextBlock>("HostActivity").Text=string.Join("\n",lines)+"\n接上没有只看这里：有记录就是接上了。";
+        }catch(Exception e){Find<TextBlock>("HostActivity").Text="读取来源统计失败："+FailureNote(e);}
+    }
     async Task LoadAgentStatus(){
         if(checkingActivity||client==null)return;checkingActivity=true;
         try{
@@ -390,7 +427,7 @@ public partial class MainWindow : Window {
     void ShowListStatus(string text){Find<Border>("ListStatusPanel").IsVisible=true;Find<TextBlock>("ListStatus").Text=text;}
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
-    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();refreshTimer.Start();};activityTimer.Tick+=async (_,_)=>await LoadAgentStatus();refreshTimer.Tick+=(_,_)=>{if(busy||!IsActive||HasDraft())return;_=RefreshQuietly();};Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();refreshTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
+    public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();refreshTimer.Start();};activityTimer.Tick+=async (_,_)=>{await LoadAgentStatus();await LoadHostActivity();};refreshTimer.Tick+=(_,_)=>{if(busy||!IsActive||HasDraft())return;_=RefreshQuietly();};Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();refreshTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
     async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();
@@ -425,6 +462,9 @@ public partial class MainWindow : Window {
         try{
             var response=await Api().PostAsync("api/v1/board",new{limit=12,window_days=14});
             var cards=response["items"]!.AsArray().Select(x=>new BoardCardItem(x!.DeepClone())).ToList();
+            // 同一个仓库的不同 worktree 会撞名；撞名时补上目录，否则第一步就得逐个悬停确认。
+            foreach(var group in cards.GroupBy(x=>x.Title,StringComparer.OrdinalIgnoreCase).Where(g=>g.Count()>1))
+                foreach(var card in group)card.ShowDirectory=true;
             int total=TryInt(response["total_active"]);
             boardSwitching=true;
             Find<ListBox>("BoardList").ItemsSource=cards;

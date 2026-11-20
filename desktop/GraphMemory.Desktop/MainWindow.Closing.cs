@@ -17,7 +17,11 @@ public partial class MainWindow {
         DiscardAllDrafts();
     }
     void WindowKeyDown(object? sender,KeyEventArgs e){
-        if(e.Key==Key.Escape&&Find<Border>("ClosePrompt").IsVisible){RequestCancelClose();e.Handled=true;}
+        if(e.Key!=Key.Escape)return;
+        if(Find<Border>("ClosePrompt").IsVisible){RequestCancelClose();e.Handled=true;return;}
+        // Esc 在编辑器与接入页也应该能退出：审计里按 Esc 毫无反应，用户只能找"返回"按钮。
+        if(Find<Border>("EditorPanel").IsVisible){CloseEditorClick(null,new RoutedEventArgs());e.Handled=true;return;}
+        if(Find<Border>("SetupPanel").IsVisible){CloseSetupClick(null,new RoutedEventArgs());e.Handled=true;}
     }
     // 把当前编辑器内容同步进草稿表；空草稿视为过期并移除，避免留下幽灵 scope。
     void SnapshotCurrentDraft(){

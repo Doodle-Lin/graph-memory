@@ -537,3 +537,19 @@ ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only
 - 实测回填：110 个会话 / 18 个目录 → 建 18 个项目、写 104 条工作日志（6 条已存在）。其中 5 条来自 Codex 临时目录（e:/codex/2026-*）的误判已按规范撤回（原因写明），脚本也已排除该前缀。
 - 看板卡新增 work_date：回填的历史会话显示"记录于 2026-11-19"而不是"刚刚"。部署后真实库看板：total_active=13、notes_only=3、without_live=7，卡片覆盖 ai-subjective-service / agent_task_master / aizhihui(×3) / scenario_agent / 8397 / bge-vector-service / annie / productivity-agent / Graph Memory。
 - 验证：Rust 73、编辑器 266 全过；新构建已装到 versions/0.4.0 并打开截图 artifacts/live-board2.png。
+
+## 2026-11-20 用户："组个开发团队，好好把这个项目坐一坐" → 三个人分头做，我集成
+
+- 分工（共享任务板 task-5 / task-6 + 一个只读走查）：
+  1. **hooks-installer**：scripts/install-host-hooks.ps1（834 行，UTF-8 带 BOM）+ scripts/test-host-hooks-installer.py（26 项）。默认 -DryRun；-Apply 前备份；-Uninstall 只删自己那条；保留用户原有 Stop hook / notify / mcp_servers；编码（UTF-16LE / 带 BOM UTF-8）原样保留；非法 JSON 退出码 3 一个字节不改；**卸载后与原文件字节完全一致**。DSH 只打印插件安装说明，ZCode 无已核实 hook 能力。
+  2. **board-root**：projectRootOf 把 git worktree 的 .git **文件**（gitdir: <repo>/.git/worktrees/<name>）解析回所属仓库，13 个会话目录 → 10 个项目根（30 天窗口 45 → 30）；--print-roots 供 scripts/test-backfill-root.py（18 项）驱动真实实现；--no-root 可回旧行为。
+  3. **ux-audit-real**：在**真实库副本**上走查 26 张截图，前 5 个问题见 artifacts/audit/AUDIT-REPORT.md。最关键两条：看板顺序=回填写入顺序（今天干的活沉底）、ShowNextStep=>Band!="recently_completed" 在最常见状态下把"下一步"藏起来。
+- 我的集成（对应审计）：
+  - 看板排序改为 **按 work_date**（backfilled 一次性写入，写入时间无意义），卡上新增 work_date；真实库现在第一条就是今天动过的 Graph Memory。
+  - ShowNextStep=>true，没有下一步就直说"未记录下一步"。
+  - 同名项目（worktree）卡上补目录末两段；Esc 可关编辑器/接入页。
+  - 新增 POST /api/v1/activity/hosts（按记录真实来源统计谁在写）+ 接入页"谁在往这里写"面板，替换"只统计 MCP 调用"的误导性横幅。
+  - 新增 POST /api/v1/projects/merge / projects/delete（合并搬记录并按版本留痕；只有空项目能删），Rust 用例覆盖；真实库已合并 3 组 worktree（2+12+24 条），看板 13 → 10。
+  - 安装器随桌面发布进安装目录（csproj），并接入 test-windows.ps1。
+- 验证：Rust 75、编辑器 266、安装器 26 全过；新构建已部署并截图 artifacts/live-board3.png。
+- 仍缺（需用户决定/真人）：真实宿主回合里跑一次（Claude Code/Codex 首次启用需在 TUI 批准钩子）；看板"正在做 / 最近完成"分区；ZCode 无 hook 能力只能一行式。

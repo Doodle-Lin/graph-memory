@@ -137,6 +137,8 @@ try {
     )
     # DSH plugin logic: fake cordis context -> real hook script -> record in an isolated service.
     # It owns its service and data directory; installing the bundle in a profile is not involved.
+    Invoke-Native -Label 'Host hook installer (temp home, no real config)' -FilePath 'python' -CommandArgs @('-X','utf8','scripts/test-host-hooks-installer.py')
+
     Invoke-Native -Label 'DSH plugin turn/end simulation' -FilePath 'node' -CommandArgs @('tests/simulate-dsh-plugin.mjs')
     # Compressed soak: real service, real CLI writes, injected crashes, backup+restore under load.
     # The three-day run uses the same script with -Minutes 4320; CI proves the harness end to end.

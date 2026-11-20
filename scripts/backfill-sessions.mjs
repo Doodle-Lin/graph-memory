@@ -3,14 +3,19 @@
 //   node scripts/backfill-sessions.mjs                     # dry run: show what would be written
 //   node scripts/backfill-sessions.mjs --apply             # write them
 //   node scripts/backfill-sessions.mjs --days 3 --hosts claude,codex
+//   node scripts/backfill-sessions.mjs --no-root           # one project per exact cwd (old behaviour)
+//   node scripts/backfill-sessions.mjs --print-roots       # resolve cwds from stdin, print JSON
 //
 // Read-only on every host store. Each (host, session) becomes one work log with a deterministic
 // event id, so re-running never duplicates. Records are written with status "completed": they are
 // evidence that work happened in a directory, not a claim that it is still in progress.
+//
+// Projects are keyed by project root, not by the session's cwd: subdirectories and git worktrees of
+// one repository collapse into one project (see "Project roots" below).
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve as resolvePath } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 
 const args = process.argv.slice(2)
@@ -28,6 +33,8 @@ const flag = (name, fallback) => {
   return index >= 0 && args[index + 1] && !args[index + 1].startsWith('--') ? args[index + 1] : fallback
 }
 const apply = args.includes('--apply')
+// Default: one project per repository. --no-root restores one project per exact session cwd.
+const noRoot = args.includes('--no-root')
 const days = Number(flag('days', '7'))
 const minSessions = Number(flag('min-sessions', '1'))
 const excludes = [...DEFAULT_EXCLUDES, ...flag('exclude', '').split(';').filter(Boolean)]
@@ -41,6 +48,129 @@ const hosts = flag('hosts', 'claude,codex,dsh,zcode').split(',').map(h => h.trim
 const since = Date.now() - days * 24 * 3600 * 1000
 const home = homedir()
 
+// ---------------------------------------------------------------------------
+// Project roots
+//
+// A session's cwd is not a project: agents open sessions in subdirectories, and on this machine in
+// git worktrees (E:\workspace\ai智绘\aizhihui-upload-cleanup-20261119 is a worktree of
+// E:\workspace\ai智绘\aizhihui). The board should show the repository, not the checkout, so the
+// project root is the nearest ancestor carrying a `.git` marker:
+//   - `.git` directory -> that directory is the project root;
+//   - `.git` file      -> a worktree/submodule pointer; when it points into
+//                         <repo>/.git/worktrees/<name> the checkout belongs to <repo>, which is
+//                         returned instead. An unresolvable pointer keeps the directory itself.
+//   - no marker        -> the cwd itself is used (never a guessed parent, never above the drive root).
+// Windows paths are compared case-insensitively, with / and \ treated alike.
+const WINDOWS = process.platform === 'win32'
+
+/** One separator style (native on Windows), duplicate separators collapsed, UNC prefix preserved. */
+function nativePath(input) {
+  let value = String(input ?? '').replace(/^\uFEFF/, '').trim()
+  if (!WINDOWS) return value.replace(/\\/g, '/').replace(/([^/])\/{2,}/g, '$1/')
+  value = value.replace(/\//g, '\\')
+  const unc = value.startsWith('\\\\') ? '\\\\' : ''
+  return unc + value.slice(unc.length).replace(/\\{2,}/g, '\\')
+}
+
+/** Drive root of a Windows path, always spelled "X:\"; empty for non-drive paths. */
+function driveRootOf(value) {
+  const match = /^([A-Za-z]):/.exec(value)
+  return match ? `${match[1].toUpperCase()}:\\` : ''
+}
+
+/** Lowest directory an upward lookup may reach: drive root, UNC share, or "/". */
+function floorOf(value) {
+  if (WINDOWS) {
+    const unc = /^\\\\([^\\]+)\\([^\\]+)/.exec(value)
+    if (unc) return `\\\\${unc[1]}\\${unc[2]}`
+    return driveRootOf(value)
+  }
+  return value.startsWith('/') ? '/' : ''
+}
+
+/** Drop trailing separators without ever eating a drive/UNC/posix root. */
+function stripTrailing(value) {
+  if (!value) return ''
+  const floor = floorOf(value)
+  const floorLength = floor ? floor.length : 1
+  let out = value
+  while (out.length > floorLength && (out.endsWith('\\') || out.endsWith('/'))) out = out.slice(0, -1)
+  if (WINDOWS && (/^[A-Za-z]:$/.test(out) || /^\\\\[^\\]+$/.test(out))) out += '\\'
+  return out
+}
+
+/** Grouping/comparison key: native separators, no trailing separator, lower case on Windows. */
+function pathKey(value) {
+  const stripped = stripTrailing(nativePath(value))
+  return WINDOWS ? stripped.toLowerCase() : stripped
+}
+
+const isAbsolutePath = (value) => (WINDOWS ? /^([A-Za-z]:[\\/]|\\\\)/.test(value) : value.startsWith('/'))
+
+/** 'dir' for a normal repository, 'file' for a worktree/submodule pointer, null when absent. */
+function gitMarker(directory) {
+  let entries
+  try { entries = readdirSync(directory, { withFileTypes: true }) } catch { return null }
+  for (const entry of entries) {
+    if (entry.name.toLowerCase() !== '.git') continue
+    if (entry.isDirectory()) return 'dir'
+    if (entry.isFile() || entry.isSymbolicLink()) return 'file'
+  }
+  return null
+}
+
+/** Follow a worktree `gitdir:` pointer to the repository that owns the checkout, or ''. */
+function linkedRepoRoot(worktreeDirectory) {
+  let text
+  try { text = readFileSync(join(worktreeDirectory, '.git'), 'utf8') } catch { return '' }
+  const pointer = /^\s*gitdir:\s*(.+?)\s*$/m.exec(text)
+  if (!pointer) return ''
+  let target
+  try { target = resolvePath(worktreeDirectory, pointer[1].replace(/^"|"$/g, '')) } catch { return '' }
+  const slashed = target.replace(/\\/g, '/').replace(/\/{2,}/g, '/')
+  // Submodules point at <super>/.git/modules/<name>; that checkout is its own project, so leave it.
+  const worktree = /^(.*)\/\.git\/worktrees\/[^/]+\/?$/i.exec(slashed)
+  if (!worktree) return ''
+  const root = worktree[1]
+  // Only trust a pointer that resolves to a real repository; otherwise stay in the checkout.
+  if (!root || !existsSync(root) || !existsSync(join(root, '.git'))) return ''
+  return stripTrailing(nativePath(root))
+}
+
+/**
+ * Project root for a session cwd. Returns a display path, the basename to name the project, and how
+ * the decision was made ('git-dir' | 'worktree' | 'git-file' | 'no-git' | 'exact-cwd').
+ */
+function projectRootOf(cwd) {
+  const start = stripTrailing(nativePath(cwd))
+  const exact = { root: start, name: basename(start) || start, source: 'exact-cwd' }
+  if (noRoot || !start || !isAbsolutePath(start)) return exact
+  const floor = floorOf(start)
+  let directory = start
+  for (;;) {
+    const marker = gitMarker(directory)
+    if (marker === 'dir') return { root: directory, name: basename(directory) || directory, source: 'git-dir' }
+    if (marker === 'file') {
+      const linked = linkedRepoRoot(directory)
+      return linked
+        ? { root: linked, name: basename(linked) || linked, source: 'worktree' }
+        : { root: directory, name: basename(directory) || directory, source: 'git-file' }
+    }
+    if (!floor || pathKey(directory) === pathKey(floor)) break
+    const parent = stripTrailing(dirname(directory))
+    if (pathKey(parent) === pathKey(directory)) break
+    directory = parent
+  }
+  return { ...exact, source: 'no-git' }
+}
+
+const projectCache = new Map()
+const resolveProject = (cwd) => {
+  const key = pathKey(cwd)
+  if (!projectCache.has(key)) projectCache.set(key, projectRootOf(cwd))
+  return projectCache.get(key)
+}
+
 function serviceApi() {
   const explicit = process.env.GM_API_URL || flag('service', '')
   if (explicit) return explicit
@@ -48,6 +178,28 @@ function serviceApi() {
   const manifest = join(dataDir, 'service.json')
   if (!existsSync(manifest)) throw new Error('no service.json; start Graph Memory first or pass --service <url>')
   return JSON.parse(readFileSync(manifest, 'utf8')).api_url
+}
+
+// Pure resolver exposed for scripts/test-backfill-root.py: reads a JSON array of cwds on stdin (or
+// takes them as plain arguments) and prints the resolved roots as JSON. No service, no host stores.
+if (args.includes('--print-roots')) {
+  const stdinPaths = () => {
+    let raw = ''
+    try { raw = readFileSync(0, 'utf8') } catch { return [] }
+    if (!raw.trim()) return []
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? parsed.map(String) : [String(parsed)]
+    } catch { return raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean) }
+  }
+  const inline = args.slice(args.indexOf('--print-roots') + 1).filter(item => !item.startsWith('--'))
+  const targets = inline.length ? inline : (process.stdin.isTTY ? [] : stdinPaths())
+  const roots = targets.map(cwd => {
+    const resolved = resolveProject(cwd)
+    return { cwd: stripTrailing(nativePath(cwd)), root: resolved.root, name: resolved.name, source: resolved.source, key: pathKey(resolved.root) }
+  })
+  process.stdout.write(JSON.stringify(roots, null, 2) + '\n')
+  process.exit(0)
 }
 
 function walk(root, predicate, out = []) {
@@ -205,11 +357,20 @@ async function postJson(api, path, body) {
   return { status: response.status, payload }
 }
 
-const api = serviceApi()
+// Dry runs must work without a running service: they only read host stores and resolve roots.
+let api
+try {
+  api = serviceApi()
+} catch (error) {
+  if (apply) throw error
+  api = `(not running: ${error.message})`
+}
 const sessions = []
 for (const host of hosts) {
   const reader = readers[host]
   if (!reader) { console.log(`skip unknown host: ${host}`); continue }
+  // Exclusions run on the original cwd: a scratch directory stays excluded even when its ancestor
+  // happens to be a repository.
   const found = reader().filter(session => !isExcluded(session.cwd))
   console.log(`${host}: ${found.length} session(s)`)
   sessions.push(...found)
@@ -232,18 +393,26 @@ console.log(`window: last ${days} days, hosts: ${hosts.join(', ')}`)
 console.log(`sessions found: ${sessions.length}`)
 const byProject = new Map()
 for (const session of sessions) {
-  const key = session.cwd.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+  session.project = resolveProject(session.cwd)
+  const key = pathKey(session.project.root)
   if (!byProject.has(key)) byProject.set(key, [])
   byProject.get(key).push(session)
 }
-console.log(`distinct directories: ${byProject.size}\n`)
-for (const [key, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a[1][0].at)) {
+const distinctDirectories = new Set(sessions.map(session => pathKey(session.cwd))).size
+console.log(`distinct session directories: ${distinctDirectories}`)
+console.log(`distinct project roots: ${byProject.size}${noRoot ? ' (--no-root: exact cwd)' : ''}\n`)
+for (const [, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a[1][0].at)) {
   if (list.length < minSessions) continue
   const first = list[0]
+  const project = first.project
+  const directories = [...new Set(list.map(session => stripTrailing(nativePath(session.cwd))))]
   const hostsHere = [...new Set(list.map(s => s.host))].join(',')
-  console.log(`${first.cwd}`)
-  console.log(`  ${list.length} session(s) · ${hostsHere} · newest ${new Date(first.at).toISOString().slice(0, 16).replace('T', ' ')}`)
+  console.log(`${project.root}`)
+  console.log(`  ${list.length} session(s) in ${directories.length} director${directories.length === 1 ? 'y' : 'ies'} · ${hostsHere} · newest ${new Date(first.at).toISOString().slice(0, 16).replace('T', ' ')}`)
+  for (const directory of directories.slice(0, 8)) console.log(`    · ${directory}`)
+  if (directories.length > 8) console.log(`    · ... ${directories.length - 8} more`)
   console.log(`  ${first.text ? first.text.slice(0, 100) : '(no assistant text captured)'}`)
+  console.log(`  project: ${project.name} (${project.source})`)
 }
 
 if (!apply) {
@@ -254,12 +423,14 @@ if (!apply) {
 let created = 0
 let written = 0
 let skipped = 0
-for (const [key, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a[1][0].at)) {
+for (const [, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a[1][0].at)) {
+  if (list.length < minSessions) continue
   const first = list[0]
-  const name = basename(first.cwd) || 'project'
-  const project = await postJson(api, '/api/v1/projects', { name, directory: first.cwd })
+  // One project per repository root, named after the root directory itself.
+  const name = first.project.name || 'project'
+  const project = await postJson(api, '/api/v1/projects', { name, directory: first.project.root })
   if (project.status >= 300 || !project.payload?.id) {
-    console.log(`project failed for ${first.cwd}: ${project.status} ${JSON.stringify(project.payload).slice(0, 160)}`)
+    console.log(`project failed for ${first.project.root}: ${project.status} ${JSON.stringify(project.payload).slice(0, 160)}`)
     continue
   }
   created += 1
@@ -274,7 +445,9 @@ for (const [key, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a
       event_id: `backfill:${session.host}:${session.session}`,
       kind: 'work_log',
       title: (session.text || `${session.host} 会话 ${shortId}`).slice(0, 60),
-      content: `回填自 ${session.host} 会话 ${session.session}\n\n${outcome}`,
+      // The session cwd is kept in the body so a work log that was folded into a repository root
+      // can still be traced back to the exact checkout it happened in.
+      content: `回填自 ${session.host} 会话 ${session.session}\n会话目录：${stripTrailing(nativePath(session.cwd))}\n\n${outcome}`,
       source: `${session.host}:${session.session}`,
       work_log: { date, utc_offset, status: 'completed', outcome, next_steps: [] },
     }
