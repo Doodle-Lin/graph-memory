@@ -436,11 +436,19 @@ impl MemoryStore {
         // (has blocker, has next step, last activity, id, card)
         let mut cards: Vec<(bool, bool, String, String, Value)> = Vec::new();
         let mut without_records = 0usize;
+        let mut notes_only = 0usize;
         for (id, name, directory) in order {
             let all = records.remove(&id).unwrap_or_default();
             let live: Vec<&Memory> = all.iter().filter(|m| m.retracted_at.is_none()).collect();
             if live.is_empty() {
                 without_records += 1;
+                continue;
+            }
+            // "正在做" means work, not an archive: a project whose only live records are notes
+            // (imported case notes, knowledge entries) is not something to continue today. It stays
+            // searchable and keeps its page; it just does not occupy the board.
+            if live.iter().all(|m| m.kind == "note") {
+                notes_only += 1;
                 continue;
             }
             let latest_log = live
@@ -586,6 +594,9 @@ impl MemoryStore {
                 "next_steps": steps,
                 "last_activity_at": last_activity_at,
                 "last_activity_source": last_activity_source,
+                // The day the work itself belongs to, so a backfilled log does not read as "just now"
+                // merely because it was written today.
+                "work_date": latest_log.and_then(|m| m.work_log.as_ref().map(|w| w.date.clone())),
                 "record_count": live.len(),
                 "days_since_activity": days_since_activity,
                 "review_required": id == INBOX_PROJECT_ID,
@@ -612,8 +623,9 @@ impl MemoryStore {
             "total_active": total_active,
             "truncated": total_active > items.len(),
             "projects_without_live_records": without_records,
+            "projects_notes_only": notes_only,
             "items": items,
-            "active_rule": format!("declared work log within 2 days and in_progress/blocked, completed work_log within 48 h, an unretracted blocker/next_step within 72 h, any unretracted record updated within {window_days} days (band recent_activity), otherwise stale_activity for projects that still hold records; retracted records never count; projects with no live records never appear"),
+            "active_rule": format!("declared work log within 2 days and in_progress/blocked, completed work_log within 48 h, an unretracted blocker/next_step within 72 h, any unretracted record updated within {window_days} days (band recent_activity), otherwise stale_activity for projects that still hold records; retracted records never count; projects whose live records are all notes never appear (they stay searchable), projects with no live records never appear"),
         }))
     }
     fn get(&self, id: &str) -> ApiResult<Memory> {
@@ -2729,6 +2741,41 @@ mod tests {
     // P6-C: the board is a projection, so what matters is which projects appear, in which order,
     // and that retracted, empty and too-old projects never do.
     #[test]
+    // 用户反馈："看板上这些不是我最近在做的项目"——那些是旧库迁移来的案例笔记。
+    // 看板只回答"现在该继续什么"，纯笔记项目不该占位；写进一条工作日志后必须重新出现。
+    #[test]
+    fn board_hides_projects_that_only_hold_notes() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let project = store
+            .route("POST", "/api/v1/projects", json!({"name":"Legacy notes"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        store
+            .route("POST", "/api/v1/memories", json!({
+                "memory_scope":"project","project_id":project,"event_id":"note-1",
+                "kind":"note","title":"历史笔记","content":"旧库迁移来的案例笔记"
+            }))
+            .unwrap();
+        let hidden = store.route("POST", "/api/v1/board", json!({"limit":20})).unwrap();
+        assert_eq!(hidden["items"].as_array().unwrap().len(), 0, "a notes-only project must not sit on the board");
+        assert_eq!(hidden["projects_notes_only"], 1);
+        assert_eq!(hidden["total_active"], 0);
+
+        let today = today_in_offset("+08:00").unwrap();
+        store
+            .route("POST", "/api/v1/memories", json!({
+                "memory_scope":"project","project_id":project,"event_id":"wl-1",
+                "kind":"work_log","title":"真实工作","content":"开始干活",
+                "work_log":{"date":today,"utc_offset":"+08:00","status":"in_progress","outcome":"开始干活","next_steps":[]}
+            }))
+            .unwrap();
+        let shown = store.route("POST", "/api/v1/board", json!({"limit":20})).unwrap();
+        assert_eq!(shown["items"].as_array().unwrap().len(), 1, "a work log must bring the project back");
+        assert_eq!(shown["items"][0]["band"], "in_progress");
+        assert_eq!(shown["projects_notes_only"], 0);
+    }
     fn board_projects_active_work_in_deterministic_order() {
         use chrono::{Duration, Utc};
         fn open_project(store: &mut MemoryStore, name: &str) -> String {

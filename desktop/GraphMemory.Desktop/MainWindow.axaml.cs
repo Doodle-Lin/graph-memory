@@ -98,13 +98,22 @@ public sealed record BoardCardItem(JsonNode Data){
     // "已结束"的卡片不该再要求下一步：那是已完成的事，不是待办。
     public bool ShowNextStep=>Band!="recently_completed";
     // 阻塞必须显示成阻塞；把 blocked 说成"进行中"会让看板每次都撒同一个谎。
-    public string BandLabel=>Band switch{"in_progress"=>"进行中","blocked"=>"阻塞中","recently_completed"=>"已结束","open_items"=>"有待办","recent_activity"=>"有更新","stale_activity"=>"很久没动",_=>"记录"};
+    public string BandLabel=>Band switch{"in_progress"=>"进行中","blocked"=>"阻塞中","recently_completed"=>"最近完成","open_items"=>"有待办","recent_activity"=>"有更新","stale_activity"=>"很久没动",_=>"记录"};
     public string RecordCountLabel{get{try{var n=Data["record_count"]?.GetValue<int>()??0;return n>0?$"{n} 条记录":"";}catch{return "";}}}
     // 来源可能是 hook 写的"宿主:会话"，也可能是 Agent 写的长自由文本；显示要截断，全文放提示里。
     public string SourceRaw{get{try{return Data["last_activity_source"]?.GetValue<string>()??"";}catch{return "";}}}
     public string SourceLabel{get{try{if(string.IsNullOrWhiteSpace(SourceRaw))return "来源未声明";var parts=SourceRaw.Split(':',2);if(parts.Length==2&&parts[1].Length>0&&parts[0].Length<=24)return $"来自 {parts[0]}（会话 {BoardCardItem.ShortSession(parts[1])}）";return "来自 "+(SourceRaw.Length<=28?SourceRaw:SourceRaw[..28]+"…");}catch{return "来源未声明";}}}
     // 过期只在有 work_log 时才有意义：文案必须说清"未确认完成"，不能当成已完成。
-    public string ActivityLabel=>Stale?BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"")+"，上次声明进行中、未确认完成":BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
+    public string ActivityLabel{
+        get{
+            var ago=BoardTime.Ago(Data["last_activity_at"]?.GetValue<string>()??"");
+            if(Stale)return ago+"，上次声明进行中、未确认完成";
+            // 回填的历史会话是"今天写进库、工作发生在别的日子"；这时显示工作日而不是"刚刚"。
+            var workDate=Data["work_date"]?.GetValue<string>();
+            var today=DateTime.Now.ToString("yyyy-MM-dd");
+            return string.IsNullOrEmpty(workDate)||workDate==today?ago:$"记录于 {workDate}";
+        }
+    }
     public string Directory{get{try{return PathText.Pretty(Data["project"]!["directory"]?.GetValue<string>()??"");}catch{return "";}}}
     public bool HasDirectory=>!string.IsNullOrWhiteSpace(Directory);
     // 未绑定目录不该是一个点不动的死按钮：按钮改成"绑定目录…"，点它就是给这个项目绑目录，
@@ -429,7 +438,9 @@ public partial class MainWindow : Window {
             if(cards.Count==0){Find<TextBlock>("BoardHint").IsVisible=true;Find<TextBlock>("BoardHint").Text="还没有活跃项目：给项目绑定工作目录、让 Agent 写一条记录，或点“记一条”手动写，就会出现在这里。";}
             // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
             Find<TextBlock>("BoardHeading").Text=project==null?"正在做（全部项目）":$"正在做（全部项目；当前选中：{project.Name}）";
-            Find<TextBlock>("BoardCount").Text=cards.Count==0?"":total>cards.Count?$"另有 {total-cards.Count} 个未显示":$"{cards.Count} 个";
+            var notesOnly=TryInt(response["projects_notes_only"]);
+            var suffix=notesOnly>0?$"，{notesOnly} 个只有历史笔记的项目未列入（仍在左侧可查）":"";
+            Find<TextBlock>("BoardCount").Text=cards.Count==0?"":(total>cards.Count?$"另有 {total-cards.Count} 个未显示{suffix}":$"{cards.Count} 个{suffix}");
         }catch(Exception e){
             boardSwitching=false;
             Find<Border>("BoardPanel").IsVisible=true;Find<ListBox>("BoardList").IsVisible=false;

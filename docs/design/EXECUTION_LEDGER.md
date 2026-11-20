@@ -527,3 +527,13 @@ P3 提交：`5c8a49f`(评测集与基线) / `9e9ea94`(协议加固 + LF-only 修
 - 用户明确选择接受 6 小时连续运行证据（85/85 条、0 失败、2 次崩溃自愈、4 次备份恢复一致、finished=true），docs/design/ACCEPTANCE.md 已按该决定更新 ④ 的结论并新增"关于 3 天的决定"小节，同时保留"3 天未达成"的事实陈述与自行复跑命令。
 - 五条验收标准现在都有可复查证据：① 三次冷启动实测（第 3 次 0 硬阻断，代理耗时约 20s）、② 四宿主 0/4 未归属、③ 看板（开目录/来源与会话/收件箱归类）、④ 备份恢复审计 + 回滚演练 9/9 + 6 小时连续运行、⑤ 10 帧视觉 + 266 项编辑器（键盘与中文错误）。
 - 最终整体证据：scripts/test-windows.ps1 一次跑通（artifacts/r50-ci.log）；桌面路径真实大小写在之后的 266 项与 10 帧复跑中确认。
+
+## 2026-11-20 用户反馈："这些不是我最近在做的项目" → 看板改为"只看真实工作"并回填会话历史
+
+- 事实：真实库里 18 条记录里只有 4 条是真实工作日志，其余是 2026-11-02 从旧库迁移的**案例笔记**（source=旧库整理迁移），它们把"正在做"占满了；而用户真正在动的 20 个目录（xamlcheck / bubu / gamedemo / productivity-agent / AI智绘 / ai-subjective-service…）一条记录都没有，因为那些目录没绑定项目、宿主也没装 hook。
+- 看板规则（服务端）：只有 live 记录全是 
+ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only 计数；写进一条工作日志后立刻回到看板。新增 Rust 用例 board_hides_projects_that_only_hold_notes，73 项通过。桌面在计数行提示"另有 N 个只有历史笔记的项目未列入（仍在左侧可查）"，band 文案 已结束→最近完成。
+- 回填脚本 scripts/backfill-sessions.mjs：只读扫描四类宿主的本地会话——Claude Code（~/.claude/projects/*.jsonl）、Codex（~/.codex/sessions/**/rollout-*.jsonl，取 response_item/message 正文）、DSH（~/.dsh/sessions/**/session.v4.jsonl.zstd，取头部 cwd/id）、ZCode（~/.zcode/cli/agents/**/metadata.json 的 cwd/description），按 cwd 聚合成项目并用确定性 event_id 写工作日志（status=completed，重复运行不重复写）。默认 dry-run；带 --apply 才写库；排除 AppData/Temp/深寻默认工作区/Codex 临时目录（E:\Codex\<date>）。
+- 实测回填：110 个会话 / 18 个目录 → 建 18 个项目、写 104 条工作日志（6 条已存在）。其中 5 条来自 Codex 临时目录（e:/codex/2026-*）的误判已按规范撤回（原因写明），脚本也已排除该前缀。
+- 看板卡新增 work_date：回填的历史会话显示"记录于 2026-11-19"而不是"刚刚"。部署后真实库看板：total_active=13、notes_only=3、without_live=7，卡片覆盖 ai-subjective-service / agent_task_master / aizhihui(×3) / scenario_agent / 8397 / bge-vector-service / annie / productivity-agent / Graph Memory。
+- 验证：Rust 73、编辑器 266 全过；新构建已装到 versions/0.4.0 并打开截图 artifacts/live-board2.png。
