@@ -1749,10 +1749,20 @@ mod limits_tests {
         let port = spawn_listener();
         let mut permits: Vec<ConnectionPermit> = Vec::new();
         for index in 0..MAX_CONCURRENT_CONNECTIONS {
-            permits.push(
-                ConnectionGate::acquire()
-                    .unwrap_or_else(|| panic!("permit {} of the limit was refused", index)),
-            );
+            // Other tests in the same process hold gate permits too, so a single refusal is not a
+            // product failure; retry briefly before failing, then the equality check below still
+            // proves the gate is genuinely full.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let permit = loop {
+                match ConnectionGate::acquire() {
+                    Some(permit) => break permit,
+                    None if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(5))
+                    }
+                    None => panic!("permit {} of the limit was never available", index),
+                }
+            };
+            permits.push(permit);
         }
         assert_eq!(ACTIVE_CONNECTIONS.load(Ordering::Acquire), MAX_CONCURRENT_CONNECTIONS);
         // 名额已满:下一条真实连接必须在读取请求之前就被 503 拒绝。

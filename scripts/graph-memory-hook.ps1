@@ -28,6 +28,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Emit UTF-8 regardless of the console code page: hosts capture this output, and a GBK-encoded
+# Chinese summary makes their reader fail to decode the whole line.
+try {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch { }
 
 function Write-Failure([string]$Message) {
     try {

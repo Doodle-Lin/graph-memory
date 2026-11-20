@@ -60,7 +60,7 @@ class CliLogTest(unittest.TestCase):
     def cli(self, *args, exe=None):
         result = subprocess.run(
             [str(exe or BIN / ('graph-memory-cli' + SUFFIX)), *args],
-            cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf8', timeout=60,
+            cwd=self.root, env=self.env, capture_output=True, text=True, encoding='utf8', errors='replace', timeout=60,
             creationflags=FLAGS)
         return result.returncode, result.stdout, result.stderr
 
@@ -149,12 +149,12 @@ class CliLogTest(unittest.TestCase):
             json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '先看一眼'}]}}),
             json.dumps({'type': 'assistant', 'message': {'content': [
                 {'type': 'text', 'text': '改完了 hook 链路，token=abcdef123456 用完就撤。'}]}}),
-        ]) + '\n', encoding='utf8')
+        ]) + '\n', encoding='utf8', errors='replace')
         payload = json.dumps({'session_id': 'hook-session', 'cwd': str(self.root), 'transcript_path': str(transcript)})
         script = ROOT / 'scripts' / 'graph-memory-hook.ps1'
         result = subprocess.run(
             [shell, '-NoProfile', '-File', str(script), '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX))],
-            input=payload, text=True, encoding='utf8', capture_output=True, timeout=120, env=self.env)
+            input=payload, text=True, encoding='utf8', errors='replace', capture_output=True, timeout=120, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         logs = self.work_logs(project)['memories']
         self.assertEqual(len(logs), 1, logs)
@@ -207,7 +207,7 @@ class CliLogTest(unittest.TestCase):
              '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX)),
              '-HostName', 'codex', '-Outcome', '用显式参数接入', '-Cwd', str(self.root),
              '-Session', 'codex-1', '-Status', 'blocked', '-Next', '等测试库权限'],
-            capture_output=True, text=True, encoding='utf8', timeout=120, env=self.env)
+            capture_output=True, text=True, encoding='utf8', errors='replace', timeout=120, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         logs = self.work_logs(project)['memories']
         self.assertEqual(len(logs), 1, logs)
@@ -228,7 +228,7 @@ class CliLogTest(unittest.TestCase):
              '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX)),
              '-HostName', 'claude-code', '-Outcome', '演练不写库', '-Cwd', str(self.root),
              '-Session', 'dry-1', '-DryRun'],
-            capture_output=True, text=True, encoding='utf8', timeout=120, env=self.env)
+            capture_output=True, text=True, encoding='utf8', errors='replace', timeout=120, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('event_id', result.stdout, result.stdout)
         self.assertEqual(self.work_logs(project)['memories'], [], 'dry run wrote a record')
@@ -251,7 +251,7 @@ class CliLogTest(unittest.TestCase):
         result = subprocess.run(
             [shell, '-NoProfile', '-File', str(ROOT / 'scripts' / 'graph-memory-hook.ps1'),
              '-CliExe', str(BIN / ('graph-memory-cli' + SUFFIX)), '-HostName', 'codex'],
-            input=payload, text=True, encoding='utf8', capture_output=True, timeout=120, env=self.env)
+            input=payload, text=True, encoding='utf8', errors='replace', capture_output=True, timeout=120, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         logs = self.work_logs(project)['memories']
         self.assertEqual(len(logs), 1, logs)
@@ -276,18 +276,18 @@ class CliLogTest(unittest.TestCase):
         payload = json.dumps({'hook_event_name': 'Stop', 'session_id': 'cc-1', 'cwd': str(project_dir)})
         claude = subprocess.run(
             [shell, '-NoProfile', '-File', str(hook), '-CliExe', str(cli), '-Outcome', 'Claude Code 通过 Stop hook 写入'],
-            input=payload, text=True, encoding='utf8', capture_output=True, timeout=120, env=self.env)
+            input=payload, text=True, encoding='utf8', errors='replace', capture_output=True, timeout=120, env=self.env)
         self.assertEqual(claude.returncode, 0, claude.stderr)
         # 2) Codex: explicit host parameters, no payload.
         codex = subprocess.run(
             [shell, '-NoProfile', '-File', str(hook), '-CliExe', str(cli), '-HostName', 'codex',
              '-Session', 'cx-1', '-Cwd', str(project_dir), '-Outcome', 'Codex 通过显式参数写入'],
-            capture_output=True, text=True, encoding='utf8', timeout=120, env=self.env)
+            capture_output=True, text=True, encoding='utf8', errors='replace', timeout=120, env=self.env)
         self.assertEqual(codex.returncode, 0, codex.stderr)
         # 3) DSH: one-line wrapper; host and session come from the environment.
         dsh = subprocess.run(
             [shell, '-NoProfile', '-File', str(wrapper), '-CliExe', str(cli), '-Outcome', 'DSH 通过一行式写入'],
-            capture_output=True, text=True, encoding='utf8', timeout=120, cwd=str(project_dir),
+            capture_output=True, text=True, encoding='utf8', errors='replace', timeout=120, cwd=str(project_dir),
             env={**self.env, 'DSH_SESSION_ID': 'dsh-session-1'})
         self.assertEqual(dsh.returncode, 0, dsh.stderr)
         # 4) Any host that can run a command: the CLI itself.

@@ -19,8 +19,10 @@ using System.Text.Json.Nodes;
 // (plus the agent's first write), not human comprehension.
 if (args.Length > 0 && args[0] == "--first-run")
 {
-    var cliPath = args.Length > 1 ? args[1] : "src-tauri/target/debug/graph-memory-cli.exe";
-    var serviceExe = args.Length > 2 ? args[2] : "src-tauri/target/debug/graph-memory-service.exe";
+    // Resolve to absolute paths: Process.Start and the service host resolve relative names against
+    // the process working directory, which is not the repository root in every runner.
+    var cliPath = Path.GetFullPath(args.Length > 1 ? args[1] : "src-tauri/target/debug/graph-memory-cli.exe");
+    var serviceExe = Path.GetFullPath(args.Length > 2 ? args[2] : "src-tauri/target/debug/graph-memory-service.exe");
     var firstDir = Path.Combine(Path.GetTempPath(), "gm-first-run-" + Guid.NewGuid().ToString("N"));
     var firstOutDir = Path.GetFullPath(args.Length > 3 ? args[3] : "artifacts/visual-headless");
     Directory.CreateDirectory(firstOutDir);

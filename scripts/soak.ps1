@@ -15,7 +15,7 @@ param(
     [string]$CliExe = 'src-tauri\target\debug\graph-memory-cli.exe',
     [string]$ServiceExe = 'src-tauri\target\debug\graph-memory-service.exe',
     [string]$BackupExe = 'src-tauri\target\debug\graph-memory-backup.exe',
-    [string]$OutRoot = 'artifacts\soak'
+    [Alias('OutDir')][string]$OutRoot = 'artifacts\soak'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -188,6 +188,11 @@ try {
                 Start-Sleep -Milliseconds 200
             } else { $report.restores_failed++; $report.failures += "restore failed at write $i" }
         }
+        # Heartbeat: proves the loop is alive and how far it got, without asking the service.
+        try {
+            @{ iteration = $i; expected_records = $expected; at = (Get-Date).ToString('o') } |
+                ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $run 'heartbeat.json') -Encoding UTF8
+        } catch { }
         Start-Sleep -Seconds $IntervalSeconds
     }
     if ($i -gt 1) { Say "iteration $($i-1) took $([int]$iterationWatch.ElapsedMilliseconds) ms" }

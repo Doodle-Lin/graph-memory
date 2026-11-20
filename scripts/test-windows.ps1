@@ -146,7 +146,8 @@ try {
     )
     Invoke-Native -Label 'First-run walkthrough (empty library to first record)' -FilePath $Dotnet -CommandArgs @(
         'tests/Desktop.Visual.Tests/bin/Release/net10.0/Desktop.Visual.Tests.dll', '--first-run',
-        'src-tauri/target/debug/graph-memory-cli.exe', 'src-tauri/target/debug/graph-memory-service.exe',
+        (Join-Path $repo 'src-tauri/target/debug/graph-memory-cli.exe'),
+        (Join-Path $repo 'src-tauri/target/debug/graph-memory-service.exe'),
         'artifacts/visual-headless'
     )
     Invoke-Native -Label 'Desktop visual frames (5 views x 2 sizes)' -FilePath $Dotnet -CommandArgs @(
