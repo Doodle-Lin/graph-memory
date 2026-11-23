@@ -24,7 +24,7 @@ discarded, and it is killed after `timeoutSeconds`; a failure never blocks the t
     - id: graph-memory-hook
       name: '@local/graph-memory-hook'
       config:
-        hookScript: 'C:\Users\<you>\AppData\Local\GraphMemory\versions\0.4.0\graph-memory-hook.ps1'
+        hookScript: 'C:\Users\<you>\AppData\Local\GraphMemory\versions\1.0.0\graph-memory-hook.ps1'
         serviceUrl: 'http://127.0.0.1:<port>'
         minChars: 24
         timeoutSeconds: 20
