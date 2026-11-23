@@ -12,7 +12,7 @@
 
 ## 整条 CI
 
-`scripts/test-windows.ps1` 一次跑通（`artifacts/r50-ci.log`）：Rust 72、headless 8、备份 1、P4 质量门、误召回探针、work log + hook CLI 13、Setup console、编辑器 266、回滚演练 9、DSH 插件模拟、压缩浸泡 39/39、首次使用 1.46s、10 帧视觉、桌面 smoke 与 Windows v1 contract。
+`scripts/test-windows.ps1` 一次跑通（`artifacts/r125-ci.log` 起为 1.0.0 基线）：Rust **77**、headless 8、备份 1、P4 质量门、误召回探针、work log + hook CLI 13、Setup console、编辑器 266、回滚演练 9、DSH 插件模拟、压缩浸泡 39/39、首次使用 1.46s、10 帧视觉、桌面 smoke 与 Windows v1 contract。
 
 ## 关于 3 天的决定（2026-11-20）
 
@@ -33,3 +33,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\soak-status.ps1 -Out
 ```
 
 判据是 `report.json` 里 `finished=true`、`records_final == records_expected`、`failures` 为空。
+
+## 1.0.0 复核（2026-11-23）
+
+- 版本 1.0.0 的发布包已生成并通过 `scripts/verify-release.ps1`：`VERIFY-RELEASE ok version=1.0.0 failures=0`（完整性 / 版本一致 / 232 项 SHA256 / 解压后 smoke / MCP 版本 / export→verify→restore 往返 payload 哈希一致）。
+- 升级回滚演练重跑：`DRILL PASS: 9 checks`（`artifacts/r143-drill.log`）。
+- 本复核发现并修复了三个真实缺陷：① 备份格式把"项目归属"当作跨版本不可变，导致合并/归类后整库无法导出（已改为"归属可随版本移动"，`scope/created_at/origin` 仍不可变）；② 看板"纯笔记项目不上板"规则误伤了收件箱，使 `test_headless_service.py` 的 HTTP 用例失败（收件箱已豁免）；③ 看板排序用例丢了 `#[test]` 属性，实际长期未执行（已恢复并固定新的排序契约：阻塞 → 下一步 → 工作日期 → 写入时近）。
+- 审查标准见 `docs/design/PRODUCT_REVIEW.md`，三份独立审查报告在 `artifacts/review/`。

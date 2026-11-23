@@ -17,7 +17,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 Push-Location $repo
 $root = Join-Path $env:TEMP ('gm-drill-' + [guid]::NewGuid().ToString('N'))
 $localAppData = Join-Path $root 'LocalAppData'
-$versionDir = Join-Path $localAppData 'GraphMemory\versions\0.4.0'
+$versionDir = Join-Path $localAppData 'GraphMemory\versions\1.0.0'
 $dataDir = Join-Path $localAppData 'GraphMemory\workspace-v1'
 $results = [ordered]@{}
 $service = $null

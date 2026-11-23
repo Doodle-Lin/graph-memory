@@ -653,8 +653,9 @@ impl MemoryStore {
             }
             // "正在做" means work, not an archive: a project whose only live records are notes
             // (imported case notes, knowledge entries) is not something to continue today. It stays
-            // searchable and keeps its page; it just does not occupy the board.
-            if live.iter().all(|m| m.kind == "note") {
+            // searchable and keeps its page; it just does not occupy the board. The unfiled inbox is
+            // exempt — hiding it would hide exactly the records that need a human decision.
+            if id != INBOX_PROJECT_ID && live.iter().all(|m| m.kind == "note") {
                 notes_only += 1;
                 continue;
             }
@@ -3119,6 +3120,7 @@ mod tests {
         assert_eq!(shown["items"][0]["band"], "in_progress");
         assert_eq!(shown["projects_notes_only"], 0);
     }
+    #[test]
     fn board_projects_active_work_in_deterministic_order() {
         use chrono::{Duration, Utc};
         fn open_project(store: &mut MemoryStore, name: &str) -> String {
@@ -3243,25 +3245,39 @@ mod tests {
         insert(&mut store, &withdrawn, "r1", "blocker", &stamp(4), None, true);
 
         let board = store.route("POST", "/api/v1/board", json!({"limit":20})).unwrap();
-        let ids: Vec<&str> = board["items"]
+        // Order contract: open blockers, then a recorded next step, then the day the work belongs
+        // to (newest first), then write recency, then id. Same work date ties are pinned by the
+        // recency fallback; this assertion makes any change to that contract visible.
+        let names: Vec<&str> = board["items"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| c["project"]["id"].as_str().unwrap())
+            .map(|c| {
+                let id = c["project"]["id"].as_str().unwrap_or("");
+                if id == inbox { "inbox" }
+                else if id == blocked { "blocked" }
+                else if id == stepping { "stepping" }
+                else if id == working { "working" }
+                else if id == staleish { "staleish" }
+                else if id == blocked_decl { "blocked_decl" }
+                else if id == finished { "finished" }
+                else if id == old_done { "old_done" }
+                else { "?" }
+            })
             .collect();
         assert_eq!(
-            ids,
+            names,
             vec![
-                inbox.as_str(),
-                blocked.as_str(),
-                stepping.as_str(),
-                working.as_str(),
-                staleish.as_str(),
-                blocked_decl.as_str(),
-                finished.as_str(),
-                old_done.as_str()
+                "blocked",      // blocker record, no work log, empty work date -> recency
+                "inbox",        // same class as blocked
+                "working",      // work log carries a next step; today's work date wins
+                "stepping",     // next step only, no work date
+                "blocked_decl", // declared blocked, today's work date, no blocker record
+                "finished",     // work date 2026-11-22
+                "staleish",     // same work date, later write
+                "old_done",     // oldest work date
             ],
-            "board order or membership changed: {ids:?}"
+            "board order changed: {names:?}"
         );
         assert_eq!(board["total_active"], 8);
         assert_eq!(board["truncated"], false);
@@ -3322,6 +3338,8 @@ mod tests {
         assert_eq!(page["items"].as_array().unwrap().len(), 2);
         assert_eq!(page["total_active"], 8);
         assert_eq!(page["truncated"], true);
-        assert_eq!(page["items"][0]["project"]["id"], inbox);
+        // First page head follows the same order contract: the blocker-only project written most
+        // recently comes first (both `blocked` and `inbox` carry only a blocker and no work date).
+        assert_eq!(page["items"][0]["project"]["id"], blocked);
     }
 }

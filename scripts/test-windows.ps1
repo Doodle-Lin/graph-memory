@@ -146,6 +146,8 @@ try {
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/soak.ps1',
         '-Minutes', '1', '-IntervalSeconds', '1', '-CrashEverySeconds', '20', '-OutDir', 'artifacts/ci-soak'
     )
+    Invoke-Native -Label 'Backfill project-root resolution' -FilePath 'python' -CommandArgs @('-X','utf8','scripts/test-backfill-root.py')
+
     Invoke-Native -Label 'First-run walkthrough (empty library to first record)' -FilePath $Dotnet -CommandArgs @(
         'tests/Desktop.Visual.Tests/bin/Release/net10.0/Desktop.Visual.Tests.dll', '--first-run',
         (Join-Path $repo 'src-tauri/target/debug/graph-memory-cli.exe'),
