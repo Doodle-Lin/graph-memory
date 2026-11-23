@@ -19,6 +19,8 @@
 param(
     [string]$DataDir = '',
     [string]$Version = '1.0.0',
+    # 宿主配置里的 MCP 路径带版本号；升级后不跟着改，Agent 会继续跑旧构建而且不报错。
+    [switch]$RepointHosts,
     [string]$SourceDir = '',
     [string]$BackupAssembly = '',
     [switch]$Apply,
@@ -219,3 +221,14 @@ Write-Host "UPGRADE OK: $($info.api_url) (pid $($info.pid))"
 Write-Host "snapshot: $snapshot"
 Write-Host "previous install: $backupRoot\install"
 Write-Host "rollback: .\scripts\upgrade-local-install.ps1 -Rollback"
+# 升级只换磁盘上的文件，宿主配置里的路径不会自己变；这里检测并（可选）改写。
+$relink = Join-Path $PSScriptRoot 'relink-host-configs.py'
+if (Test-Path -LiteralPath $relink) {
+    Write-Host ''
+    if ($RepointHosts) {
+        & python -X utf8 $relink $Version --apply
+    } else {
+        & python -X utf8 $relink $Version
+        Write-Host '（如果上面列出的文件需要更新，重新运行并加 -RepointHosts；会先备份宿主配置）'
+    }
+}

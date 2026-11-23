@@ -67,6 +67,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-windows.ps1 `
 - 卸载宿主钩子：`install-host-hooks.ps1 -Uninstall`（只删自己加的那一条，字节级还原）。
 - 卸载应用：删除安装目录即可；数据在 `%LOCALAPPDATA%\GraphMemory\workspace-v1`，不受影响，需自行删除。
 
+## 升级后必须处理的宿主路径
+
+安装目录带版本号（`versions\<版本>`），而宿主配置里的 MCP 命令写的是绝对路径。升级到新版本后，
+**旧路径仍然存在**，所以 Agent 会继续用旧构建而且不报错——这比报错更危险。
+
+- `scripts/upgrade-local-install.ps1` 结束时自动扫描 `~/.claude.json`、`~/.claude/settings.json`，
+  列出仍指向旧版本的条目；加 `-RepointHosts` 会先备份再改写，并校验 JSON 仍然合法。
+- 手工等价操作：把配置里 `versions\<旧版本>\` 全部替换成 `versions\<新版本>\`，然后重启宿主。
+- DRY-RUN 独立检查：`python -X utf8 scripts/relink-host-configs.py 1.0.0`（不带 `--apply` 只报告）。
 ## 隐私与数据边界
 
 - 全部数据留在本机 `%LOCALAPPDATA%\GraphMemory\workspace-v1`；服务只监听 `127.0.0.1` 随机端口。

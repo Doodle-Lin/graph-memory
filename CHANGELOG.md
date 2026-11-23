@@ -39,6 +39,12 @@
 - CLI 在无 `GM_*` 环境下会退回历史端口 9121 并报"服务不可用"，而托管服务健康。现在按 显式 `GM_API_URL` → `GM_SERVICE_DIR` → `%LOCALAPPDATA%\GraphMemory\workspace-v1` → 历史端口 依次发现，必要时用同目录的 `graph-memory-service.exe` 拉起。
 - 升级脚本在服务满载时过早判定"启动失败"：就绪等待 25s→60s、回滚恢复等待 20s→40s。
 
+### 升级注意（1.0.0）
+
+- 安装目录带版本号，宿主配置里的 MCP 路径不会自动跟着变。升级后请运行
+  `scripts/upgrade-local-install.ps1 -Apply -RepointHosts`（会先备份宿主配置），否则 Agent 会继续用旧构建且不报错。
+  不带 `-RepointHosts` 时脚本也会把这些条目列出来。
+
 ### 已知限制（发布时明确不承诺）
 
 - **未在真实宿主回合里验证过**：钩子安装器与 hook 脚本通过临时 HOME 与隔离服务测试，但没有跨真实 Claude Code / Codex 回合的端到端证据。首次启用 Codex 钩子需要在 TUI 里批准一次信任。
