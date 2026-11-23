@@ -54,7 +54,7 @@ MCP 是给模型用的协议；hook 是进程。`graph-memory-cli.exe` 走服务
 
 参数：`-HookScript <路径>` 指定要接的 hook（默认用**本脚本同目录**的 `graph-memory-hook.ps1`；仓库里的脚本和安装目录里的 hook 都可以，安装目录里 hook 与 `graph-memory-cli.exe` 同目录，CLI 会被自动发现）；`-ServiceUrl http://127.0.0.1:<端口>` 把服务地址写进命令（桌面用 `--service-url` 或临时数据目录时**必须带**，否则钩子写进别的库，看板看不见）；`-PowerShellExe pwsh` 让宿主改调 PowerShell 7；`-ProfileRoot D:\tmp\home`（别名 `-Home`）换一个用户目录，测试与演示用它才不会动你真实配置。
 
-> 安装目录目前只随升级脚本带 `graph-memory-hook.ps1` 与 `graph-memory-log.ps1`，**`install-host-hooks.ps1` 还没随安装包分发**，要从仓库 `scripts\` 取；想接安装目录里的 hook 就加 `-HookScript "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-hook.ps1"`（CLI 会自动在旁边找到）。
+> `graph-memory-hook.ps1`、`graph-memory-log.ps1`、`install-host-hooks.ps1` 与 `gm.cmd` 都随安装包分发（1.0.0 起），装完即可在安装目录直接运行，要从仓库 `scripts\` 取；想接安装目录里的 hook 就加 `-HookScript "$env:LOCALAPPDATA\GraphMemory\versions\1.0.0\graph-memory-hook.ps1"`（CLI 会自动在旁边找到）。
 
 装完先自测一遍（用临时目录，不碰真实配置）：
 
@@ -101,7 +101,7 @@ Codex 额外一步：用户层钩子默认 `Untrusted`，第一次要在 Codex T
 ## 验证这一条是否真的生效
 
 ```powershell
-$cli = "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe"   # 换成你的安装目录
+$cli = "$env:LOCALAPPDATA\GraphMemory\versions\1.0.0\graph-memory-cli.exe"   # 换成你的安装目录
 $hook = "<仓库或安装目录>\scripts\graph-memory-hook.ps1"
 
 # 1. 只解析、不写库：仓库自带 sample-claude-hook.json（合成 payload，不含真实内容）

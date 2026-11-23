@@ -2,7 +2,7 @@
 
 本仓库以 **Avalonia Windows x64 可运行开发版** 为统一入口，通过 **MCP 自动记忆** 沉淀跨会话经验与项目记录：Agent 经 MCP 检索、写入和纠正记忆，桌面端展示接入状态、最近记忆与人工纠正，不要求用户逐轮复制上下文。
 
-当前交付线为 P4 加工作日志（0.4.0）；P5 语义实验在独立保留分支，尚未验收。[收口基线](docs/design/GOVERNANCE_20261116.md)与[工作日志说明](docs/WORK_LOGS.md)。
+当前交付线为 **1.0.0**（首个可发布版本，见 [CHANGELOG](CHANGELOG.md) 与 [发布手册](docs/RELEASE.md)）；P5 语义实验在独立保留分支，尚未验收。[收口基线](docs/design/GOVERNANCE_20261116.md)与[工作日志说明](docs/WORK_LOGS.md)。
 
 ## 快速开始
 
@@ -37,7 +37,7 @@
 
 新增结构化工作日志：实际工作日期、项目、具体过程、结果、状态和下一步，可跨会话按任意日期区间检索。宿主采用自动日志约定后，在有意义的多轮任务节点写入；仅连接MCP不保证所有模型自动调用。见[工作日志使用说明](docs/WORK_LOGS.md)。现有安装需升级服务/MCP并重载工具；本批未自动改动真实宿主配置。
 
-**在终端里看同一个看板**：`graph-memory-cli board`（`--limit`/`--days`/`--json`）。它读的是 `/api/v1/board`，排序、band、工作区证据与桌面完全同源，不用切窗口。
+**在终端里看同一个看板**：`graph-memory-cli board`（`--limit`/`--days`/`--json`），或直接用随包发行的 `gm.cmd`——敲 `gm` 就是看板，`gm log …` 走 CLI。它读的是 `/api/v1/board`，排序、band、工作区证据与桌面完全同源，不用切窗口。想在任何目录用 `gm`，把安装目录（`%LOCALAPPDATA%\GraphMemory\versions\1.0.0`）加进 PATH 即可，安装器不会改你的 PATH。
 
 不依赖模型自觉的路径是宿主 hook：`scripts/graph-memory-hook.ps1` + `graph-memory-cli.exe log`，在 Claude Code 的 `Stop` 事件里按工作目录解析项目并写一条 `work_log`，未匹配目录进"未归属收件箱（项目待确认）"。接入方式与排查见[宿主 hook](docs/HOOKS.md)；桌面端不改你的 hooks 配置，要自动写入请跑下面那条安装命令。
 
@@ -79,7 +79,7 @@
 
 1. **桌面**【数据备份与恢复】面板：显示当前工作库目录与计数；导出备份、校验备份、恢复到空目录（`apply` 前二次确认，明示当前工作库不会被写入/覆盖/合并/删除）；目标文件已存在时界面直接拒绝，绝不覆盖。
 2. **命令行**：`graph-memory-backup export --data-dir DIR --output FILE.gmbackup`、`verify FILE.gmbackup`、`restore --input FILE.gmbackup --data-dir EMPTY_DIR [--dry-run]`。详见[备份文档](docs/BACKUP.md)。
-3. **发布包**：`scripts/package-release.ps1` 产出 `artifacts/release/graph-memory-<版本>-win-x64/` 与同名 ZIP（含 4 个可执行文件、`VERSION.txt`、`SHA256SUMS.txt`）；`scripts/verify-release.ps1` 校验版本一致性、哈希、ZIP 解压后 smoke 与真实 export→verify→restore 往返。当前版本 **0.4.0**，解压即用、无需安装。
+3. **发布包**：`scripts/package-release.ps1` 产出 `artifacts/release/graph-memory-<版本>-win-x64/` 与同名 ZIP（含 4 个可执行文件、`VERSION.txt`、`SHA256SUMS.txt`）；`scripts/verify-release.ps1` 校验版本一致性、哈希、ZIP 解压后 smoke 与真实 export→verify→restore 往返。当前版本 **1.0.0**，解压即用、无需安装。
 
 恢复只写入**空的** `--data-dir`，不会覆盖现有工作库；需要把备份并回现有库时请人工核对记录 ID 与版本（合并式恢复仍未实现）。
 

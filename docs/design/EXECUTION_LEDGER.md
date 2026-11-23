@@ -576,3 +576,12 @@ ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only
 - **看板分区**：卡片模板提取成 BoardCardTemplate 资源，列表拆成 BoardList（进行中/有待办/有更新/阻塞/很久没动）与 RecentList + RecentHeading（最近完成 N）。当前真实数据全是"有更新"，所以"最近完成"区暂时为空、不显示——这是数据现状，不是没实现。
 - **又一次事故（如实记录）**：114 那次测试跑时因为"默认库发现"先于显式地址生效，11 条断言测试记录写进了真实库（收件箱，source=cc-1/cx-1/s-9/hook-session…）。已全部按规范撤回（原因写明"CLI 默认库发现回归"），inbox live 记录回到 0；随后修正优先级并加了用例，重跑 16 项全绿、真实库未再增长。
 - 验证：Rust 76、CLI 16、编辑器 266；gm --limit 2 在无 GM_* 环境下输出正常；部署并截图 artifacts/live-board7.png。
+
+## 2026-11-23 目标"商用可发布"第 1 轮：版本 1.0.0 + 发布包跑通
+
+- 版本从 0.4.0 提到 **1.0.0**（三处权威来源：Cargo.toml / csproj / mcp_server.rs serverInfo），脚本默认版本与文档中的安装路径同步为 ersions\1.0.0（历史台账与验收记录里的 0.4.0 属既成事实，不改写）。
+- **发布阻断项（真 bug）**：scripts/package-release.ps1 缺 UTF-8 BOM，Windows PowerShell 5.1 按 ANSI 解码中文后**无法解析**，发布包根本打不出来（报"字符串缺少终止符: '@"）。已给所有含中文却缺 BOM 的脚本补 BOM（package-release.ps1、verify-usability.ps1），并对 scripts/*.ps1 做了解析自检。
+- 新增 CHANGELOG.md（1.0.0 条目 + 已知限制，逐条写事实）与 docs/RELEASE.md（版本单一来源、打包、验证、源码回归、人工检查、安装/升级/回滚/卸载、隐私边界、发布后回滚策略）。
+- **发布包实测**：scripts/package-release.ps1 → rtifacts/release/graph-memory-1.0.0-win-x64/（233 文件 / 197 MB）+ .zip（76.88 MB），输出 PACKAGE-RELEASE-OK version=1.0.0。
+- **发布包验证实测**：scripts/verify-release.ps1 → VERIFY-RELEASE ok version=1.0.0 failures=0，六项全过（目录完整性、版本一致性、逐文件 SHA256、ZIP 解压后 smoke 退出码、MCP initialize 版本、真实 export→verify→restore 往返且再导出 payload sha256 一致 40fa522e…）。
+- 源码回归（test-windows.ps1）本轮已启动，结果见下一轮台账。

@@ -1,4 +1,4 @@
-# Upgrade the local Graph Memory install to the build from this checkout.
+﻿# Upgrade the local Graph Memory install to the build from this checkout.
 #
 # The live host configurations point at %LOCALAPPDATA%\GraphMemory\versions\<version>\, so the
 # upgrade replaces that directory's contents in place: every existing MCP entry keeps working and
@@ -18,7 +18,7 @@
 [CmdletBinding()]
 param(
     [string]$DataDir = '',
-    [string]$Version = '0.4.0',
+    [string]$Version = '1.0.0',
     [string]$SourceDir = '',
     [string]$BackupAssembly = '',
     [switch]$Apply,

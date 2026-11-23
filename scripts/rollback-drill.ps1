@@ -25,7 +25,7 @@ function Say([string]$text) { Write-Host "DRILL $text" }
 function Run-Upgrade([string]$extra, [string]$log) {
     $upgrade = Join-Path $repo 'scripts\upgrade-local-install.ps1'
     $line = 'powershell -NoProfile -ExecutionPolicy Bypass -File "' + $upgrade + '" ' + $extra +
-        ' -DataDir "' + $dataDir + '" -Version 0.4.0 -SourceDir "' + (Resolve-Path $SourceDir).Path +
+        ' -DataDir "' + $dataDir + '" -Version 1.0.0 -SourceDir "' + (Resolve-Path $SourceDir).Path +
         '" -BackupAssembly "' + (Resolve-Path $BackupAssembly).Path + '" > "' + $log + '" 2>&1'
     Say "running: $extra"
     cmd /c $line

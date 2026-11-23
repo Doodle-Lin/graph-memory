@@ -130,10 +130,10 @@ DSH / Codex / ZCode 的插件级事件尚未实现；**它们现在也能写记�
 ## 4. 自检清单
 
 ```powershell
-& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" projects   # 列出真实项目 id；没有就先在桌面创建
-& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" log --host selftest --session s1 --outcome "接入自检" --cwd <目录> --dry-run
-& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" log --host selftest --session s1 --outcome "接入自检" --cwd <目录>
-& "$env:LOCALAPPDATA\GraphMemory\versions\0.4.0\graph-memory-cli.exe" projects   # 期望：目标项目存在且已绑定目录
+& "$env:LOCALAPPDATA\GraphMemory\versions\1.0.0\graph-memory-cli.exe" projects   # 列出真实项目 id；没有就先在桌面创建
+& "$env:LOCALAPPDATA\GraphMemory\versions\1.0.0\graph-memory-cli.exe" log --host selftest --session s1 --outcome "接入自检" --cwd <目录> --dry-run
+& "$env:LOCALAPPDATA\GraphMemory\versions\1.0.0\graph-memory-cli.exe" log --host selftest --session s1 --outcome "接入自检" --cwd <目录>
+& "$env:LOCALAPPDATA\GraphMemory\versions\1.0.0\graph-memory-cli.exe" projects   # 期望：目标项目存在且已绑定目录
 ```
 
 `log` 成功时最后一行会打印 `saved work_log <id> project=<项目id> …`：拿这个 `project` 与 `projects` 的输出对照，就知道归属对不对。然后在桌面首页确认该项目的卡片出现，`band` 为"进行中/有待办/有更新"之一，来源显示 `来自 <宿主>（会话 …）`。**`--dry-run` 不写库**；`projects` 只列项目，不能用来判断"刚写的那条进了库"。
