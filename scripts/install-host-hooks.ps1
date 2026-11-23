@@ -191,26 +191,22 @@ function Read-TextDocument([string]$Path) {
 }
 
 function Write-TextDocument([string]$Path, [string]$Text, [string]$Encoding, [bool]$Bom) {
-    Assert-SafeTarget $Path
-    $parent = Split-Path -Parent $Path
-    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
-    $prefix = [byte[]]@()
-    if ($Encoding -eq 'utf16le') {
-        $body = [System.Text.Encoding]::Unicode.GetBytes($Text)
-        $prefix = [byte[]](0xFF, 0xFE)
-    } elseif ($Encoding -eq 'utf16be') {
-        $body = [System.Text.Encoding]::BigEndianUnicode.GetBytes($Text)
-        $prefix = [byte[]](0xFE, 0xFF)
-    } else {
-        $body = ([System.Text.UTF8Encoding]::new($false)).GetBytes($Text)
-        if ($Bom) { $prefix = [byte[]](0xEF, 0xBB, 0xBF) }
-    }
-    $all = New-Object byte[] ($prefix.Length + $body.Length)
-    [Array]::Copy($prefix, 0, $all, 0, $prefix.Length)
-    [Array]::Copy($body, 0, $all, $prefix.Length, $body.Length)
-    [System.IO.File]::WriteAllBytes($Path, $all)
+    try {
+        Assert-SafeTarget $Path
+        $parent = Split-Path -Parent $Path
+        if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+        }
+        # WriteAllText with an encoding that decides the BOM, instead of assembling a byte array by
+        # hand: the hand-assembled version used [Array]::Copy, and in one host that call terminated
+        # the whole process silently with exit code 0. A config writer must never fail invisibly.
+        if ($Encoding -eq 'utf16le') { $textEncoding = [System.Text.UnicodeEncoding]::new($false, $Bom) }
+        elseif ($Encoding -eq 'utf16be') { $textEncoding = [System.Text.UnicodeEncoding]::new($true, $Bom) }
+        else { $textEncoding = [System.Text.UTF8Encoding]::new($Bom) }
+        [System.IO.File]::WriteAllText($Path, $Text, $textEncoding)
+        $written = Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue
+        if ($null -eq $written) { throw ("写入后无法读取目标文件：{0}" -f $Path) }
+    } catch { Exit-WithError 5 ("写入配置失败：{0}" -f $_.Exception.Message) }
 }
 
 function Assert-SafeTarget([string]$Path) {
@@ -229,7 +225,8 @@ function Backup-File([string]$Path) {
         $target = $Path + '.bak-' + $stamp + '-' + $suffix
         $suffix++
     }
-    [System.IO.File]::Copy($Path, $target, $false)
+    Copy-Item -LiteralPath $Path -Destination $target -Force
+    if (-not (Test-Path -LiteralPath $target)) { throw ("备份失败：{0}" -f $target) }
     return $target
 }
 
@@ -722,6 +719,25 @@ function Get-CodexPlan([string]$Path, [string]$Command) {
 
 # ---------------------------------------------------------------- apply
 
+# A write that silently does nothing is the worst failure mode for a config tool, so every applied
+# plan is read back from disk before the script is allowed to report success.
+function Assert-Applied($Plan) {
+    if ($Plan.DeleteFile -or $Plan.Action -eq 'remove') {
+        $left = Get-Content -LiteralPath $Plan.File -Raw -ErrorAction SilentlyContinue
+        if ($null -ne $left -and $left -match 'graph-memory-hook') {
+            Exit-WithError 5 ("没有删掉 Graph Memory 钩子：{0} 仍包含它" -f $Plan.File)
+        }
+        return
+    }
+    if (-not (Test-Path -LiteralPath $Plan.File)) {
+        Exit-WithError 5 ("写入没有生效：{0} 不存在" -f $Plan.File)
+    }
+    $written = Get-Content -LiteralPath $Plan.File -Raw -ErrorAction SilentlyContinue
+    if ($null -eq $written -or $written -notmatch 'graph-memory-hook') {
+        Exit-WithError 5 ("写入没有生效：{0} 里找不到 Graph Memory 钩子" -f $Plan.File)
+    }
+}
+
 function Invoke-Plan($Plan) {
     $outcome = [pscustomobject]@{ Backup = ''; Deleted = $false }
     if ($Plan.DeleteFile) {
@@ -784,14 +800,22 @@ foreach ($hostName in $hostList) {
         try { $plan = Get-ClaudePlan (Join-Path (Join-Path $profileRoot '.claude') 'settings.json') $command }
         catch { Exit-WithError 3 $_.Exception.Message }
         $outcome = $null
-        if ($mode -ne 'dry-run' -and $plan.Changed) { $outcome = Invoke-Plan $plan; $changed++ }
+        if ($mode -ne 'dry-run' -and $plan.Changed) {
+            $outcome = Invoke-Plan $plan
+            Assert-Applied $plan
+            $changed++
+        }
         Write-Plan $plan $outcome
     } elseif ($hostName -eq 'codex') {
         $command = Format-HookCommand $hookPath 'codex'
         try { $plan = Get-CodexPlan (Join-Path $codexRoot 'config.toml') $command }
         catch { Exit-WithError 3 $_.Exception.Message }
         $outcome = $null
-        if ($mode -ne 'dry-run' -and $plan.Changed) { $outcome = Invoke-Plan $plan; $changed++ }
+        if ($mode -ne 'dry-run' -and $plan.Changed) {
+            $outcome = Invoke-Plan $plan
+            Assert-Applied $plan
+            $changed++
+        }
         Write-Plan $plan $outcome
         if ($plan.Action -eq 'insert' -or $plan.Action -eq 'create' -or $plan.Action -eq 'exists') {
             Write-Line '  codex: 用户层 hooks 首次启用要在 Codex TUI 里批准一次（默认 Untrusted），批准后写入 hooks.state。'

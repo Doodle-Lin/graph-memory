@@ -265,6 +265,35 @@ fn hours_since(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> Option<f6
 /// directory itself knows is often more useful: which branch, how much is uncommitted, when the last
 /// commit landed. Missing git or a missing directory simply yields `None`.
 fn git_evidence(directory: &str) -> Option<Value> {
+    // Cached per directory: the board asks for every card on every poll, and two git processes per
+    // project made /api/v1/board take 5-10 s — long enough that `gm` hit its own 5 s limit and
+    // reported "memory service unavailable" while the service was perfectly healthy.
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, value)) = guard.get(directory) {
+            if at.elapsed() < std::time::Duration::from_secs(120) {
+                return Some(value.clone());
+            }
+        }
+    }
+    let computed = git_evidence_uncached(directory);
+    if let Ok(mut guard) = cache.lock() {
+        match &computed {
+            Some(value) => {
+                guard.insert(directory.to_string(), (std::time::Instant::now(), value.clone()));
+            }
+            None => {
+                guard.remove(directory);
+            }
+        }
+    }
+    computed
+}
+
+fn git_evidence_uncached(directory: &str) -> Option<Value> {
     if directory.trim().is_empty() {
         return None;
     }
@@ -273,7 +302,9 @@ fn git_evidence(directory: &str) -> Option<Value> {
         return None;
     }
     let status = std::process::Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-b"])
+        // -uno: skipping untracked files is what keeps this fast on large repositories; the card
+        // still reports changes to tracked files, which is what "did I leave work unfinished" means.
+        .args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "status", "--porcelain=v1", "-b", "-uno"])
         .current_dir(dir)
         .output()
         .ok()?;

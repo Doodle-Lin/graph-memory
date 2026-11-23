@@ -112,6 +112,17 @@ fn run(args: &[String]) -> Result<i32, (i32, String)> {
     }
 }
 
+/// Turn a transport failure into something a human can act on, in the language of the app.
+fn transport_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "本地服务响应超时：看板要统计每个项目的工作区状态，项目很多时会慢一些；稍后重试即可。".to_string()
+    } else if error.is_connect() {
+        "连不上本地服务：先打开一次桌面应用（它会拉起服务），或确认 %LOCALAPPDATA%\\GraphMemory\\workspace-v1 存在。".to_string()
+    } else {
+        format!("调用本地服务失败：{error}")
+    }
+}
+
 /// The same board the desktop shows, for the terminal the user is already working in.
 ///
 /// One operation, two callers: this reads `/api/v1/board`, so ordering, bands, the notes-only rule
@@ -147,8 +158,10 @@ fn board_command(args: &[String]) -> Result<i32, (i32, String)> {
         index += 1;
     }
     let base = managed_api_base().map_err(|e| (3, e))?;
+    // The board computes working-tree evidence for every card, so it is slower than a single write;
+    // a 5 s cap made `gm` fail with an English transport error while the service was healthy.
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| (3, format!("cannot build HTTP client: {e}")))?;
@@ -156,9 +169,9 @@ fn board_command(args: &[String]) -> Result<i32, (i32, String)> {
         .post(format!("{base}/api/v1/board"))
         .json(&json!({"limit": limit, "window_days": days}))
         .send()
-        .map_err(|e| (3, format!("memory service unavailable: {e}")))?;
+        .map_err(|e| (3, transport_error(&e)))?;
     if !response.status().is_success() {
-        return Err((3, format!("memory service returned {}", response.status())));
+        return Err((3, format!("本地服务返回了 {}", response.status())));
     }
     let body: Value = response.json().unwrap_or(json!({}));
     if json_out {

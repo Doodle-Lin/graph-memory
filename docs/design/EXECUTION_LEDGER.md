@@ -585,3 +585,16 @@ ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only
 - **发布包实测**：scripts/package-release.ps1 → rtifacts/release/graph-memory-1.0.0-win-x64/（233 文件 / 197 MB）+ .zip（76.88 MB），输出 PACKAGE-RELEASE-OK version=1.0.0。
 - **发布包验证实测**：scripts/verify-release.ps1 → VERIFY-RELEASE ok version=1.0.0 failures=0，六项全过（目录完整性、版本一致性、逐文件 SHA256、ZIP 解压后 smoke 退出码、MCP initialize 版本、真实 export→verify→restore 往返且再导出 payload sha256 一致 40fa522e…）。
 - 源码回归（test-windows.ps1）本轮已启动，结果见下一轮台账。
+
+## 2026-11-23 商用可发布第 1 轮：独立审查后的修复（含三处"用户当场判定工具坏了"的缺陷）
+
+- 审查标准落在 docs/design/PRODUCT_REVIEW.md；三名独立审查员（使用体验 / 数据安全 / 发布工程）报告在 rtifacts/review/。
+- **数据安全 6/6 通过**：备份往返逐条零差异（payload sha 一致）、恢复拒绝非空目标且文件哈希不变、升级回滚 9/9、移动+合并后仍可导出、无物理删除路径（DELETE 全 405）、只绑 127.0.0.1 且带 Origin 的请求 403。
+- **使用体验 5 项未通过，已修 4 项**：
+  1. **A3 安装器 -Apply 静默不写**（最严重）：根因是 Write-TextDocument 用 [Array]::Copy 手工拼字节数组，在受限宿主里该调用让**整个进程静默退出、退出码 0**。改为 WriteAllText + 按编码写 BOM，并新增 Assert-Applied：写完必须回读到 graph-memory-hook 才允许报成功，否则退出码 5。实测两边配置真的写入了，用户原有 Stop hook 保留。
+  2. **B6 gm 超时**：/api/v1/board 冷启动 4.0s（每项目两次 git），而 CLI 超时写死 5s。给工作区证据加了**按目录 60→120 秒缓存**、git status 加 -uno，CLI 超时提到 30s，并把传输错误改成中文可操作提示。实测冷 4.0s / 热 0.4s。
+  3. **A4 首屏判据**：横幅不再只说 MCP 调用次数，改为"近 30 天写入：claude-code 12 条 · codex 5 条…"（没有写入时直接说去装自动写入）。
+  4. **B1 卡片缺"上次结论"**：数据里一直有 latest.outcome，模板没渲染；现在卡片直接显示两行"上次：…"，标题也从"按最近工作排序"改为"阻塞优先，其次按工作日期"。
+  5. **A5 错误文案**留到下一轮（超时英文原文与"重试连接不重启服务"）。
+- **发布工程 3 项**：D1/D2/D3/D4 通过；D5 曾被 notes-only 误伤收件箱打断（已修）；D6 的 drill 版本目录与"测试假绿"已修（旧构建扰动一字节、失败保留日志、回滚 Copy-Item 有界重试）；E1 恢复了丢失 #[test] 的排序用例（Rust 77）、把 	est-backfill-root.py 接进 CI。
+- 验证：Rust **77**、安装器 **26**、CLI **16**、编辑器 **266** 全过；DRILL PASS 9 checks；发布包已重新打包并复验。

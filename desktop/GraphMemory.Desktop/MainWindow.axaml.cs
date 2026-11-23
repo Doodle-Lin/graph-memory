@@ -104,6 +104,17 @@ public sealed record BoardCardItem(JsonNode Data){
         }
     }
     // 工作区自身的证据（分支 / 未提交 / 最后提交）往往比"下一步"更能回答"接着做什么"。
+    // 数据里一直有 latest.outcome，但模板没渲染：想看到"上次做到哪"就非要点开项目页。
+    public string LastOutcome{
+        get{
+            try{
+                var outcome=Data["latest"]?["outcome"]?.GetValue<string>()??"";
+                if(string.IsNullOrWhiteSpace(outcome))return "";
+                return "上次："+outcome;
+            }catch{return "";}
+        }
+    }
+    public bool ShowLastOutcome=>!string.IsNullOrEmpty(LastOutcome);
     public string EvidenceLabel{
         get{
             try{
@@ -231,7 +242,23 @@ public partial class MainWindow : Window {
             var entries=status["activity"]!.AsArray();
             var reads=entries.Where(x=>x!["tool"]!.GetValue<string>() is "memory_search" or "memory_context").Sum(x=>x!["successes"]!.GetValue<long>());
             var writes=entries.Where(x=>x!["tool"]!.GetValue<string>() is "memory_write" or "memory_update").Sum(x=>x!["successes"]!.GetValue<long>());
-            Find<TextBlock>("AgentStatus").Text=entries.Count==0?"服务可用；尚未观察到 MCP 调用（CLI / hook 写入不计入这个计数）":$"已观察到 MCP 成功调用：检索 {reads} 次，写入 / 更新 {writes} 次（CLI / hook 写入不计入）";
+            // "接上了吗"要用真实写入回答：MCP 调用数看不到 hook / CLI 写入，会让接好的人以为没接上。
+            var hostsText="";
+            try{
+                var activity=await Api().PostAsync("api/v1/activity/hosts",new{days=30});
+                var written=activity["hosts"]!.AsArray()
+                    .Select(x=>(host:x!["host"]!.GetValue<string>(),count:TryInt(x["records"])))
+                    .Where(x=>x.count>0)
+                    .OrderByDescending(x=>x.count)
+                    .Select(x=>$"{x.host} {x.count} 条")
+                    .ToList();
+                hostsText=written.Count==0
+                    ? "近 30 天还没有任何宿主写入记录：去「接入 Agent」装上自动写入。"
+                    : "近 30 天写入：" + string.Join(" · ",written);
+            }catch{hostsText="";}
+            Find<TextBlock>("AgentStatus").Text=string.IsNullOrEmpty(hostsText)
+                ? (entries.Count==0?"服务可用；MCP 调用 0 次（CLI / hook 写入不计入）":$"服务可用；MCP 调用：检索 {reads}、写入 {writes}（CLI / hook 不计入）")
+                : hostsText;
             var latest=entries.FirstOrDefault();
             Find<TextBlock>("AgentDetail").Text=latest==null?"首次接入一次，之后由 Agent 按任务检索和沉淀，无需逐次复制。":$"最近调用：{latest["tool"]} · {BoardTime.Ago(latest["last_at"]?.GetValue<string>()??"")} · {(latest["last_ok"]!.GetValue<bool>()?"成功":"失败，请检查宿主工具错误")}。记录不代表 Agent 已采用结果。";
         }catch{Find<TextBlock>("AgentStatus").Text="接入状态暂不可用";Find<TextBlock>("AgentDetail").Text="请刷新或重试连接；未将服务可用推断为 Agent 已接入。";}
@@ -507,7 +534,7 @@ public partial class MainWindow : Window {
             if(active.Count==0&&recent.Count>0)Find<TextBlock>("RecentHeading").IsVisible=true;
             if(cards.Count==0){Find<TextBlock>("BoardHint").IsVisible=true;Find<TextBlock>("BoardHint").Text="还没有活跃项目：给项目绑定工作目录、让 Agent 写一条记录，或点“记一条”手动写，就会出现在这里。";}
             // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
-            Find<TextBlock>("BoardHeading").Text=project==null?"看板 · 按最近工作排序":$"看板 · 按最近工作排序（当前选中：{project.Name}）";
+            Find<TextBlock>("BoardHeading").Text=project==null?"看板 · 阻塞优先，其次按工作日期":$"看板 · 阻塞优先，其次按工作日期（当前选中：{project.Name}）";
             var notesOnly=TryInt(response["projects_notes_only"]);
             var suffix=notesOnly>0?$"，{notesOnly} 个只有历史笔记的项目未列入（仍在左侧可查）":"";
             Find<TextBlock>("BoardCount").Text=cards.Count==0?"":(total>cards.Count?$"另有 {total-cards.Count} 个未显示{suffix}":$"{cards.Count} 个{suffix}");
