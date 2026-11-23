@@ -474,9 +474,33 @@ public partial class MainWindow : Window {
     // 列表区的加载/失败状态：加载中与失败都可见，失败文案包含可执行动作。
     void ShowListStatus(string text){Find<Border>("ListStatusPanel").IsVisible=true;Find<TextBlock>("ListStatus").Text=text;}
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
-    static string? FailureNote(Exception e)=>e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException.Message:e.Message;
+    // 用户看到的必须是自己能动手的句子：.NET 的传输异常原文（"An error occurred while sending the
+    // request."）既没说是哪一步，也没说怎么办。
+    // 顶部常驻提示条：错误与"重试连接"必须在首屏可见，否则用户只能滚到底部去找（审查发现的真实问题）。
+    static bool IsConnectionFailure(Exception e){
+        var inner=e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException:e;
+        return inner is System.Net.Http.HttpRequestException||inner is System.Net.Sockets.SocketException
+            ||inner is System.Threading.Tasks.TaskCanceledException||inner is TimeoutException
+            ||(inner is InvalidOperationException&&inner.Message.Contains("服务地址"));
+    }    void ShowAlert(string text){
+        Find<Border>("TopAlert").IsVisible=true;
+        Find<TextBlock>("TopAlertText").Text=text;
+    }
+    void ClearAlert(){
+        Find<Border>("TopAlert").IsVisible=false;
+        Find<TextBlock>("TopAlertText").Text="";
+    }    static string FailureNote(Exception e){
+        var inner=e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException:e;
+        if(inner is System.Threading.Tasks.TaskCanceledException||inner is TimeoutException)
+            return "本地服务响应超时（它可能正忙或已停止）。点「重试连接」会重新连接；仍不行就重启桌面应用。";
+        if(inner is System.Net.Http.HttpRequestException||inner is System.Net.Sockets.SocketException)
+            return "连不上本地服务（进程可能已退出）。点「重试连接」会尝试重新拉起服务；也可以关掉重开桌面应用。";
+        if(inner is System.IO.FileNotFoundException)return "找不到记忆服务程序："+inner.Message+" 请重新安装。";
+        return inner.Message;
+    }
     public MainWindow(){AvaloniaXamlLoader.Load(this);InitializeKinds();WireKeyboard();InitializeDraftPersistence();Closing+=WindowClosing;KeyDown+=WindowKeyDown;Opened+=async (_,_)=>{await Connect();activityTimer.Start();refreshTimer.Start();};activityTimer.Tick+=async (_,_)=>{await LoadAgentStatus();await LoadHostActivity();};refreshTimer.Tick+=(_,_)=>{if(busy||!IsActive||HasDraft())return;_=RefreshQuietly();};Activated+=(_,_)=>{if(client!=null)_=LoadMemories();};Closed+=(_,_)=>{activityTimer.Stop();refreshTimer.Stop();draftsLoaded=false;draftTimer.Stop();foreach(var feedback in copyFeedback.Values)feedback.timer.Stop();copyFeedback.Clear();client?.Dispose();};}
-    async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
+    async Task Run(Func<Task> action){if(busy)return;busy=true;try{await action();}catch(Exception e){/* 只有记忆版本冲突才提示"记录被改"；其他 409 显示服务端原因。 */bool conflict=selected!=null&&e.Message.Contains("record changed");Find<Button>("ReloadButton").IsVisible=conflict&&selected!=null;Find<Button>("ReconnectButton").IsVisible=!conflict;var note=conflict?"记录已被其他会话修改，草稿仍保留。可加载历史核对；放弃草稿后再载入最新版本。":e.Message;
+            if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");if(closeSaveNote!=""){note+=" "+closeSaveNote;closeSaveNote="";}StatusMessage(note);}finally{busy=false;}}
     async Task Connect()=>await Run(async()=>{
         StatusMessage("正在连接本地服务…");ShowListStatus("正在加载记忆列表…");EmptyStateOff();
         try{
@@ -484,11 +508,11 @@ public partial class MainWindow : Window {
             await RefreshWorkspaceDirectoryAsync();
             await LoadProjects();await LoadMemories();await LoadAgentStatus();
             LoadPersistedDrafts();
-            Find<Button>("ReconnectButton").IsVisible=false;RefreshDataPanel();StatusMessage("");
+            ClearAlert();Find<Button>("ReconnectButton").IsVisible=false;RefreshDataPanel();StatusMessage("");
         }catch(Exception e){
             // 连接阶段失败也要给出可操作状态；随后重抛，保留 Run 既有的状态栏与“重试连接”反馈。
             Find<ListBox>("Memories").ItemsSource=null;Find<Button>("ReconnectButton").IsVisible=true;
-            ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点“重试连接”重新加载；已输入的内容仍保留在编辑器中。");
+            ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点上方“重试连接”重新加载；已输入的内容仍保留在编辑器中。");if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");
             throw;
         }
     });
@@ -543,7 +567,7 @@ public partial class MainWindow : Window {
             Find<Border>("BoardPanel").IsVisible=true;Find<ListBox>("BoardList").IsVisible=false;
             Find<TextBlock>("BoardCount").Text="";
             Find<TextBlock>("BoardHint").IsVisible=true;
-            Find<TextBlock>("BoardHint").Text="看板暂时无法加载："+FailureNote(e)+"\n记忆列表不受影响，可点“重试连接”。";
+            Find<TextBlock>("BoardHint").Text="看板暂时无法加载："+FailureNote(e)+"\n记忆列表不受影响，可点顶部“重新连接”。";if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");
         }
     }
     // "继续"=打开项目工作目录，由用户在该目录里开自己的工具。不启动宿主进程、不猜会话，
@@ -598,7 +622,7 @@ public partial class MainWindow : Window {
         catch(Exception e){
             Find<ListBox>("Memories").ItemsSource=null;
             Find<Button>("ReconnectButton").IsVisible=true;
-            ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点右下角“重试连接”重新加载；已输入的内容仍保留在编辑器中。");
+            ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点顶部“重新连接”重新加载；已输入的内容仍保留在编辑器中。");if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");
             Find<TextBlock>("ListHeading").Text="最近记忆";Find<TextBlock>("EmptyHeading").Text="暂时无法加载记忆";
             Find<TextBlock>("EmptyHint").Text="请点右下角“重试连接”；若服务未启动，先启动本地记忆服务。";
             Find<StackPanel>("EmptySteps").IsVisible=false;EmptyStateOff();

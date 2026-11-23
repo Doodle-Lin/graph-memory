@@ -5,7 +5,11 @@ public sealed class ServiceHost {
     Process? owned;
     public async Task<string> EnsureAsync(string[] args) {
         string? Arg(string name){var i=Array.IndexOf(args,name);return i>=0&&i+1<args.Length?args[i+1]:null;}
-        if(Arg("--service-url") is string url){using var c=new ServiceClient(url);await c.GetAsync("api/service");return url;}
+        if(Arg("--service-url") is string url){
+            try{using var c=new ServiceClient(url);await c.GetAsync("api/service");return url;}
+            catch(Exception e){throw new InvalidOperationException(
+                $"指定的服务地址 {url} 没有响应（{e.GetType().Name}）。要么先启动该地址上的服务，要么去掉 --service-url 让桌面自己用默认工作库拉起一个。",e);}
+        }
         var dir=Path.GetFullPath(Arg("--data-dir")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"GraphMemory","workspace-v1"));
         Directory.CreateDirectory(dir);
         var manifest=Path.Combine(dir,"service.json");
