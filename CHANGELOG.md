@@ -45,4 +45,5 @@
 - DSH 插件未安装、未验证；ZCode 无 hook 能力。
 - 无自动更新、无代码签名、无安装器（提供 ZIP + 校验和，靠 `scripts/upgrade-local-install.ps1` 原地升级与回滚）。
 - 单机单人：无账号、无同步、无多人协作。
+- 启用语义检索时会从 `https://hf-mirror.com` 下载 embedding 模型（`bge-small-zh-v1.5`）到本地缓存；纯关键词模式不联网。
 - 3 天连续运行未跑满（以 6 小时连续运行作为替代证据，详见 `docs/design/ACCEPTANCE.md`）。

@@ -54,8 +54,14 @@ try {
     Copy-Item -Path (Join-Path $SourceDir '*') -Destination $versionDir -Recurse -Force
     $marker = Join-Path $versionDir 'old-build-marker.txt'
     Set-Content -LiteralPath $marker -Value 'old build' -Encoding UTF8
-    $oldDesktop = (Get-FileHash (Join-Path $versionDir 'GraphMemory.Desktop.exe')).Hash
+    # The drill copies the same source build in, so without perturbation the "old" and "new" hashes
+    # would be equal and both hash assertions would pass no matter what the scripts did. The desktop
+    # executable is never started by the drill (only the service is), so appending a byte is safe.
+    $desktop = Join-Path $versionDir 'GraphMemory.Desktop.exe'
+    [IO.File]::AppendAllText($desktop, 'drill-old-build')
+    $oldDesktop = (Get-FileHash $desktop).Hash
     $newDesktop = (Get-FileHash (Join-Path $SourceDir 'GraphMemory.Desktop.exe')).Hash
+    if ($oldDesktop -eq $newDesktop) { throw 'drill setup failed: old and new build hashes are identical' }
 
     $env:LOCALAPPDATA = $localAppData
     # A backup recorded for a different version must never be picked by rollback.
@@ -84,6 +90,19 @@ catch {
     Say "failed: $($_.Exception.Message)"
 }
 finally {
+    # Keep the child logs when the drill fails: deleting them made every failure unexplainable.
+    $failed = @($results.GetEnumerator() | Where-Object { $_.Value -ne $true })
+    if ($failed.Count -gt 0) {
+        $keep = Join-Path (Join-Path $repo 'artifacts') ('drill-failure-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Path $keep -Force | Out-Null
+        foreach ($name in @('dry.log', 'apply.log', 'rollback.log')) {
+            $from = Join-Path $root $name
+            if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $keep $name) -Force }
+        }
+        $results.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } |
+            Set-Content -LiteralPath (Join-Path $keep 'results.txt') -Encoding UTF8
+        Say "kept failure evidence in $keep"
+    }
     if ($service -and -not $service.HasExited) { Stop-Process -Id $service.Id -Force -ErrorAction SilentlyContinue }
     Get-CimInstance Win32_Process -Filter "Name='graph-memory-service.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -like "*$root*" } |

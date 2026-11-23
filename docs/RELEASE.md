@@ -70,7 +70,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-windows.ps1 `
 ## 隐私与数据边界
 
 - 全部数据留在本机 `%LOCALAPPDATA%\GraphMemory\workspace-v1`；服务只监听 `127.0.0.1` 随机端口。
-- 不发遥测、不联网、无账号。钩子只写本地库；`GM_HOOK_DEBUG=1` 的调试日志也在本地。
+- 不发遥测、无账号。钩子只写本地库；`GM_HOOK_DEBUG=1` 的调试日志也在本地。
+- **唯一的对外网络请求**：启用语义检索时，服务会从 `https://hf-mirror.com` 下载 `bge-small-zh-v1.5` 模型并缓存到本地；此外不发起任何外部请求。纯关键词模式不需要联网。
+- 浏览器来源的请求被拒绝（带 `Origin` 头返回 403），服务只接受本机客户端。
 - 记录正文来自宿主会话，`Remove-Secrets` 会过滤常见密钥形态（`sk-…`、`Bearer …`、`api_key=…`、
   cookie 等）。**这不是安全边界**：不要把密钥粘进会话。
 

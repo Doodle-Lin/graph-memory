@@ -1,4 +1,4 @@
-﻿# Upgrade the local Graph Memory install to the build from this checkout.
+# Upgrade the local Graph Memory install to the build from this checkout.
 #
 # The live host configurations point at %LOCALAPPDATA%\GraphMemory\versions\<version>\, so the
 # upgrade replaces that directory's contents in place: every existing MCP entry keeps working and
@@ -105,9 +105,20 @@ function Test-Endpoints($info) {
 }
 
 function Restore-Install([string]$fromDir) {
+    # Copy back with a bounded retry: a service that is still releasing its handles can make the
+    # first Copy-Item fail, and a rollback that gives up on that leaves the install half-new.
     # Copy the saved files back *and* drop files the newer build added, otherwise the "restored"
     # directory is a mixture of two builds.
-    Copy-Item -Path (Join-Path $fromDir 'install\*') -Destination $versionDir -Recurse -Force
+    $attempts = 0
+    while ($true) {
+        $attempts++
+        try { Copy-Item -Path (Join-Path $fromDir 'install\*') -Destination $versionDir -Recurse -Force; break }
+        catch {
+            if ($attempts -ge 3) { throw }
+            Write-Host "    restore copy failed (attempt $attempts): $($_.Exception.Message); retrying"
+            Start-Sleep -Milliseconds 400
+        }
+    }
     $savedNames = @(Get-ChildItem -LiteralPath (Join-Path $fromDir 'install') -File | Select-Object -ExpandProperty Name)
     $extra = Get-ChildItem -LiteralPath $versionDir -File | Where-Object { $savedNames -notcontains $_.Name }
     foreach ($file in $extra) {
