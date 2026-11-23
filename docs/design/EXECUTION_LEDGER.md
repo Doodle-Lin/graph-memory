@@ -553,3 +553,11 @@ ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only
   - 安装器随桌面发布进安装目录（csproj），并接入 test-windows.ps1。
 - 验证：Rust 75、编辑器 266、安装器 26 全过；新构建已部署并截图 artifacts/live-board3.png。
 - 仍缺（需用户决定/真人）：真实宿主回合里跑一次（Claude Code/Codex 首次启用需在 TUI 批准钩子）；看板"正在做 / 最近完成"分区；ZCode 无 hook 能力只能一行式。
+
+## 2026-11-23 用户："不好用，再打磨一下" → 三个结构性缺口 + 一个我自己挖的坑
+
+- 按 DSH 自己的应用开发规范（references/practices.md、user-actions.md）复查后，确认问题不是配色而是结构：①自动写入要用户自己去终端跑安装器（他没跑，所以库里没新记录）；②"该接着做什么"依赖 Agent 主动写 next_steps（回填数据没有，所以满屏"未记录下一步"）；③只在 GUI 里能看，而他在终端里干活。
+- 本轮落地：桌面接入页新增 **装上自动写入（Claude Code / Codex）** 与 **取消自动写入** 两个按钮，直接调同一个安装器（不重写逻辑）；看板卡新增**工作区证据**（分支 / 未提交改动数 / 领先落后 / 最后提交时间），由服务端 git 现算——"Graph Memory：分支 codex/avalonia-mcp-memory，6 个未提交改动，最后提交 2 天前"比"未记录下一步"有用得多；看板标题从"正在做"改为"看板 · 按最近工作排序"，不再对已完成会话撒谎。
+- **自己挖的坑**：升级脚本的备份校验拒绝继续——export failed: revision immutable fields differ。原因是备份格式里写死了"项目归属在版本间不可变"，而上一轮的 reassign/merge 正是在改 project_id。**即：我的合并/归类让整库无法备份**（此前真实库没触发过）。处理方式是改设计而不是绕过检查：明确"移动是显式、带版本的操作"，project_id 允许跨版本变化，scope/created_at/origin 仍不可变；新增用例 project_ownership_may_change_between_revisions 断言移动后仍能导出且老版本保留旧 project_id。修完导出恢复正常（events 122 / memories 122 / projects 23 / revisions 172）。
+- 验证：Rust 76、编辑器 266；部署到 versions/0.4.0 并截图 artifacts/live-board4.png。
+- 仍缺：真实宿主回合验证（安装器已在应用内可点，但钩子首次启用需宿主批准）；终端面（graph-memory-cli board）尚未做；"正在做/最近完成"两个分区未拆。

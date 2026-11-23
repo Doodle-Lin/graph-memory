@@ -103,6 +103,27 @@ public sealed record BoardCardItem(JsonNode Data){
             }catch{return "";}
         }
     }
+    // 工作区自身的证据（分支 / 未提交 / 最后提交）往往比"下一步"更能回答"接着做什么"。
+    public string EvidenceLabel{
+        get{
+            try{
+                var e=Data["evidence"];
+                if(e==null)return "";
+                var parts=new System.Collections.Generic.List<string>();
+                var branch=e["branch"]?.GetValue<string>();
+                if(!string.IsNullOrWhiteSpace(branch))parts.Add($"分支 {branch}");
+                var dirty=e["dirty"]?.GetValue<int>()??0;
+                parts.Add(dirty==0?"工作区干净":$"{dirty} 个未提交改动");
+                var ahead=e["ahead"]?.GetValue<int>()??0;var behind=e["behind"]?.GetValue<int>()??0;
+                if(ahead>0)parts.Add($"领先 {ahead}");
+                if(behind>0)parts.Add($"落后 {behind}");
+                var at=e["last_commit_at"]?.GetValue<string>();
+                if(!string.IsNullOrWhiteSpace(at))parts.Add($"最后提交 {BoardTime.Ago(at)}");
+                return parts.Count==0?"":string.Join(" · ",parts);
+            }catch{return "";}
+        }
+    }
+    public bool ShowEvidence=>!string.IsNullOrEmpty(EvidenceLabel);
     public bool HasBlocker{get{try{return Data["blockers"]!.AsArray().Count>0;}catch{return false;}}}
     public string Blocker{get{try{var list=Data["blockers"]!.AsArray();return list.Count==0?"":"阻塞："+list[0]!["text"]!.GetValue<string>();}catch{return "";}}}
     public bool Stale{get{try{return Data["status"]!["stale"]!.GetValue<bool>();}catch{return false;}}}
@@ -477,7 +498,7 @@ public partial class MainWindow : Window {
             Find<ListBox>("BoardList").IsVisible=cards.Count>0;
             if(cards.Count==0){Find<TextBlock>("BoardHint").IsVisible=true;Find<TextBlock>("BoardHint").Text="还没有活跃项目：给项目绑定工作目录、让 Agent 写一条记录，或点“记一条”手动写，就会出现在这里。";}
             // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
-            Find<TextBlock>("BoardHeading").Text=project==null?"正在做（全部项目）":$"正在做（全部项目；当前选中：{project.Name}）";
+            Find<TextBlock>("BoardHeading").Text=project==null?"看板 · 按最近工作排序":$"看板 · 按最近工作排序（当前选中：{project.Name}）";
             var notesOnly=TryInt(response["projects_notes_only"]);
             var suffix=notesOnly>0?$"，{notesOnly} 个只有历史笔记的项目未列入（仍在左侧可查）":"";
             Find<TextBlock>("BoardCount").Text=cards.Count==0?"":(total>cards.Count?$"另有 {total-cards.Count} 个未显示{suffix}":$"{cards.Count} 个{suffix}");

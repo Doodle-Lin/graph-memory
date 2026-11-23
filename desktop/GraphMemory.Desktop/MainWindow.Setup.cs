@@ -80,6 +80,33 @@ public partial class MainWindow {
         Find<Button>("UndoSetupButton").IsEnabled=AgentSetupService.LastReceipt(plan.Path)!=null;
     }
     async void DetectSetupClick(object? s,RoutedEventArgs e)=>await Run(InspectSetup);
+    // 一键装上自动写入：调同一个安装器（scripts/install-host-hooks.ps1），不在这里重写一遍逻辑。
+    // 它会先备份、失败一个字节不改，并且可以用下面的按钮原样卸载。
+    async void AutoWriteInstallClick(object? s,RoutedEventArgs e)=>await RunHostInstaller(apply: true);
+    async void AutoWriteUndoClick(object? s,RoutedEventArgs e)=>await RunHostInstaller(apply: false);
+    async Task RunHostInstaller(bool apply){
+        var installer=Path.Combine(AppContext.BaseDirectory,"install-host-hooks.ps1");
+        if(!File.Exists(installer)){
+            Find<TextBlock>("SetupStatus").Text="这个安装里没有带上 install-host-hooks.ps1（旧版本），请先升级安装，或按“复制 hook 命令”手动接入。";
+            return;
+        }
+        Find<TextBlock>("SetupStatus").Text=apply?"正在写入 Claude Code / Codex 的钩子配置（会先备份）…":"正在撤销自动写入…";
+        var start=new ProcessStartInfo("powershell.exe"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
+            StandardOutputEncoding=new System.Text.UTF8Encoding(false),StandardErrorEncoding=new System.Text.UTF8Encoding(false)};
+        foreach(var arg in new[]{"-NoProfile","-ExecutionPolicy","Bypass","-File",installer,"-HookScript",Path.Combine(AppContext.BaseDirectory,"graph-memory-hook.ps1"),
+                  "-Hosts","claude,codex"})start.ArgumentList.Add(arg);
+        if(!string.IsNullOrWhiteSpace(serviceUrl)){start.ArgumentList.Add("-ServiceUrl");start.ArgumentList.Add(serviceUrl);}
+        start.ArgumentList.Add(apply?"-Apply":"-Uninstall");
+        using var process=Process.Start(start)??throw new InvalidOperationException("无法启动安装器。");
+        var output=await process.StandardOutput.ReadToEndAsync()+await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        await LoadHostActivity();
+        var lines=output.Split('\n').Select(l=>l.TrimEnd()).Where(l=>l.Length>0).TakeLast(6);
+        Find<TextBlock>("SetupStatus").Text=(process.ExitCode==0
+            ? (apply?"已装上自动写入。":"已撤销自动写入。")+"\n"
+            : $"安装器返回 {process.ExitCode}，未完成。\n")+string.Join("\n",lines);
+        if(process.ExitCode!=0)Find<TextBlock>("SetupStatus").Text+="\n如果提示钩子未信任，请在宿主里批准一次；详细原因见 %LOCALAPPDATA%\\GraphMemory\\hook-failures\\debug.log（设置 GM_HOOK_DEBUG=1 后）。";
+    }
     async void InstallAgentClick(object? s,RoutedEventArgs e)=>await Run(async()=>{
         if(setupPlan==null)throw new InvalidOperationException("请先检测配置。");
         var receipt=AgentSetupService.Apply(setupPlan);

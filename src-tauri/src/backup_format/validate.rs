@@ -90,11 +90,14 @@ pub(super) fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
             row.memory_id == body.id && row.version == body.version,
             "revision index differs from body",
         )?;
-        // Identity fields are immutable across revisions: scope, project
-        // ownership, creation time and the original-case reference. Everything
-        // else in the body may change per version: content, title, kind, source,
-        // conditions, updated_at, evidence_type (P0-A3) and the P1 retraction
-        // fields `retracted_at`/`retract_reason`.
+        // Identity fields are immutable across revisions: scope, creation time and the
+        // original-case reference. Everything else in the body may change per version: content,
+        // title, kind, source, conditions, updated_at, evidence_type (P0-A3), the P1 retraction
+        // fields `retracted_at`/`retract_reason`, and — since the desktop gained 移到该项目 and
+        // project merge — `project_id`. A record really can belong to another project in a later
+        // version; refusing that turned every merge into a library that could no longer be backed
+        // up (the upgrade script's snapshot step caught it). Older revisions keep their old
+        // project_id, which is exactly the history we want to preserve.
         //
         // The optional retraction fields are deliberately not type-checked here.
         // `Memory` treats them as `#[serde(default)]` additions, so an older body
@@ -103,7 +106,6 @@ pub(super) fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
         check(
             body.version <= current.version
                 && body.memory_scope == current.memory_scope
-                && body.project_id == current.project_id
                 && body.origin_memory_id == current.origin_memory_id
                 && body.created_at == current.created_at,
             "revision immutable fields differ",

@@ -259,6 +259,68 @@ fn hours_since(timestamp: &str, now: chrono::DateTime<chrono::Utc>) -> Option<f6
 }
 
 /// P6-C: one line for a board row: the title, else the first non-empty content line, capped.
+/// Working-tree evidence for a project directory.
+///
+/// The board could only say "未记录下一步" because agents rarely write explicit next steps. What the
+/// directory itself knows is often more useful: which branch, how much is uncommitted, when the last
+/// commit landed. Missing git or a missing directory simply yields `None`.
+fn git_evidence(directory: &str) -> Option<Value> {
+    if directory.trim().is_empty() {
+        return None;
+    }
+    let dir = std::path::Path::new(directory);
+    if !dir.is_dir() {
+        return None;
+    }
+    let status = std::process::Command::new("git")
+        .args(["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-b"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !status.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&status.stdout);
+    let mut lines = text.lines();
+    let head = lines.next().unwrap_or("");
+    let mut branch = head.trim_start_matches("## ").trim().to_string();
+    let mut ahead = 0u64;
+    let mut behind = 0u64;
+    if let Some((name, rest)) = branch.clone().split_once("...") {
+        branch = name.to_string();
+        for part in rest.split(',') {
+            let part = part.trim();
+            if let Some(n) = part.strip_prefix("ahead ").and_then(|v| v.parse().ok()) {
+                ahead = n;
+            }
+            if let Some(n) = part.strip_prefix("behind ").and_then(|v| v.parse().ok()) {
+                behind = n;
+            }
+        }
+    }
+    let dirty = lines.filter(|l| !l.trim().is_empty()).count();
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%ct%n%s"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    let log_text = String::from_utf8_lossy(&log.stdout);
+    let mut log_lines = log_text.lines();
+    let committed_at: Option<i64> = log_lines.next().and_then(|v| v.trim().parse().ok());
+    let subject = log_lines.next().unwrap_or("").trim().to_string();
+    Some(json!({
+        "branch": branch,
+        "dirty": dirty,
+        "ahead": ahead,
+        "behind": behind,
+        "last_commit_at": committed_at.map(|secs| {
+            chrono::DateTime::from_timestamp(secs, 0)
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_default()
+        }),
+        "last_commit_subject": subject,
+    }))
+}
 fn board_line(title: &str, content: &str) -> String {
     let source = if title.trim().is_empty() {
         content.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
@@ -758,7 +820,16 @@ impl MemoryStore {
                 .then(a.3.cmp(&b.3))
         });
         let total_active = cards.len();
-        let items: Vec<Value> = cards.into_iter().take(limit).map(|c| c.5).collect();
+        let mut items: Vec<Value> = cards.into_iter().take(limit).map(|c| c.5).collect();
+        // Attach working-tree evidence only for the cards that will be shown: it costs a couple of
+        // git calls per project, and "uncommitted 3 files on branch x" answers "what next" far more
+        // often than an explicit next step that nobody wrote.
+        for item in items.iter_mut() {
+            let directory = item["project"]["directory"].as_str().unwrap_or("").to_string();
+            if let Some(evidence) = git_evidence(&directory) {
+                item["evidence"] = evidence;
+            }
+        }
         Ok(json!({
             "generated_at": now.to_rfc3339(),
             "total_active": total_active,

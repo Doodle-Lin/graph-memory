@@ -472,6 +472,52 @@ fn store_export_after_evidence_type_change_round_trips() {
     assert_eq!(second["content"], "v2 工具结果");
 }
 
+// 真实的失败现场：桌面「移到该项目」与项目合并都改 project_id，老备份校验据此拒绝导出，
+// 于是整个库再也备份不了。移动是显式、带版本的操作，项目归属必须允许在版本间变化。
+#[test]
+fn project_ownership_may_change_between_revisions() {
+    let fixture = Fixture(std::env::temp_dir().join(format!("gm-format-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&fixture.0).unwrap();
+    let path = fixture.0.join("work-memory.db");
+    let output = fixture.0.join("project-move.gmbackup");
+
+    let mut store = MemoryStore::open(&path).unwrap();
+    let a = store
+        .route("POST", "/api/v1/projects", json!({"name":"A"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b = store
+        .route("POST", "/api/v1/projects", json!({"name":"B"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let created = store
+        .route("POST", "/api/v1/memories", json!({
+            "memory_scope":"project","project_id":a,"event_id":"move-me","content":"先放在 A"
+        }))
+        .unwrap();
+    let id = created["memory"]["id"].as_str().unwrap().to_owned();
+    let moved = store
+        .route("POST", "/api/v1/memories/reassign", json!({"id":id,"expected_version":1,"project_id":b}))
+        .unwrap();
+    assert_eq!(moved["memory"]["version"], 2);
+    drop(store);
+
+    let counts = crate::backup_io::export_workspace(&fixture.0, &output).unwrap();
+    assert_eq!((counts.memories, counts.revisions), (1, 2), "a moved record must still export");
+    assert_eq!(crate::backup_io::verify_file(&output).unwrap(), counts);
+
+    let decoded = decode(&std::fs::read(&output).unwrap()).unwrap();
+    let body = |version: u64| -> Value {
+        serde_json::from_str(&decoded.revisions.iter().find(|r| r.version == version).unwrap().body).unwrap()
+    };
+    assert_eq!(body(1)["project_id"], a, "the old revision keeps its old project");
+    assert_eq!(body(2)["project_id"], b);
+    assert_eq!(body(1)["created_at"], body(2)["created_at"]);
+}
 #[test]
 fn retraction_fields_are_mutable_and_survive_round_trip() {
     let original = sample("撤回字段合成样本");
