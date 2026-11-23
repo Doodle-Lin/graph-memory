@@ -26,15 +26,36 @@ pub fn api_base() -> String {
     "http://127.0.0.1:9121".to_string()
 }
 
-/// Opt-in managed discovery through `GM_SERVICE_DIR`; falls back to [`api_base`] when unset.
+/// The managed library this machine installs by default.
+fn default_managed_dir() -> Option<std::path::PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    Some(std::path::PathBuf::from(local).join("GraphMemory").join("workspace-v1"))
+}
+
+/// Opt-in managed discovery through `GM_SERVICE_DIR`, falling back to the machine's default managed
+/// library and then to [`api_base`].
+///
+/// The default fallback is what makes a bare `gm` work from any terminal: without it the CLI used
+/// the historical port and reported "memory service unavailable" while a perfectly healthy managed
+/// service was running.
 ///
 /// The instance is trusted only after `/api/service` reports the same `instance_id`,
 /// `protocol_version` and `data_dir` as the discovery file, so a stale file cannot redirect a
 /// hook into someone else's database.
 pub fn managed_api_base() -> Result<String, String> {
+    // An explicit address always wins: tests and isolated runs point GM_API_URL at their own service
+    // and must never be re-routed into the machine-wide library by the fallback below.
+    if let Ok(url) = std::env::var("GM_API_URL") {
+        if !url.trim().is_empty() {
+            return Ok(url.trim_end_matches('/').to_string());
+        }
+    }
     let directory = match std::env::var("GM_SERVICE_DIR") {
-        Ok(p) => std::path::PathBuf::from(p),
-        Err(_) => return Ok(api_base()),
+        Ok(p) if !p.trim().is_empty() => std::path::PathBuf::from(p),
+        _ => match default_managed_dir() {
+            Some(dir) if dir.join("service.json").is_file() => dir,
+            _ => return Ok(api_base()),
+        },
     };
     let probe = || -> Option<String> {
         let info: serde_json::Value =
@@ -62,8 +83,13 @@ pub fn managed_api_base() -> Result<String, String> {
     if let Some(url) = probe() {
         return Ok(url);
     }
-    let executable = std::env::var("GM_SERVICE_EXE")
-        .map_err(|_| "Service unavailable; configure GM_SERVICE_EXE or start the desktop app".to_string())?;
+    // Start the service that ships next to this binary when no explicit one is configured, so a
+    // terminal command does not need the user to know about GM_SERVICE_EXE.
+    let executable = std::env::var("GM_SERVICE_EXE").ok().or_else(|| {
+        let sibling = std::env::current_exe().ok()?.parent()?.join("graph-memory-service.exe");
+        sibling.is_file().then(|| sibling.to_string_lossy().to_string())
+    })
+    .ok_or_else(|| "Service unavailable; start the desktop app once, or set GM_SERVICE_EXE".to_string())?;
     let mut command = std::process::Command::new(executable);
     command
         .arg("--data-dir")

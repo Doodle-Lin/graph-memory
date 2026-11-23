@@ -487,15 +487,24 @@ public partial class MainWindow : Window {
             foreach(var group in cards.GroupBy(x=>x.Title,StringComparer.OrdinalIgnoreCase).Where(g=>g.Count()>1))
                 foreach(var card in group)card.ShowDirectory=true;
             int total=TryInt(response["total_active"]);
+            // 分区：正在做（有阻塞/待办/进行中）与"最近完成"分成两段。混在一起时每一行看起来都一样，
+            // 用户无法一眼看出"哪些还没结束"。
+            var active=cards.Where(x=>x.Band!="recently_completed").ToList();
+            var recent=cards.Where(x=>x.Band=="recently_completed").ToList();
             boardSwitching=true;
-            Find<ListBox>("BoardList").ItemsSource=cards;
+            Find<ListBox>("BoardList").ItemsSource=active;
             Find<ListBox>("BoardList").SelectedItem=null;
-            Find<ListBox>("BoardList").IsVisible=true;
+            Find<ListBox>("RecentList").ItemsSource=recent;
+            Find<ListBox>("RecentList").SelectedItem=null;
             boardSwitching=false;
+            Find<TextBlock>("RecentHeading").IsVisible=recent.Count>0;
+            Find<TextBlock>("RecentHeading").Text=$"最近完成（{recent.Count}）";
+            Find<ListBox>("RecentList").IsVisible=recent.Count>0;
             Find<TextBlock>("BoardHint").IsVisible=false;
             // 空看板也要在页面上留下锚点，否则新用户不知道"以后会出现在这里"。
             Find<Border>("BoardPanel").IsVisible=true;
-            Find<ListBox>("BoardList").IsVisible=cards.Count>0;
+            Find<ListBox>("BoardList").IsVisible=active.Count>0;
+            if(active.Count==0&&recent.Count>0)Find<TextBlock>("RecentHeading").IsVisible=true;
             if(cards.Count==0){Find<TextBlock>("BoardHint").IsVisible=true;Find<TextBlock>("BoardHint").Text="还没有活跃项目：给项目绑定工作目录、让 Agent 写一条记录，或点“记一条”手动写，就会出现在这里。";}
             // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
             Find<TextBlock>("BoardHeading").Text=project==null?"看板 · 按最近工作排序":$"看板 · 按最近工作排序（当前选中：{project.Name}）";

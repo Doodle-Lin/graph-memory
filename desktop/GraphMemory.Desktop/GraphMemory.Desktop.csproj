@@ -18,6 +18,7 @@
     <None Include="../../scripts/graph-memory-hook.ps1" Link="graph-memory-hook.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../scripts/graph-memory-log.ps1" Link="graph-memory-log.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../scripts/install-host-hooks.ps1" Link="install-host-hooks.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../scripts/gm.cmd" Link="gm.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="CopyMemoryService" AfterTargets="Build" Condition="Exists('../../src-tauri/target/debug/graph-memory-service.exe')">
     <Copy SourceFiles="../../src-tauri/target/debug/graph-memory-service.exe;../../src-tauri/target/debug/mcp_server.exe;../../src-tauri/target/debug/graph-memory-backup.exe;../../src-tauri/target/debug/graph-memory-cli.exe" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />

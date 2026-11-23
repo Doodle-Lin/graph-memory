@@ -568,3 +568,11 @@ ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only
 - 输出示例（真实库）：1. Graph Memory [有更新] 20 条 / 上次：本机安装已升级… / 下一步：把 DSH 回合结束写入固化 / 工作区：分支 codex/avalonia-mcp-memory · 3 个未提交改动 · 最后提交 6 分钟前 / 最近工作：2026-11-19 · 目录 E:\workspace\graph-memory。
 - 顺带修掉一个真实噪声：回填时对"没有可提取结论"的会话写了占位文案，而看板取最新一条工作日志时把它当成"上次做了什么"。现在服务端只把**有实质结论**的日志当作 latest（占位记录仍保留为活动证据），回填脚本也改为结论留空、说明放进正文。
 - 验证：Rust 76、CLI 15（新增两条：终端输出含项目/上次/下一步/工作区；空看板给出下一步动作）、编辑器 266；服务已部署，终端输出见 artifacts/r101-board.txt。
+
+## 2026-11-23 继续（二）：gm 别名 + 看板分区，以及又一次"测试写进真实库"
+
+- **gm.cmd**：随包发行（csproj → 安装目录），gm = 看板，gm --limit 5 = 看板选项，gm log … = 原 CLI 透传。
+- **CLI 默认库发现**：此前 gm 在无 GM_* 环境下会退回历史端口 9121 并报"memory service unavailable"，而托管服务其实健康。现在 managed_api_base 顺序为：显式 GM_API_URL → GM_SERVICE_DIR → %LOCALAPPDATA%\GraphMemory\workspace-v1（含 service.json 时）→ 历史端口；服务没起来时还会用**与自己同目录的** graph-memory-service.exe 拉起。新增用例在临时 LOCALAPPDATA 下验证"什么都不设也能找到默认库"。
+- **看板分区**：卡片模板提取成 BoardCardTemplate 资源，列表拆成 BoardList（进行中/有待办/有更新/阻塞/很久没动）与 RecentList + RecentHeading（最近完成 N）。当前真实数据全是"有更新"，所以"最近完成"区暂时为空、不显示——这是数据现状，不是没实现。
+- **又一次事故（如实记录）**：114 那次测试跑时因为"默认库发现"先于显式地址生效，11 条断言测试记录写进了真实库（收件箱，source=cc-1/cx-1/s-9/hook-session…）。已全部按规范撤回（原因写明"CLI 默认库发现回归"），inbox live 记录回到 0；随后修正优先级并加了用例，重跑 16 项全绿、真实库未再增长。
+- 验证：Rust 76、CLI 16、编辑器 266；gm --limit 2 在无 GM_* 环境下输出正常；部署并截图 artifacts/live-board7.png。

@@ -259,6 +259,57 @@ class CliLogTest(unittest.TestCase):
         self.assertNotIn('abcdef123456', logs[0]['content'])
         self.assertEqual(logs[0]['source'], 'codex:codex-thread-9')
 
+    def test_board_finds_the_default_library_without_any_gm_variable(self):
+        # 用户敲 `gm` 时不会先 export GM_*；CLI 必须自己找到 %LOCALAPPDATA%\GraphMemory\workspace-v1。
+        local = self.root / 'LocalAppData'
+        managed = local / 'GraphMemory' / 'workspace-v1'
+        managed.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GM_')}
+        env['LOCALAPPDATA'] = str(local)
+        proc = subprocess.Popen(
+            [str(BIN / ('graph-memory-service' + SUFFIX)), '--data-dir', str(managed)],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=FLAGS)
+        try:
+            deadline = time.monotonic() + 15
+            info = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    self.fail(proc.communicate()[1].decode(errors='replace'))
+                try:
+                    info = json.loads((managed / 'service.json').read_text())
+                    break
+                except (OSError, ValueError):
+                    time.sleep(.05)
+            self.assertIsNotNone(info, 'managed service did not advertise itself')
+            request = urllib.request.Request(
+                info['api_url'] + '/api/v1/projects',
+                data=json.dumps({'name': 'managed-default'}).encode(),
+                headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                project = json.load(response)
+            today = time.strftime('%Y-%m-%d')
+            record = urllib.request.Request(
+                info['api_url'] + '/api/v1/memories',
+                data=json.dumps({
+                    'memory_scope': 'project', 'project_id': project['id'], 'event_id': 'managed-1',
+                    'kind': 'work_log', 'title': '在默认库里干活', 'content': 'managed default library',
+                    'work_log': {'date': today, 'utc_offset': '+08:00', 'status': 'completed',
+                                 'outcome': '在默认库里干活', 'next_steps': []},
+                }).encode(),
+                headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(record, timeout=5):
+                pass
+            result = subprocess.run(
+                [str(BIN / ('graph-memory-cli' + SUFFIX)), 'board'], cwd=self.root, env=env,
+                capture_output=True, text=True, encoding='utf8', errors='replace', timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('managed-default', result.stdout,
+                          'the CLI did not discover the default managed library: ' + result.stdout + result.stderr)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+
     def test_board_prints_the_same_view_the_desktop_shows(self):
         # 终端入口和桌面同源：都读 /api/v1/board，不各自实现一套排序与证据。
         if not shutil.which('git'):
