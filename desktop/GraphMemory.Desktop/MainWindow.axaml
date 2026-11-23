@@ -135,7 +135,7 @@
      </Grid>
     </Border>
    </Grid>
-   <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Margin="0,14,0,0"><TextBlock FontFeatures="tnum" x:Name="Status" Text="正在连接本地记忆服务…" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/><Button x:Name="ReconnectButton" IsVisible="False" Grid.Column="1" Content="重试连接" Click="ReconnectClick" Margin="8,0,0,0"/></Grid>
+   <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Margin="0,14,0,0"><TextBlock FontFeatures="tnum" x:Name="Status" Text="正在连接本地记忆服务…" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/><Button x:Name="ReconnectButton" IsVisible="False" Grid.Column="1" Content="重新连接" Click="ReconnectClick" Margin="8,0,0,0"/></Grid>
   </Grid></ScrollViewer>
  </Grid>
  <Border x:Name="ClosePrompt" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" Background="#B0292b29">

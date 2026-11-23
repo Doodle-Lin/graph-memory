@@ -236,6 +236,7 @@ public partial class MainWindow : Window {
         }catch(Exception e){Find<TextBlock>("HostActivity").Text="读取来源统计失败："+FailureNote(e);}
     }
     async Task LoadAgentStatus(){
+        if(client==null){Find<TextBlock>("AgentStatus").Text="尚未连上本地服务";Find<TextBlock>("AgentDetail").Text="点顶部「重新连接」会尝试拉起服务；连上后这里显示各宿主的真实写入。";return;}
         if(checkingActivity||client==null)return;checkingActivity=true;
         try{
             var status=await Api().GetAsync("api/v1/agent/status");
@@ -256,8 +257,10 @@ public partial class MainWindow : Window {
                     ? "近 30 天还没有任何宿主写入记录：去「接入 Agent」装上自动写入。"
                     : "近 30 天写入：" + string.Join(" · ",written);
             }catch{hostsText="";}
+            // 取不到按来源的统计时，只说明"取不到"，绝不回落到 MCP 计数：那个数字会让接好钩子的人
+            // 以为自己没接上（复审在 55 次采样里抓到 2 次这种误报）。
             Find<TextBlock>("AgentStatus").Text=string.IsNullOrEmpty(hostsText)
-                ? (entries.Count==0?"服务可用；MCP 调用 0 次（CLI / hook 写入不计入）":$"服务可用；MCP 调用：检索 {reads}、写入 {writes}（CLI / hook 不计入）")
+                ? "来源统计暂不可用（不影响看板）；服务本身"+(entries.Count>=0?"可用":"不可用")+"，稍后自动重试。"
                 : hostsText;
             var latest=entries.FirstOrDefault();
             Find<TextBlock>("AgentDetail").Text=latest==null?"首次接入一次，之后由 Agent 按任务检索和沉淀，无需逐次复制。":$"最近调用：{latest["tool"]} · {BoardTime.Ago(latest["last_at"]?.GetValue<string>()??"")} · {(latest["last_ok"]!.GetValue<bool>()?"成功":"失败，请检查宿主工具错误")}。记录不代表 Agent 已采用结果。";
@@ -558,10 +561,11 @@ public partial class MainWindow : Window {
             if(active.Count==0&&recent.Count>0)Find<TextBlock>("RecentHeading").IsVisible=true;
             if(cards.Count==0){Find<TextBlock>("BoardHint").IsVisible=true;Find<TextBlock>("BoardHint").Text="还没有活跃项目：给项目绑定工作目录、让 Agent 写一条记录，或点“记一条”手动写，就会出现在这里。";}
             // 看板是全项目视图；选着某个项目时标题必须说清作用域，否则会被读成"这个项目的进展"。
-            Find<TextBlock>("BoardHeading").Text=project==null?"看板 · 阻塞优先，其次按工作日期":$"看板 · 阻塞优先，其次按工作日期（当前选中：{project.Name}）";
+            Find<TextBlock>("BoardHeading").Text=project==null?"看板 · 阻塞与下一步优先，其次按工作日期":$"看板 · 阻塞与下一步优先，其次按工作日期（当前选中：{project.Name}）";
             var notesOnly=TryInt(response["projects_notes_only"]);
             var suffix=notesOnly>0?$"，{notesOnly} 个只有历史笔记的项目未列入（仍在左侧可查）":"";
             Find<TextBlock>("BoardCount").Text=cards.Count==0?"":(total>cards.Count?$"另有 {total-cards.Count} 个未显示{suffix}":$"{cards.Count} 个{suffix}");
+            ClearAlert();   // 这一次加载成功了，上一次的连接错误提示不该继续挂着
         }catch(Exception e){
             boardSwitching=false;
             Find<Border>("BoardPanel").IsVisible=true;Find<ListBox>("BoardList").IsVisible=false;

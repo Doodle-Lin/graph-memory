@@ -188,7 +188,7 @@ fn board_command(args: &[String]) -> Result<i32, (i32, String)> {
         }
         return Ok(0);
     }
-    println!("看板 · 按最近工作排序（近 {days} 天，{total} 个项目）");
+    println!("看板 · 阻塞与下一步优先，其次按工作日期（近 {days} 天，{total} 个项目）");
     for (position, card) in items.iter().enumerate() {
         let name = card["project"]["name"].as_str().unwrap_or("-");
         let directory = card["project"]["directory"].as_str().unwrap_or("");
