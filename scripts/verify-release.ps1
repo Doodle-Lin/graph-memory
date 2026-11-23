@@ -104,10 +104,16 @@ function Invoke-Exe([string]$Exe, [string[]]$Arguments, [string]$WorkDir) {
     $out = Join-Path $env:TEMP ("gm-exe-" + [guid]::NewGuid().ToString('N') + '.out')
     $err = Join-Path $env:TEMP ("gm-exe-" + [guid]::NewGuid().ToString('N') + '.err')
     try {
-        $process = Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory $WorkDir -Wait -PassThru `
-            -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden
+        # Run through cmd with file redirection and take cmd's exit code: a PassThru process started
+        # with -RedirectStandardOutput sometimes reports no ExitCode at all, which made this verifier
+        # fail a healthy package ("exit=" empty while the export itself said status=ok).
+        $argLine = ($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+        $command = '/c ""' + $Exe + '" ' + $argLine + ' > "' + $out + '" 2> "' + $err + '""'
+        $process = Start-Process -FilePath 'cmd.exe' -ArgumentList $command -WorkingDirectory $WorkDir -Wait -PassThru -WindowStyle Hidden
+        $code = $process.ExitCode
+        if ($null -eq $code) { $code = $LASTEXITCODE }
         [ordered]@{
-            exit_code = $process.ExitCode
+            exit_code = [int]$code
             stdout = ([IO.File]::ReadAllText($out, [Text.Encoding]::UTF8)).Trim()
             stderr = ([IO.File]::ReadAllText($err, [Text.Encoding]::UTF8)).Trim()
         }
