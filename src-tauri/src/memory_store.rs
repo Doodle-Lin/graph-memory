@@ -321,6 +321,13 @@ fn git_evidence(directory: &str) -> Option<Value> {
         "last_commit_subject": subject,
     }))
 }
+/// A work log that says something. Backfilled sessions without an extractable conclusion carry a
+/// placeholder outcome; those must not become the "上次做了什么" line on a card.
+fn substantive_log(log: &crate::work_log::WorkLog) -> bool {
+    let outcome = log.outcome.trim();
+    !outcome.is_empty() && !outcome.contains("只回填到会话元数据")
+}
+
 fn board_line(title: &str, content: &str) -> String {
     let source = if title.trim().is_empty() {
         content.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
@@ -651,9 +658,12 @@ impl MemoryStore {
                 notes_only += 1;
                 continue;
             }
+            // Prefer a log that actually says what happened: backfilled sessions without an
+            // extractable conclusion carry a placeholder outcome, and picking the newest record
+            // blindly made every card read "上次：（只回填到会话元数据…）".
             let latest_log = live
                 .iter()
-                .filter(|m| m.kind == "work_log" && m.work_log.is_some())
+                .filter(|m| m.kind == "work_log" && m.work_log.as_ref().map_or(false, substantive_log))
                 .max_by(|a, b| {
                     let left = a.work_log.as_ref().expect("filtered");
                     let right = b.work_log.as_ref().expect("filtered");
@@ -662,7 +672,13 @@ impl MemoryStore {
                         .then(a.updated_at.cmp(&b.updated_at))
                         .then(a.id.cmp(&b.id))
                 })
-                .copied();
+                .copied()
+                .or_else(|| {
+                    live.iter()
+                        .filter(|m| m.kind == "work_log" && m.work_log.is_some())
+                        .max_by(|a, b| a.updated_at.cmp(&b.updated_at).then(a.id.cmp(&b.id)))
+                        .copied()
+                });
             let mut blockers: Vec<&Memory> = live
                 .iter()
                 .copied()

@@ -37,6 +37,13 @@ Other commands:
   adopt --host <name>  Print the MCP config, the agent rules and the hook command for that host.
 ";
 
+const BOARD_HELP: &str = "\
+graph-memory-cli board [--limit N] [--days N] [--json]
+Prints the same board the desktop shows, in the terminal you are already in: ordering, bands,
+working-tree evidence and the notes-only rule all come from /api/v1/board, not from a second
+implementation. --json prints the raw response for scripts.
+";
+
 const PROJECTS_HELP: &str = "\
 graph-memory-cli projects
 
@@ -95,12 +102,158 @@ fn run(args: &[String]) -> Result<i32, (i32, String)> {
     match command.as_str() {
         "log" => log_command(&args[1..]),
         "projects" => projects_command(&args[1..]),
+        "board" => board_command(&args[1..]),
         "adopt" => adopt_command(&args[1..]),
         "--help" | "-h" | "help" => {
             print!("{HELP}");
             Ok(0)
         }
         other => Err((2, format!("unknown command {other:?}; try `graph-memory-cli --help`"))),
+    }
+}
+
+/// The same board the desktop shows, for the terminal the user is already working in.
+///
+/// One operation, two callers: this reads `/api/v1/board`, so ordering, bands, the notes-only rule
+/// and the working-tree evidence all come from one place instead of being re-implemented here.
+fn board_command(args: &[String]) -> Result<i32, (i32, String)> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{BOARD_HELP}");
+        return Ok(0);
+    }
+    let mut limit = 10u64;
+    let mut days = 14u64;
+    let mut json_out = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => json_out = true,
+            "--limit" => {
+                index += 1;
+                limit = args
+                    .get(index)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or((2, "--limit needs a number".to_string()))?;
+            }
+            "--days" => {
+                index += 1;
+                days = args
+                    .get(index)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or((2, "--days needs a number".to_string()))?;
+            }
+            other => return Err((2, format!("unknown argument {other:?}; try `graph-memory-cli board --help`"))),
+        }
+        index += 1;
+    }
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| (3, format!("cannot build HTTP client: {e}")))?;
+    let response = client
+        .post(format!("{base}/api/v1/board"))
+        .json(&json!({"limit": limit, "window_days": days}))
+        .send()
+        .map_err(|e| (3, format!("memory service unavailable: {e}")))?;
+    if !response.status().is_success() {
+        return Err((3, format!("memory service returned {}", response.status())));
+    }
+    let body: Value = response.json().unwrap_or(json!({}));
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
+        return Ok(0);
+    }
+    let items = body["items"].as_array().cloned().unwrap_or_default();
+    let total = body["total_active"].as_u64().unwrap_or(0);
+    let notes_only = body["projects_notes_only"].as_u64().unwrap_or(0);
+    if items.is_empty() {
+        println!("看板为空：给项目绑定工作目录、让 Agent 写一条记录，或用桌面「记一条」手动写。");
+        if notes_only > 0 {
+            println!("另有 {notes_only} 个项目只有历史笔记，未列入看板（桌面左侧仍可查）。");
+        }
+        return Ok(0);
+    }
+    println!("看板 · 按最近工作排序（近 {days} 天，{total} 个项目）");
+    for (position, card) in items.iter().enumerate() {
+        let name = card["project"]["name"].as_str().unwrap_or("-");
+        let directory = card["project"]["directory"].as_str().unwrap_or("");
+        let band = match card["band"].as_str().unwrap_or("") {
+            "in_progress" => "进行中",
+            "blocked" => "阻塞中",
+            "recently_completed" => "最近完成",
+            "open_items" => "有待办",
+            "recent_activity" => "有更新",
+            "stale_activity" => "很久没动",
+            other => other,
+        };
+        let count = card["record_count"].as_u64().unwrap_or(0);
+        println!("{}. {name}  [{band}] {count} 条", position + 1);
+        // "上次做到哪" 比 "下一步" 更常存在：回填的会话没有显式 next_step，但有结论。
+        if let Some(outcome) = card["latest"]["outcome"].as_str().filter(|v| !v.trim().is_empty()) {
+            let trimmed: String = outcome.chars().take(90).collect();
+            println!("   上次：{trimmed}{}", if outcome.chars().count() > 90 { "…" } else { "" });
+        }
+        let next = card["next_steps"].as_array().and_then(|steps| steps.first());
+        match next {
+            Some(step) => println!("   下一步：{}", step["text"].as_str().unwrap_or("")),
+            None => println!("   下一步：未记录（桌面里可以补一条，或让 Agent 下次写入时带上）"),
+        }
+        if let Some(blocker) = card["blockers"].as_array().and_then(|list| list.first()) {
+            println!("   阻塞：{}", blocker["text"].as_str().unwrap_or(""));
+        }
+        if let Some(evidence) = card["evidence"].as_object() {
+            let mut parts = Vec::new();
+            if let Some(branch) = evidence.get("branch").and_then(|v| v.as_str()) {
+                if !branch.trim().is_empty() {
+                    parts.push(format!("分支 {branch}"));
+                }
+            }
+            let dirty = evidence.get("dirty").and_then(|v| v.as_u64()).unwrap_or(0);
+            parts.push(if dirty == 0 { "工作区干净".to_string() } else { format!("{dirty} 个未提交改动") });
+            if let Some(at) = evidence.get("last_commit_at").and_then(|v| v.as_str()) {
+                if !at.trim().is_empty() {
+                    parts.push(format!("最后提交 {}", human_age(at)));
+                }
+            }
+            if !parts.is_empty() {
+                println!("   工作区：{}", parts.join(" · "));
+            }
+        }
+        let work_date = card["work_date"].as_str().unwrap_or("");
+        if !work_date.is_empty() {
+            println!("   最近工作：{work_date} · 目录 {}", pretty_dir(directory));
+        } else {
+            println!("   目录 {}", pretty_dir(directory));
+        }
+    }
+    if notes_only > 0 {
+        println!("\n另有 {notes_only} 个项目只有历史笔记，未列入看板（桌面左侧仍可查）。");
+    }
+    Ok(0)
+}
+
+/// Service paths are normalized to lowercase; the drive letter is the part worth restoring for a
+/// human reading a terminal.
+fn pretty_dir(directory: &str) -> String {
+    let text = directory.replace('/', "\\");
+    let mut chars: Vec<char> = text.chars().collect();
+    if chars.len() >= 2 && chars[1] == ':' {
+        chars[0] = chars[0].to_ascii_uppercase();
+    }
+    chars.into_iter().collect()
+}
+
+/// "2 天前" style age for a timestamp; unknown or unparsable input prints as-is.
+fn human_age(stamp: &str) -> String {
+    let Ok(when) = chrono::DateTime::parse_from_rfc3339(stamp) else { return stamp.to_string() };
+    let minutes = (chrono::Utc::now() - when.with_timezone(&chrono::Utc)).num_minutes();
+    match minutes {
+        m if m < 1 => "刚刚".to_string(),
+        m if m < 60 => format!("{m} 分钟前"),
+        m if m < 60 * 24 => format!("{} 小时前", m / 60),
+        m => format!("{} 天前", m / (60 * 24)),
     }
 }
 

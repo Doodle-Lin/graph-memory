@@ -259,6 +259,44 @@ class CliLogTest(unittest.TestCase):
         self.assertNotIn('abcdef123456', logs[0]['content'])
         self.assertEqual(logs[0]['source'], 'codex:codex-thread-9')
 
+    def test_board_prints_the_same_view_the_desktop_shows(self):
+        # 终端入口和桌面同源：都读 /api/v1/board，不各自实现一套排序与证据。
+        if not shutil.which('git'):
+            self.skipTest('git is required for the working-tree evidence')
+        project_dir = self.root / 'board-repo'
+        project_dir.mkdir()
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 'verifier', 'GIT_AUTHOR_EMAIL': 'v@example.invalid',
+               'GIT_COMMITTER_NAME': 'verifier', 'GIT_COMMITTER_EMAIL': 'v@example.invalid'}
+        for step in (['init', '-q'], ['config', 'user.email', 'v@example.invalid'],
+                     ['config', 'user.name', 'verifier']):
+            subprocess.run(['git', '-C', str(project_dir), *step], capture_output=True, env=env, timeout=60)
+        (project_dir / 'work.txt').write_text('board test', encoding='utf8')
+        subprocess.run(['git', '-C', str(project_dir), 'add', '.'], capture_output=True, env=env, timeout=60)
+        subprocess.run(['git', '-C', str(project_dir), 'commit', '-qm', 'init'],
+                       capture_output=True, env=env, timeout=60)
+        project = self.api('/api/v1/projects', {'name': 'board-repo', 'directory': project_dir.as_posix()})['id']
+        self.cli('log', '--host', 'claude-code', '--session', 'board-1',
+                 '--cwd', str(project_dir), '--outcome', '完成看板终端入口', '--next', '补一条测试')
+
+        code, out, err = self.cli('board')
+        self.assertEqual(code, 0, err)
+        self.assertIn('看板', out)
+        self.assertIn('board-repo', out)
+        self.assertIn('上次：完成看板终端入口', out)
+        self.assertIn('下一步：补一条测试', out)
+        self.assertIn('工作区：', out)
+
+        code, out, err = self.cli('board', '--json')
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertGreaterEqual(payload['total_active'], 1)
+        self.assertEqual(payload['items'][0]['project']['id'], project)
+
+    def test_board_is_empty_and_says_what_to_do(self):
+        code, out, err = self.cli('board')
+        self.assertEqual(code, 0, err)
+        self.assertIn('看板为空', out)
+
     def test_four_host_write_paths_all_attribute_to_the_project(self):
         # Goal criterion ②: four host kinds share one contract. Each path must produce a record
         # whose source names its host and whose project comes from cwd, with zero unattributed.

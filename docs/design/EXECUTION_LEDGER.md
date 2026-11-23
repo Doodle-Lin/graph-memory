@@ -561,3 +561,10 @@ ote 的项目不再出现在"正在做"，改为计入新的 projects_notes_only
 - **自己挖的坑**：升级脚本的备份校验拒绝继续——export failed: revision immutable fields differ。原因是备份格式里写死了"项目归属在版本间不可变"，而上一轮的 reassign/merge 正是在改 project_id。**即：我的合并/归类让整库无法备份**（此前真实库没触发过）。处理方式是改设计而不是绕过检查：明确"移动是显式、带版本的操作"，project_id 允许跨版本变化，scope/created_at/origin 仍不可变；新增用例 project_ownership_may_change_between_revisions 断言移动后仍能导出且老版本保留旧 project_id。修完导出恢复正常（events 122 / memories 122 / projects 23 / revisions 172）。
 - 验证：Rust 76、编辑器 266；部署到 versions/0.4.0 并截图 artifacts/live-board4.png。
 - 仍缺：真实宿主回合验证（安装器已在应用内可点，但钩子首次启用需宿主批准）；终端面（graph-memory-cli board）尚未做；"正在做/最近完成"两个分区未拆。
+
+## 2026-11-23 继续：终端面（一个操作，两个调用方）
+
+- 按 DSH 规范里"一个操作只实现一次、UI 与工具都调它"的原则，新增 graph-memory-cli board [--limit N] [--days N] [--json]：直接读 /api/v1/board，排序/band/工作区证据/纯笔记项目规则全部来自服务端，不在 CLI 里重写。
+- 输出示例（真实库）：1. Graph Memory [有更新] 20 条 / 上次：本机安装已升级… / 下一步：把 DSH 回合结束写入固化 / 工作区：分支 codex/avalonia-mcp-memory · 3 个未提交改动 · 最后提交 6 分钟前 / 最近工作：2026-11-19 · 目录 E:\workspace\graph-memory。
+- 顺带修掉一个真实噪声：回填时对"没有可提取结论"的会话写了占位文案，而看板取最新一条工作日志时把它当成"上次做了什么"。现在服务端只把**有实质结论**的日志当作 latest（占位记录仍保留为活动证据），回填脚本也改为结论留空、说明放进正文。
+- 验证：Rust 76、CLI 15（新增两条：终端输出含项目/上次/下一步/工作区；空看板给出下一步动作）、编辑器 266；服务已部署，终端输出见 artifacts/r101-board.txt。

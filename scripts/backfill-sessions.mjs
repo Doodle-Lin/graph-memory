@@ -438,7 +438,10 @@ for (const [, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a[1]
     const { date, utc_offset } = localDate(session.at)
     const shortId = String(session.session).slice(0, 8)
     const fallback = `（${session.host} 会话 ${shortId}：只回填到会话元数据，没有可提取的助手结论）`
-    const outcome = session.text ? session.text.slice(0, 300) : fallback
+    // A session with no extractable conclusion keeps its metadata only: `outcome` stays empty so the
+    // board and the terminal never present the placeholder as "上次做了什么".
+    const outcome = session.text ? session.text.slice(0, 300) : ''
+    const detail = session.text ? outcome : fallback
     const body = {
       memory_scope: 'project',
       project_id: project.payload.id,
@@ -447,7 +450,7 @@ for (const [, list] of [...byProject.entries()].sort((a, b) => b[1][0].at - a[1]
       title: (session.text || `${session.host} 会话 ${shortId}`).slice(0, 60),
       // The session cwd is kept in the body so a work log that was folded into a repository root
       // can still be traced back to the exact checkout it happened in.
-      content: `回填自 ${session.host} 会话 ${session.session}\n会话目录：${stripTrailing(nativePath(session.cwd))}\n\n${outcome}`,
+      content: `回填自 ${session.host} 会话 ${session.session}\n会话目录：${stripTrailing(nativePath(session.cwd))}\n\n${detail}`,
       source: `${session.host}:${session.session}`,
       work_log: { date, utc_offset, status: 'completed', outcome, next_steps: [] },
     }
