@@ -264,7 +264,7 @@ public partial class MainWindow : Window {
                 : hostsText;
             var latest=entries.FirstOrDefault();
             Find<TextBlock>("AgentDetail").Text=latest==null?"首次接入一次，之后由 Agent 按任务检索和沉淀，无需逐次复制。":$"最近调用：{latest["tool"]} · {BoardTime.Ago(latest["last_at"]?.GetValue<string>()??"")} · {(latest["last_ok"]!.GetValue<bool>()?"成功":"失败，请检查宿主工具错误")}。记录不代表 Agent 已采用结果。";
-        }catch{Find<TextBlock>("AgentStatus").Text="接入状态暂不可用";Find<TextBlock>("AgentDetail").Text="请刷新或重试连接；未将服务可用推断为 Agent 已接入。";}
+        }catch{Find<TextBlock>("AgentStatus").Text="接入状态暂不可用";Find<TextBlock>("AgentDetail").Text="请刷新或点顶部「重新连接」；未将服务可用推断为 Agent 已接入。";}
         finally{checkingActivity=false;}
     }
     async void RefreshClick(object? s,RoutedEventArgs e)=>await Run(async()=>{await RefreshWorkspaceDirectoryAsync();await LoadProjects();await LoadMemories();if(drafts.Count>0)await RestoreDraftsAfterLoad();await LoadAgentStatus();});
@@ -362,7 +362,7 @@ public partial class MainWindow : Window {
     // 服务未连接或库目录未知时禁用动作并说明原因，避免用户提交后才发现不可用。
     void RefreshDataPanel(){
         var connected=client!=null;var known=!string.IsNullOrWhiteSpace(dataDir);var writable=IsWritableDirectory(Path.GetDirectoryName(dataDir));
-        Find<TextBlock>("DataDirText").Text=known?$"当前工作库目录（由本地服务报告）：{NormalizePathForDisplay(dataDir)}":connected?"当前工作库目录未知：服务没有返回 data_dir。导出暂时不可用，可点右下角“重试连接”。":"服务未连接，无法读取工作库目录。导出暂时不可用，可点右下角“重试连接”。";
+        Find<TextBlock>("DataDirText").Text=known?$"当前工作库目录（由本地服务报告）：{NormalizePathForDisplay(dataDir)}":connected?"当前工作库目录未知：服务没有返回 data_dir。导出暂时不可用，可点右下角“重新连接”。":"服务未连接，无法读取工作库目录。导出暂时不可用，可点右下角“重新连接”。";
         Find<TextBlock>("DataCountText").Text=known?"记录计数见下方；导出与校验使用下方输入的路径。导出可在服务运行中执行，不需要先停止服务。":"导出需要先连接服务并取得工作库目录；校验与恢复只需选择文件，不依赖服务。";
         Find<Button>("ExportBackupButton").IsEnabled=known&&writable;
         Find<Button>("ExportBackupButton").Content=connected&&known&&writable?"导出备份":"导出备份（不可用）";
@@ -403,7 +403,7 @@ public partial class MainWindow : Window {
         if(!IsWritableDirectory(Path.GetDirectoryName(output))){ShowBackupResult(new BackupResult(1,"",$"目标目录不存在：{Path.GetDirectoryName(output) ?? output}\n请先创建目录或改选其他位置；备份程序也不会创建目录。"));SetDataStatus("导出未执行：目标目录不存在。");return;}
         // 目标已存在必须在 UI 先拒绝：CLI 也会拒绝，这里连调用都不发生，更不可能覆盖。
         if(File.Exists(output)){ShowBackupResult(new BackupResult(1,"",$"目标文件已存在：{output}\n为防覆盖，导出现在被拒绝且未执行；请改用新的文件名，或先自行处理旧文件。"));SetDataStatus("导出被拒绝：目标文件已存在，没有覆盖，也没有调用备份程序。");return;}
-        if(string.IsNullOrWhiteSpace(dataDir)||client==null){ShowBackupResult(new BackupResult(1,"","当前工作库目录未知（服务未连接或未返回 data_dir），导出未执行。可点右下角“重试连接”后重试。"));SetDataStatus("导出未执行：工作库目录未知，未调用备份程序。");return;}
+        if(string.IsNullOrWhiteSpace(dataDir)||client==null){ShowBackupResult(new BackupResult(1,"","当前工作库目录未知（服务未连接或未返回 data_dir），导出未执行。可点右下角“重新连接”后重试。"));SetDataStatus("导出未执行：工作库目录未知，未调用备份程序。");return;}
         SetDataStatus($"正在导出到 {output} …");
         var result=await BackupClient.ExportAsync(dataDir,output);
         ShowBackupResult(result);
@@ -479,7 +479,7 @@ public partial class MainWindow : Window {
     void HideListStatus(){Find<Border>("ListStatusPanel").IsVisible=false;Find<TextBlock>("ListStatus").Text="";}
     // 用户看到的必须是自己能动手的句子：.NET 的传输异常原文（"An error occurred while sending the
     // request."）既没说是哪一步，也没说怎么办。
-    // 顶部常驻提示条：错误与"重试连接"必须在首屏可见，否则用户只能滚到底部去找（审查发现的真实问题）。
+    // 顶部常驻提示条：错误与"重新连接"必须在首屏可见，否则用户只能滚到底部去找（审查发现的真实问题）。
     static bool IsConnectionFailure(Exception e){
         var inner=e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException:e;
         return inner is System.Net.Http.HttpRequestException||inner is System.Net.Sockets.SocketException
@@ -495,9 +495,9 @@ public partial class MainWindow : Window {
     }    static string FailureNote(Exception e){
         var inner=e is AggregateException aggregate&&aggregate.InnerException!=null?aggregate.InnerException:e;
         if(inner is System.Threading.Tasks.TaskCanceledException||inner is TimeoutException)
-            return "本地服务响应超时（它可能正忙或已停止）。点「重试连接」会重新连接；仍不行就重启桌面应用。";
+            return "本地服务响应超时（它可能正忙或已停止）。点「重新连接」会重新连接；仍不行就重启桌面应用。";
         if(inner is System.Net.Http.HttpRequestException||inner is System.Net.Sockets.SocketException)
-            return "连不上本地服务（进程可能已退出）。点「重试连接」会尝试重新拉起服务；也可以关掉重开桌面应用。";
+            return "连不上本地服务（进程可能已退出）。点「重新连接」会尝试重新拉起服务；也可以关掉重开桌面应用。";
         if(inner is System.IO.FileNotFoundException)return "找不到记忆服务程序："+inner.Message+" 请重新安装。";
         return inner.Message;
     }
@@ -513,9 +513,9 @@ public partial class MainWindow : Window {
             LoadPersistedDrafts();
             ClearAlert();Find<Button>("ReconnectButton").IsVisible=false;RefreshDataPanel();StatusMessage("");
         }catch(Exception e){
-            // 连接阶段失败也要给出可操作状态；随后重抛，保留 Run 既有的状态栏与“重试连接”反馈。
+            // 连接阶段失败也要给出可操作状态；随后重抛，保留 Run 既有的状态栏与“重新连接”反馈。
             Find<ListBox>("Memories").ItemsSource=null;Find<Button>("ReconnectButton").IsVisible=true;
-            ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点上方“重试连接”重新加载；已输入的内容仍保留在编辑器中。");if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");
+            ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点顶部“重新连接”重新加载；已输入的内容仍保留在编辑器中。");if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");
             throw;
         }
     });
@@ -618,7 +618,7 @@ public partial class MainWindow : Window {
     }
     // 首屏数据装载后的草稿恢复入口：刷新记忆列表后由 RefreshClick 调用（LoadMemories 自身被 SwitchScope 复用，避免重复触发）。
     async Task RestoreDraftsAfterLoad()=>await SelectFirstAsync();
-    // 首屏自动加载：进入个人视图或项目视图都会调用；失败时保留可操作提示与“重试连接”，不会静默留白。
+    // 首屏自动加载：进入个人视图或项目视图都会调用；失败时保留可操作提示与“重新连接”，不会静默留白。
     async Task LoadMemories(){
         ShowListStatus("正在加载记忆列表…");EmptyStateOff();
         JsonNode response;
@@ -628,7 +628,7 @@ public partial class MainWindow : Window {
             Find<Button>("ReconnectButton").IsVisible=true;
             ShowListStatus($"记忆列表加载失败：{FailureNote(e)}\n可点顶部“重新连接”重新加载；已输入的内容仍保留在编辑器中。");if(IsConnectionFailure(e))ShowAlert(FailureNote(e)??"本地服务暂时不可用。");
             Find<TextBlock>("ListHeading").Text="最近记忆";Find<TextBlock>("EmptyHeading").Text="暂时无法加载记忆";
-            Find<TextBlock>("EmptyHint").Text="请点右下角“重试连接”；若服务未启动，先启动本地记忆服务。";
+            Find<TextBlock>("EmptyHint").Text="请点顶部“重新连接”；若服务未启动，先启动本地记忆服务。";
             Find<StackPanel>("EmptySteps").IsVisible=false;EmptyStateOff();
             Find<Expander>("ContinuationExpander").IsVisible=false;
             return;

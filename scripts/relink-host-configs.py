@@ -36,7 +36,15 @@ def main():
     for host, path in hosts:
         if not path.is_file():
             continue
-        text = path.read_text(encoding='utf-8', errors='replace')
+        # Byte-level edit on purpose: these configs are not always pure UTF-8, and decoding with
+        # errors="replace" then re-encoding silently corrupts every byte it could not decode (this
+        # happened once and broke a real ~/.claude.json). Only the ASCII path fragment changes.
+        raw = path.read_bytes()
+        try:
+            text = raw.decode('utf-8-sig')
+        except UnicodeDecodeError:
+            print(f'{host}: {path} is not UTF-8; 拒绝修改（请手工把 versions/<旧版本>/ 改成 versions/{new_dir}/）')
+            continue
         olds = find_old_paths(text, new_dir)
         if not olds:
             continue
@@ -46,13 +54,19 @@ def main():
         if not apply:
             continue
         shutil.copy2(path, path.with_suffix(path.suffix + '.bak-' + time.strftime('%Y%m%d-%H%M%S')))
-        updated = text
+        updated_raw = raw
         for old in olds:
-            updated = updated.replace(f'versions\\\\{old}\\\\', f'versions\\\\{new_dir}\\\\')
-            updated = updated.replace(f'versions\\{old}\\', f'versions\\{new_dir}\\')
-        if path.suffix == '.json':
-            json.loads(updated)  # refuse to write a broken config
-        path.write_text(updated, encoding='utf-8')
+            for pattern in (f'versions\\\\{old}\\\\'.encode(), f'versions\\{old}\\'.encode(),
+                            f'versions/{old}/'.encode()):
+                updated_raw = updated_raw.replace(pattern, pattern.replace(old.encode(), new_dir.encode()))
+        # Refuse to keep a config that no longer parses.
+        try:
+            if path.suffix == '.json':
+                json.loads(updated_raw.decode('utf-8-sig'))
+        except Exception as error:
+            print(f'   {host}: 改写后无法解析（{error}），已放弃写入，原文件未动')
+            continue
+        path.write_bytes(updated_raw)
         print(f'   {host}: 已改指向 versions/{new_dir}（原文件已备份）')
     if not found:
         print(f'宿主配置都指向 versions/{new_dir}（或未配置 Graph Memory），无需修改')
