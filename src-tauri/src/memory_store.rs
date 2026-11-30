@@ -32,7 +32,7 @@ fn now() -> String {
 /// Creation, binding and (later) cwd matching must agree byte-for-byte, otherwise the same
 /// folder can be attached to two projects and attribution silently picks one of them.
 /// Empty means "unbound" and is always allowed; only bound directories are unique.
-fn normalized_directory(value: &str) -> String {
+pub(crate) fn normalized_directory(value: &str) -> String {
     value
         .trim()
         .trim_matches('"')
@@ -418,9 +418,15 @@ fn parse_work_log(body: &Value) -> ApiResult<Option<crate::work_log::WorkLog>> {
 }
 pub struct MemoryStore {
     db: Connection,
+    /// v2 task center lives in its own file; see `tasks` module docs for why.
+    pub tasks: crate::tasks::TaskStore,
 }
 impl MemoryStore {
+    /// v1-only constructor: task tables are kept in memory, which is what unit tests want.
     pub fn open(path: &Path) -> ApiResult<Self> {
+        Self::open_with_tasks(path, None)
+    }
+    pub fn open_with_tasks(path: &Path, tasks_path: Option<&Path>) -> ApiResult<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
@@ -431,7 +437,11 @@ impl MemoryStore {
         CREATE TABLE IF NOT EXISTS work_revisions(memory_id TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(memory_id,version));
         CREATE TABLE IF NOT EXISTS agent_activity(tool TEXT PRIMARY KEY,calls INTEGER NOT NULL,successes INTEGER NOT NULL,last_at TEXT NOT NULL,last_ok INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS work_events(event_id TEXT PRIMARY KEY,request TEXT NOT NULL,response TEXT NOT NULL);")?;
-        Ok(Self { db })
+        let tasks = match tasks_path {
+            Some(p) => crate::tasks::TaskStore::open(p)?,
+            None => crate::tasks::TaskStore::open_in_memory()?,
+        };
+        Ok(Self { db, tasks })
     }
     fn project_exists(&self, id: &str) -> ApiResult<()> {
         if self
@@ -1082,6 +1092,10 @@ impl MemoryStore {
         )
     }
     pub fn route(&mut self, method: &str, path: &str, body: Value) -> ApiResult<Value> {
+        // The task center is a separate store with its own file and its own contract.
+        if path.starts_with("/api/v2/") {
+            return self.tasks.route(method, path, body);
+        }
         match (method, path) {
             ("GET", "/api/v1/agent/status") => {
                 let mut st=self.db.prepare("SELECT tool,calls,successes,last_at,last_ok FROM agent_activity ORDER BY last_at DESC")?;

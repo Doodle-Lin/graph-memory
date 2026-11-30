@@ -1005,11 +1005,16 @@ fn handle_engine_api(
     false
 }
 
-/// `/api/v1/*` 允许的方法白名单:与 `memory_store::MemoryStore::route` 的实际能力一致。
+/// `/api/v1/*` 与 `/api/v2/*` 的方法白名单:与 `memory_store::MemoryStore::route` 的实际能力一致。
 /// 这里只做协议层快速拒绝(405 + Allow),不是路由表本身。
 const API_V1_ALLOWED_METHODS: &[&str] = &["GET", "POST"];
 /// 405 响应里 `Allow` 头的取值。
 const API_V1_ALLOW: &str = "GET, POST";
+
+/// v2（任务中心）走同一个 store 入口，只是路径前缀不同。
+fn is_api_path(clean: &str) -> bool {
+    clean.starts_with("/api/v1/") || clean.starts_with("/api/v2/")
+}
 
 /// 连接并发闸门:超过 MAX_CONCURRENT_CONNECTIONS 时**立即** 503,
 /// 不排队、不阻塞 accept 循环(排队等于变相把资源上限变成延迟上限)。
@@ -1082,7 +1087,7 @@ fn admit_connection(mut stream: TcpStream) -> Option<(TcpStream, ConnectionPermi
 /// `/api/v1/*` 的方法白名单检查:不在白名单 → 405 + Allow,且**不执行任何路由**。
 /// 返回 true 表示已响应并应结束该连接的处理。
 fn reject_disallowed_method(stream: &mut TcpStream, method: &str, clean: &str) -> bool {
-    if !clean.starts_with("/api/v1/") || API_V1_ALLOWED_METHODS.contains(&method) {
+    if !is_api_path(clean) || API_V1_ALLOWED_METHODS.contains(&method) {
         return false;
     }
     log_rejection(
@@ -1142,7 +1147,7 @@ fn handle(mut stream: TcpStream, root: Option<&Path>, state: &ModelState, eng: O
             return;
         }
     }
-    if clean.starts_with("/api/v1/") {
+    if is_api_path(clean) {
         if let Some(store) = &state.memory_store {
             match store.lock().unwrap().route(method, clean, parse_json_body(&req.body)) {
                 Ok(value) => send_json(&mut stream, value),
@@ -1425,7 +1430,7 @@ pub fn start_with_engine(root: PathBuf, state: ModelState, engine: Option<Engine
 }
 
 
-/// API-only listener. Caller retains the data-directory lock.
+/// API + static UI listener. Caller retains the data-directory lock.
 pub fn serve_api(listener: TcpListener, state: ModelState, engine: EngineHandle) -> std::io::Result<()> {
     for connection in listener.incoming() {
         let stream = connection?;
@@ -1438,6 +1443,32 @@ pub fn serve_api(listener: TcpListener, state: ModelState, engine: EngineHandle)
         std::thread::spawn(move || {
             let _permit = permit;
             handle(stream, None, &state, Some(&engine));
+        });
+    }
+    Ok(())
+}
+
+/// API + 静态界面在**同一个源**上服务。
+///
+/// 任务中心界面必须同源才能调 `/api/v2/*`:另一种做法是给浏览器开放 Origin 白名单或加 CORS 头,
+/// 那会削弱"本机服务不接受浏览器 Origin"的既有边界。同源托管不需要任何跨域放行。
+pub fn serve_api_with_root(
+    listener: TcpListener,
+    root: PathBuf,
+    state: ModelState,
+    engine: EngineHandle,
+) -> std::io::Result<()> {
+    for connection in listener.incoming() {
+        let stream = connection?;
+        let Some((stream, permit)) = admit_connection(stream) else {
+            continue;
+        };
+        let state = state.clone();
+        let engine = engine.clone();
+        let root = root.clone();
+        std::thread::spawn(move || {
+            let _permit = permit;
+            handle(stream, Some(&root), &state, Some(&engine));
         });
     }
     Ok(())

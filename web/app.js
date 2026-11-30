@@ -1,0 +1,1491 @@
+/* ------------------------------------------------------------------ data */
+let T0 = new Date("2026-11-26T10:10:00+08:00");
+const HOSTS = {
+  "claude-code": { color:"#b4623a", label:"claude-code" },
+  "codex":       { color:"#1f6f5c", label:"codex" },
+  "dsh":         { color:"#38598f", label:"dsh" },
+  "human":       { color:"#6b6f76", label:"我" }
+};
+const ago = (min) => new Date(T0.getTime() - min*60000);
+const fmt = (d) => {
+  const m = Math.round((T0 - d)/60000);
+  if (m < 1) return "刚刚";
+  if (m < 60) return m + " 分钟前";
+  const h = Math.round(m/60);
+  if (h < 24) return h + " 小时前";
+  return Math.round(h/24) + " 天前";
+};
+const dstr = (d) => d.toISOString().slice(0,10);
+
+const PROJECTS = [
+  {
+    id:"gm", name:"Graph Memory", stage:"验证中", status:"active",
+    workspaces:[
+      {path:"E:\\workspace\\graph-memory", role:"main"},
+      {path:"E:\\workspace\\gm-docs", role:"sub"},
+      {path:"D:\\design\\task-center", role:"reference"}
+    ],
+    git:{branch:"main", ahead:3, dirty:7},
+    hosts:["claude-code","codex"],
+    tasks:[
+      {
+        id:"gm-t1", title:"任务与日志数据模型定稿", stage:"设计", state:"doing",
+        goal:"把状态从 work_log 的元数据里拆出来，做成可查询、可排序、可汇总的一等公民。",
+        next:"写 S1 的 DDL 与 CLI 写入路径，先跑通一个项目",
+        criteria:[
+          {text:"tasks / logs / workspaces 三张表 DDL 有评审记录", done:true},
+          {text:"MCP v2 工具面冻结为 5 个，写进契约文档", done:false},
+          {text:"备份白名单与恢复建表同步改，往返校验通过", done:false}
+        ],
+        logs:[
+          {at:ago(12), actor:"claude-code", summary:"把现有 work_log 的五个必填字段与四值状态读完了，结论是它只能表达「一天的摘要」，表达不了「一项工作从开始到结束」。"},
+          {at:ago(190), actor:"human", summary:"确认不迁就旧结构：任务与日志分表，日志 append-only。", next:"按这个前提重画数据模型"},
+          {at:ago(1520), actor:"codex", summary:"读了 memory_store.rs 的建表与备份逻辑，新增表必须同步改 snapshot 白名单，否则恢复到旧二进制会崩。"}
+        ]
+      },
+      {
+        id:"gm-t2", title:"项目锚点文件 .workpilot/project.json", stage:"实现", state:"doing",
+        goal:"让 AI 在任何子目录里都能认出这是哪个项目，不必猜 project_id。",
+        next:"定 JSON schema 与校验失败时的降级行为",
+        criteria:[
+          {text:"15 行以内，人能读、AI 能改", done:true},
+          {text:"锚点与库不一致时以库为准，并给出可见提示", done:false}
+        ],
+        logs:[
+          {at:ago(58), actor:"codex", summary:"草拟了 schema：project_id / name / workspaces / hint 四个键，多余键拒绝。"}
+        ]
+      },
+      {
+        id:"gm-t3", title:"旧 work_log 迁移脚本", stage:"实现", state:"blocked",
+        goal:"1.0.0 已有的真实写入不能丢，至少要以只读形式可查。",
+        next:"等归属判定规则定稿",
+        blockers:["旧记录的目录归属无法自动判定：一个目录对应一个项目的老模型下，有一批记录落在收件箱里，搬还是不搬没有依据。"],
+        criteria:[
+          {text:"迁移后 export→verify→restore 计数一致", done:false}
+        ],
+        logs:[
+          {at:ago(1450), actor:"human", summary:"试跑了 200 条旧记录，其中 37 条落在「未归属收件箱」，没有足够信息判断属于哪个项目，先停在这里。"}
+        ]
+      },
+      {
+        id:"gm-t4", title:"看板信息密度实测", stage:"验证", state:"todo",
+        goal:"验证「10 秒内说出下一步」这个门槛是不是真的能达到。",
+        next:"等主界面原型出来后抽样 10 次",
+        criteria:[{text:"抽样 10 次 ≥8 次成功", done:false}],
+        logs:[]
+      }
+    ]
+  },
+  {
+    id:"nss", name:"车载 NSS 反馈打标", stage:"设计中", status:"active",
+    workspaces:[{path:"E:\\workspace\\nss-tagging", role:"main"}],
+    git:{branch:"feat/skill-v2", ahead:0, dirty:2},
+    hosts:["claude-code"],
+    tasks:[
+      {
+        id:"nss-t1", title:"把打标规则从脚本搬进 skill", stage:"设计", state:"doing",
+        goal:"让任何一个 AI 工具接上就能按同一套维度打标，不再依赖某个人记得规则。",
+        next:"整理一级/二级维度的匹配优先级表",
+        criteria:[
+          {text:"维度表覆盖 6 个模块", done:true},
+          {text:"跨模块检测有反例用例", done:false}
+        ],
+        logs:[
+          {at:ago(240), actor:"claude-code", summary:"读完旧脚本，发现无效反馈过滤与一级维度匹配是两套逻辑，合并会丢边界，建议拆成两步。"}
+        ]
+      }
+    ]
+  },
+  {
+    id:"seres", name:"Seres 流水线部署", stage:"实现", state:"active",
+    workspaces:[{path:"E:\\workspace\\seres-deploy", role:"main"}],
+    git:{branch:"main", ahead:1, dirty:14},
+    hosts:["dsh"],
+    tasks:[
+      {
+        id:"seres-t1", title:"Dockerfile 内网源替换", stage:"实现", state:"blocked",
+        goal:"在 Seres 内网流水线上能把镜像拉下来，不依赖公网。",
+        next:"拿到 nexus 的只读账号后重试拉取",
+        blockers:["apt 源替换后 pip 仍走公网，怀疑基础镜像里写死了 index-url。"],
+        criteria:[
+          {text:"三条源全部走内网，构建成功一次", done:false},
+          {text:"失败时日志能看出是哪一条源", done:false}
+        ],
+        logs:[
+          {at:ago(1600), actor:"dsh", summary:"镜像源与 apt 源已改完，构建停在 pip install，日志显示仍在访问 pypi.org。"}
+        ]
+      }
+    ]
+  },
+  {
+    id:"fr", name:"财报看板 fr-insight", stage:"发布", status:"active",
+    workspaces:[{path:"E:\\workspace\\fr-insight", role:"main"}],
+    git:{branch:"main", ahead:0, dirty:0},
+    hosts:["codex"],
+    tasks:[
+      {
+        id:"fr-t1", title:"港股年报模板补齐", stage:"验证", state:"done",
+        goal:"港股与 A 股共用一套抽取逻辑，减少两条维护线。",
+        next:"等下一份真实年报验证",
+        criteria:[
+          {text:"3 份港股年报抽取字段齐全", done:true},
+          {text:"与 A 股模板字段对齐表", done:true}
+        ],
+        logs:[
+          {at:ago(2900), actor:"codex", summary:"补完港股模板，三份年报抽取字段齐全，与 A 股对齐表已更新。"}
+        ]
+      }
+    ]
+  },
+  {
+    id:"rust", name:"Rust 异步（个人学习）", stage:"暂停", status:"paused",
+    workspaces:[{path:"E:\\workspace\\rust-async-lab", role:"main"}],
+    git:{branch:"main", ahead:0, dirty:1},
+    hosts:[],
+    tasks:[],
+    dormant:true
+  }
+];
+
+const NOTES = [
+  {project:"gm", text:"备份快照对未知表直接拒绝 —— 加表必须同步改白名单与恢复建表", at:ago(1520)},
+  {project:"gm", text:"看板用 json_extract 实时聚合就够，不要先建派生表", at:ago(4300)},
+  {project:"nss", text:"无效反馈过滤必须先跑，否则二级维度会被无效文本污染", at:ago(2600)}
+];
+
+/* ------------------------------------------------------------- 数据源：真实 / 演示
+   页面由服务同源托管（graph-memory-service --web-root <dir>）时走 /api/v2；直接双击打开
+   file:// 时没有同源后端，就退回演示数据，并在侧栏明确写出当前是哪一种。绝不在两者之间
+   伪装：连不上就显示"演示数据"和原因，不假装连上了。                                   */
+const LIVE = { on: false, error: null, stale: false };
+
+/* 所有请求都带超时：服务卡住时按钮会一直停在"保存中…"，那是最难查的一种"点了没反应"。
+   `window.__apiTimeout` 只是给自检留的口子，正常永远是 12 秒。 */
+const apiTimeoutMs = () => window.__apiTimeout || 12000;
+async function api(path, body) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), apiTimeoutMs());
+  const init = { signal: ctrl.signal };
+  if (body !== undefined) {
+    init.method = "POST";
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  try {
+    const res = await fetch(path, init);
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); }
+      catch (e) { throw new Error("接口返回的不是 JSON：" + text.slice(0, 120)); }
+    }
+    if (!res.ok) throw new Error((data && data.error) || (res.status + " " + res.statusText));
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      throw new Error(`服务 ${Math.round(apiTimeoutMs() / 1000)} 秒没有响应，可能卡住了`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function actorKey(name) {
+  const key = (name || "").trim() || "human";
+  if (!HOSTS[key]) HOSTS[key] = { color: "#7a7f86", label: key };
+  return key;
+}
+
+async function loadLive() {
+  const projects = (await api("/api/v2/projects")).projects || [];
+  const tasks = (await api("/api/v2/tasks/list", {})).tasks || [];
+  const entries = (await api("/api/v2/report", {})).entries || [];
+  return projects.map(p => {
+    const mine = tasks.filter(t => t.project_id === p.id);
+    const mapped = mine.map(t => ({
+      id: t.id,
+      title: t.title,
+      goal: t.goal,
+      stage: t.stage || "—",
+      state: t.state,
+      next: t.next_step,
+      blockers: t.blockers || [],
+      updated_at: t.updated_at,
+      version: t.version,
+      criteria: (t.done_criteria || []).map(c => ({ text: c.text, done: !!c.done })),
+      logs: entries
+        .filter(e => e.task_id === t.id)
+        .sort((a, b) => (a.at < b.at ? 1 : -1))
+        .map(e => ({ at: new Date(e.at), actor: actorKey(e.actor), summary: e.summary,
+                     next: e.next_after || undefined }))
+    }));
+    const hosts = [...new Set(mapped.flatMap(t => t.logs.map(l => l.actor)))];
+    // 项目阶段取"最近更新的那个任务"，跳过已放弃的（放弃的任务不代表项目现在在哪一步）。
+    const newest = mapped.filter(t => t.state !== "abandoned")
+      .sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))[0];
+    return {
+      id: p.id, name: p.name, status: p.status || "active",
+      stage: newest ? newest.stage : "—",
+      workspaces: p.workspaces || [],
+      hosts, tasks: mapped,
+      dormant: mapped.length === 0
+    };
+  });
+}
+
+async function refresh() {
+  if (!LIVE.on) { render(); return; }
+  try {
+    const fresh = await loadLive();
+    PROJECTS.splice(0, PROJECTS.length, ...fresh);
+    LIVE.error = null;
+    LIVE.stale = false;
+    LIVE.updatedAt = new Date();
+    if (staleRetryTimer) { clearTimeout(staleRetryTimer); staleRetryTimer = null; }
+  } catch (e) {
+    // 读不到就明说"这是上次的数据"，不清空、不假装还在线。
+    LIVE.error = e.message;
+    LIVE.stale = true;
+    scheduleStaleRetry();
+  }
+  render();
+}
+
+/* 自动同步：AI 在别的窗口写完，切回来就该看到，不用手动刷新。
+   三条护栏：页面不可见不刷、弹窗开着不刷、正在输入框里打字不刷（避免打断/丢输入）。 */
+function canAutoRefresh() {
+  if (!LIVE.on || document.hidden) return false;
+  const modal = $("#modal");
+  if (modal && modal.classList.contains("on")) return false;
+  const active = document.activeElement;
+  if (active && active.matches && active.matches("input, textarea, select")) return false;
+  return true;
+}
+let lastAutoRefresh = 0;
+async function maybeAutoRefresh(force) {
+  const now = Date.now();
+  if (!force && now - lastAutoRefresh < 5000) return;
+  if (!canAutoRefresh()) return;
+  lastAutoRefresh = now;
+  await refresh();
+}
+
+/* 服务重启（升级、崩溃后重启）很常见，不该让用户一直盯着"离线"手点重试。 */
+let staleRetryTimer = null;
+function scheduleStaleRetry() {
+  if (staleRetryTimer) return;
+  staleRetryTimer = setTimeout(() => {
+    staleRetryTimer = null;
+    if (LIVE.on && LIVE.stale) refresh();
+  }, 5000);
+}
+
+function offlineBanner() {
+  if (!LIVE.stale) return "";
+  return `<div class="banner"><span>连不上服务（${esc(LIVE.error || "未知原因")}），下面显示的是上次读到的数据。</span>
+    <button class="btn" id="btnRetry">重试</button></div>`;
+}
+
+/* --------------------------------------------------------------- helpers */
+const $ = (s, r=document) => r.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const P = (id) => PROJECTS.find(p => p.id === id);
+const currentProjectId = () => { const m = location.hash.match(/^#\/p\/([^/]+)/); return m ? m[1] : null; };
+const currentTaskId = () => { const m = location.hash.match(/^#\/p\/[^/]+\/t\/([^/]+)/); return m ? m[1] : null; };
+/* 项目"现在"这一行只反映还在跑的工作：放弃的任务和已完成的日志不该抢这个位置。 */
+const latestLog = (p) => {
+  const live = p.tasks.filter(t => t.state !== "abandoned" && t.state !== "done");
+  const pool = live.length ? live : p.tasks.filter(t => t.state !== "abandoned");
+  const source = pool.length ? pool : p.tasks;
+  const logs = source.flatMap(t => t.logs.map(l => ({ ...l, task: t })));
+  return logs.sort((a, b) => b.at - a.at)[0];
+};
+/* 搜索覆盖项目名、任务标题、目标、日志正文——搜"上次那个报错"也要能命中。 */
+const haystack = (p) => (p.name + " " + p.tasks.map(t => t.title + " " + t.goal + " " + t.logs.map(x => x.summary).join(" ")).join(" ")).toLowerCase();
+
+const openTasks = (p) => p.tasks.filter(t => t.state === "doing" || t.state === "blocked" || t.state === "todo");
+const blockers = (p) => p.tasks.flatMap(t => t.blockers || []);
+const nextOf = (p) => {
+  const t = p.tasks.filter(x => x.state === "blocked").concat(openTasks(p))[0];
+  return t ? {task:t, text:t.next} : null;
+};
+const isStale = (p) => {
+  const l = latestLog(p);
+  if (!l) return false;
+  const days = (T0 - l.at)/86400000;
+  return p.tasks.some(t => t.state === "doing") && days > 3;
+};
+const lastAt = (p) => { const l = latestLog(p); return l ? l.at : null; };
+const hostDots = (hosts) => hosts.map(h => `<span class="dot" style="background:${HOSTS[h].color}" title="${HOSTS[h].label}"></span>`).join("");
+
+const STATE_LABEL = {doing:"进行中", blocked:"阻塞", done:"已完成", todo:"未开始", abandoned:"已放弃"};
+
+/* ---------------------------------------------------------------- render */
+let cursor = 0;
+let demoEmpty = false;
+
+function render() {
+  const h = location.hash || "#/";
+  document.querySelectorAll(".nav a").forEach(a => a.classList.remove("on"));
+  const navKey = h.startsWith("#/report") ? "report" : h.startsWith("#/settings") ? "settings" : "corridor";
+  document.querySelector(`.nav a[data-nav="${navKey}"]`)?.classList.add("on");
+  const tbHref = navKey === "report" ? "#/report" : navKey === "settings" ? "#/settings" : "#/";
+  document.querySelectorAll(".tb-nav a").forEach(a =>
+    a.classList.toggle("on", a.getAttribute("href") === tbHref));
+  $("#navCount").textContent = PROJECTS.filter(p => !p.dormant).length;
+  const lastWrite = {};
+  PROJECTS.forEach(p => p.tasks.forEach(t => t.logs.forEach(l => {
+    if (l.actor !== "human" && (!lastWrite[l.actor] || l.at > lastWrite[l.actor])) lastWrite[l.actor] = l.at;
+  })));
+  $("#hosts").innerHTML = Object.entries(HOSTS).filter(([k]) => k !== "human" && k !== "我")
+    .map(([k,v]) => `<div class="host"><span class="dot" style="background:${v.color}"></span><span>${v.label}</span><span class="hl">${lastWrite[k] ? fmt(lastWrite[k]) : "未接入"}</span></div>`).join("");
+  const src = $("#srcLine");
+  const srcTop = $("#srcLineTop");
+  const dot = (color) => `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:5px"></span>`;
+  const timeHint = LIVE.updatedAt
+    ? ` · ${String(LIVE.updatedAt.getHours()).padStart(2, "0")}:${String(LIVE.updatedAt.getMinutes()).padStart(2, "0")} 更新`
+    : "";
+  const stateText = !LIVE.on
+    ? `演示数据 · ${LIVE.error ? esc(LIVE.error.slice(0, 46)) : "未连接服务"}`
+    : LIVE.stale
+      ? `${dot("var(--warn)")}离线 · 显示上次数据`
+      : `${dot("var(--accent)")}已连接`;
+  const sourceText = stateText + (LIVE.on && !LIVE.stale ? timeHint : "");
+  // 侧栏窄，只放状态 + 时间；顶部栏宽，带上地址
+  const railText = sourceText;
+  const topText = LIVE.on && !LIVE.stale ? `${stateText} · ${esc(location.host)}${timeHint}` : sourceText;
+  if (src) src.innerHTML = railText;
+  if (srcTop) srcTop.innerHTML = topText;
+
+  if (h.startsWith("#/report")) return viewReport();
+  if (h.startsWith("#/settings")) return viewSettings();
+  const m = h.match(/^#\/p\/([^/]+)(?:\/t\/([^/]+))?/);
+  if (m) return viewProject(m[1], m[2]);
+  viewCorridor();
+}
+
+function rowHtml(p, i, closed) {
+  const l = latestLog(p);
+  const nx = nextOf(p);
+  const bl = blockers(p);
+  const state = closed ? "done" : bl.length ? "blocked" : "doing";
+  const lean = window.__density !== "full";
+  const sel = (window.__cursorActive && i === cursor) ? "sel" : "";
+  const metaInline = `<span class="ptop-right"><button class="rowact" data-handoff="${p.id}" title="复制续接摘要并打开工作区">接力</button><span class="pmeta-inline">${l ? fmt(l.at) : "无记录"}</span></span>`;
+  const staleDays = l ? Math.floor((T0 - l.at) / 86400000) : 0;
+  const staleNow = isStale(p) && staleDays >= 1;
+  const chips = lean
+    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · ${staleDays} 天未更新` : ""}</span>`
+    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${isStale(p) ? `<span class="chip stale">上次声明进行中，未确认</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "未接入"}</span>`;
+  const nextLine = closed ? "" :
+    `<div class="pline"><span class="k accent">下一步</span><span class="v ${nx?"":"muted"}" title="${nx ? esc(nx.text) : ""}">${nx ? esc(nx.text) : "未记录下一步"}</span></div>`;
+  return `
+    <article class="prow ${lean?"lean":""} ${sel} ${closed?"closed":""}" data-i="${i}" data-id="${p.id}">
+      <div class="spine ${state}"></div>
+      <div class="pbody">
+        <div class="ptop">
+          <span class="pname">${esc(p.name)}</span>
+          ${chips}
+          ${lean ? metaInline : ""}
+        </div>
+        <div class="pline"><span class="k">现在</span><span class="v ${l?"":"muted"}" title="${l ? esc(`${l.task ? l.task.title : ""}：${l.summary}`) : ""}">${l ? esc(l.summary) : "未记录进展"}</span></div>
+        ${bl.length ? `<div class="pline"><span class="k danger">卡在</span><span class="v danger" title="${esc(bl[0])}">${esc(bl[0])}</span></div>` : ""}
+        ${nextLine}
+      </div>
+      ${lean ? "" : `<div class="pmeta">
+        <div class="t">${l ? fmt(l.at) : "—"}</div>
+        <div class="git">${p.git ? `⎇ ${p.git.branch} +${p.git.ahead} ~${p.git.dirty}` : ""}</div>
+        <div class="hostrow">${hostDots(p.hosts.length?p.hosts:["human"])}</div>
+      </div>
+      <div class="actcell"><button class="btn" data-jump="${p.id}">接力</button></div>`}
+    </article>`;
+}
+
+function viewCorridor() {
+  const all = PROJECTS.filter(p => !p.dormant);
+  const dormantAll = PROJECTS.filter(p => p.dormant);
+  const q = (window.__q || "").trim().toLowerCase();
+  const keep = (p) => !q || haystack(p).includes(q);
+  const running = all.filter(p => openTasks(p).length && keep(p));
+  const closed = all.filter(p => !openTasks(p).length && keep(p));
+  const dormant = dormantAll.filter(keep);
+  const nBlocked = all.filter(p => blockers(p).length).length;
+  const f = window.__filter || "all";
+  // 规范 §3：阻塞 > 有下一步 > 最近活动 > 项目名。纯规则，不做"智能排序"。
+  const rank = (p) => (blockers(p).length ? 0 : nextOf(p) ? 1 : 2);
+  running.sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const la = lastAt(a) ? lastAt(a).getTime() : 0;
+    const lb = lastAt(b) ? lastAt(b).getTime() : 0;
+    if (la !== lb) return lb - la;
+    return a.name.localeCompare(b.name);
+  });
+  const list = f === "blocked" ? running.filter(p => blockers(p).length) : f === "done" ? closed : running;
+  const emptyState = demoEmpty || (LIVE.on && PROJECTS.length === 0);
+  const subLine = emptyState
+    ? "先建一个项目——它决定 AI 该把状态写到哪里"
+    : `<b>${running.length}</b> 个项目在跑 · <b>${nBlocked}</b> 个有阻塞 · <b>${closed.length}</b> 个刚结束 · 最近活动 ${all.filter(lastAt).length ? fmt(new Date(Math.max(...all.filter(lastAt).map(lastAt)))) : "—"}`;
+  let html = `${offlineBanner()}
+    <div class="top">
+      <div>
+        <h1>项目走廊</h1>
+        <div class="sub">${subLine}</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="seg" id="filter">
+        <button class="${f==="all"?"on":""}" data-f="all">全部</button>
+        <button class="${f==="blocked"?"on":""}" data-f="blocked">有阻塞</button>
+        <button class="${f==="done"?"on":""}" data-f="done">刚结束</button>
+      </div>
+      <button class="btn primary" id="btnRecord">＋ 记录状态</button>
+      <button class="btn" id="btnNewProject">＋ 项目</button>
+      <div class="search" onclick="document.getElementById('q').focus()">
+        <span>⌕</span><input id="q" placeholder="搜项目 / 任务 / 日志　按 / 聚焦">
+      </div>
+    </div>`;
+
+  if (emptyState) {
+    html += `
+    <div class="empty">
+      <h2>${LIVE.on ? "服务连接正常，但还没有项目" : "还没有任何项目状态"}</h2>
+      <p>这个工具不会自己知道你干了什么。三步之后，第一个项目就会出现在这里。</p>
+      <div class="steps">
+        <div class="step"><b>1 · 建一个项目并绑文件夹</b><span>这个目录以后就是它的证据来源；一个项目可以绑多个文件夹。</span></div>
+        <div class="step"><b>2 · 写第一个任务</b><span>目标 + 完成条件。没有目标的任务只是一条笔记。</span></div>
+        <div class="step"><b>3 · 让 AI 写第一条状态</b><span><code>graph-memory-cli task log --id … --summary "…"</code>，或让宿主说"记录项目状态"。</span></div>
+      </div>
+      <div style="margin-top:18px"><button class="btn primary" id="btnCreateProject">＋ 建第一个项目</button></div>
+    </div>`;
+    $("#view").innerHTML = html;
+    $("#btnRecord").onclick = openRecord;
+    const cp = $("#btnCreateProject");
+    if (cp) cp.onclick = openNewProject;
+    const np0 = $("#btnNewProject");
+    if (np0) np0.onclick = openNewProject;
+    return;
+  }
+
+  html += `<div class="rows" id="rows">` + (list.length
+    ? list.map((p, i) => rowHtml(p, i, f === "done")).join("")
+    : `<div class="empty" style="padding:26px"><h2>没有符合条件的项目</h2><p>换个筛选，或把搜索框清空。</p></div>`) + `</div>`;
+
+  const collapsed = window.__collapsed || {};
+  const groupLabel = (key, count, text) =>
+    `<button class="grouplbl" data-group="${key}"><span class="caret">${collapsed[key] ? "▸" : "▾"}</span>${text} · ${count} 个</button>`;
+
+  if (f === "all" && closed.length) {
+    html += groupLabel("closed", closed.length, "刚结束");
+    if (!collapsed.closed) {
+      html += `<div class="rows">` + closed.map((p, i) => rowHtml(p, 100 + i, true)).join("") + `</div>`;
+    }
+  }
+  if (f === "all" && dormant.length) {
+    html += groupLabel("dormant", dormant.length, "没有记录");
+    if (!collapsed.dormant) {
+      html += `<div class="rows">` + dormant.map(p => `
+        <article class="prow lean closed" data-id="${p.id}">
+          <div class="spine done"></div>
+          <div class="pbody"><div class="ptop"><span class="pname">${esc(p.name)}</span>
+            <span class="chip done">${esc(p.stage)}</span><span class="chip ghost">没有记录 · 不算活跃</span></div></div>
+        </article>`).join("") + `</div>`;
+    }
+  }
+
+  $("#view").innerHTML = html;
+  $("#btnRecord").onclick = () => openRecord();
+  const np = $("#btnNewProject");
+  if (np) np.onclick = openNewProject;
+  document.querySelectorAll("[data-group]").forEach(b => b.onclick = () => {
+    window.__collapsed = window.__collapsed || {};
+    window.__collapsed[b.dataset.group] = !window.__collapsed[b.dataset.group];
+    render();
+  });
+  const rb = $("#btnRetry");
+  if (rb) rb.onclick = () => refresh();
+  document.querySelectorAll(".prow").forEach(el => {
+    el.onclick = (e) => { if (e.target.dataset.jump || e.target.dataset.handoff) return; location.hash = "#/p/" + el.dataset.id; };
+  });
+  document.querySelectorAll("[data-handoff]").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    rowHandoff(b.dataset.handoff);
+  });
+  document.querySelectorAll("[data-jump]").forEach(b => b.onclick = (e) => { e.stopPropagation(); rowHandoff(b.dataset.jump); });
+  document.querySelectorAll("#filter button").forEach(b => b.onclick = () => {
+    window.__filter = b.dataset.f;
+    render();
+  });
+  const qel = $("#q");
+  if (qel) {
+    qel.value = window.__q || "";
+    qel.oninput = (e) => { window.__q = e.target.value; window.__qFocus = true; render(); };
+    qel.onblur = () => { window.__qFocus = false; };
+    if (window.__qFocus) {
+      qel.focus();
+      const n = qel.value.length;
+      try { qel.setSelectionRange(n, n); } catch (_) {}
+    }
+  }
+}
+
+function viewProject(pid, tid) {
+  const p = P(pid);
+  if (!p) { location.hash = "#/"; return; }
+  const tasks = p.tasks;
+  const task = tasks.find(t => t.id === tid) || tasks[0];
+  document.title = p.name + " · 任务中心";
+  let html = `
+    <a class="back" href="#/">← 项目走廊</a>
+    <div class="phead">
+      <div>
+        <h1>${esc(p.name)} <span class="chip stage">${esc(p.stage)}</span>
+          ${blockers(p).length ? `<span class="chip danger">阻塞 ${blockers(p).length}</span>` : ""}</h1>
+        <div class="wsline">工作区 ${p.workspaces.map(w => `<code>${esc(w.path)}</code><span class="role">${w.role}</span>`).join('<span style="color:var(--line2)">·</span>')}</div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" id="btnAdopt" title="把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录">接入</button>
+        <button class="btn" id="btnHandoff">接力</button>
+        <button class="btn primary" id="btnRecord">＋ 记录状态</button>
+      </div>
+    </div>
+    <div class="cols">
+      <section class="panel">
+        <h3>未完成 · ${openTasks(p).length} / 全部 ${tasks.length}</h3>
+        <div class="tlist">
+          ${tasks.length ? tasks.map(t => `
+            <div class="titem ${task && t.id===task.id?"on":""}" data-t="${t.id}">
+              <div class="tt"><span class="ticon ${t.state}"></span><span>${esc(t.title)}</span></div>
+              <div class="tm"><span>${esc(t.stage)}</span><span>·</span><span>${STATE_LABEL[t.state]}</span><span>·</span><span>${t.logs.length?"上次 "+fmt(t.logs[0].at):"无记录"}</span></div>
+            </div>`).join("") : `<div class="sbody" style="color:var(--ink3);font-size:12.5px">这个项目还没有任务。一个项目可以有 1–5 项在跑的工作。</div>`}
+        </div>
+        <div class="sbody" style="border-top:1px solid var(--line)"><button class="btn" style="width:100%" id="btnNewTask">＋ 新建任务</button></div>
+      </section>
+
+      <section class="panel detail">
+        ${task ? renderTask(p, task) : `<div class="sbody"><div class="empty" style="padding:26px"><h2>还没有任务</h2><p>点左边的"新建任务"，或者让 AI 记录状态时顺带创建。</p></div></div>`}
+      </section>
+
+      <aside class="side">
+        <div class="panel">
+          <h3>工作区 · ${p.workspaces.length}</h3>
+          <div class="sbody">
+            ${p.workspaces.map(w => `<div class="witem" title="${esc(w.path)}"><code>${esc(w.path.split("\\").pop())}</code><span class="role">${w.role}</span></div>`).join("")}
+            <button class="btn" style="width:100%;margin-top:9px" id="btnBindWs">＋ 绑定文件夹</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>工作区证据</h3>
+          <div class="sbody" id="evBody">
+            ${p.git ? `
+            <div class="kv"><span>分支</span><b class="mono">${esc(p.git.branch)}</b></div>
+            <div class="kv"><span>领先远端</span><b>${p.git.ahead}</b></div>
+            <div class="kv"><span>未提交</span><b>${p.git.dirty} 个文件</b></div>` :
+            `<div style="font-size:12px;color:var(--ink3)">读取中…</div>`}
+          </div>
+        </div>
+        <div class="panel">
+          <h3>相关记录 · 经验</h3>
+          <div class="sbody">
+            ${NOTES.filter(n=>n.project===p.id).map(n=>`<div class="recall"><b>${esc(n.text)}</b><em>${fmt(n.at)} · 个人经验</em></div>`).join("") || `<div style="font-size:12px;color:var(--ink3)">没有相关经验。经验只在真的复用时才有用，不主动堆。</div>`}
+          </div>
+        </div>
+      </aside>
+    </div>`;
+  $("#view").innerHTML = html;
+  $("#btnRecord").onclick = () => openRecord(p.id, task && task.id);
+  const et = $("#btnEditTask");
+  if (et) et.onclick = () => openEditTask(p, task);
+  const evBody = $("#evBody");
+  if (evBody && LIVE.on) {
+    api("/api/v2/evidence", { project_id: p.id }).then(ev => {
+      const box = $("#evBody");
+      if (!box) return;
+      box.innerHTML = ev.available
+        ? `<div class="kv"><span>分支</span><b class="mono">${esc(ev.branch)}</b></div>
+           <div class="kv"><span>领先远端</span><b>${ev.ahead === null || ev.ahead === undefined ? "无上游" : ev.ahead}</b></div>
+           <div class="kv"><span>未提交</span><b>${ev.dirty} 个文件</b></div>
+           ${ev.last_commit ? `<div class="ev commit" style="margin-top:9px"><code>${esc(ev.last_commit)}</code></div>` : ""}
+           ${ev.last_commit_at ? `<div class="ev" style="margin-top:2px"><span style="font-size:10.5px;color:var(--ink4)">最后提交 ${esc(ev.last_commit_at.slice(0, 16).replace("T", " "))}</span></div>` : ""}`
+        : `<div style="font-size:12px;color:var(--ink3);line-height:1.6">${esc(ev.reason || "读不到证据")}</div>`;
+    }).catch(e => {
+      const box = $("#evBody");
+      if (box) box.innerHTML = `<div style="font-size:12px;color:var(--ink3);line-height:1.6">证据读取失败：${esc(e.message)}</div>`;
+    });
+  }
+  const ad = $("#btnAdopt");
+  if (ad) ad.onclick = () => openAdopt(p);
+  const ho = $("#btnHandoff");
+  if (ho) ho.onclick = async () => {
+    if (!LIVE.on) { toast("演示模式：接力需要连上服务"); return; }
+    try {
+      const h = await api("/api/v2/handoff", { project_id: p.id, task_id: task && task.id });
+      showHandoff(h);
+    } catch (e) { toast("生成续接摘要失败：" + e.message); }
+  };
+  const nt = $("#btnNewTask");
+  const bw = $("#btnBindWs");
+  if (bw) bw.onclick = () => {
+    if (!LIVE.on) { toast("演示模式：绑定工作区需要连上服务"); return; }
+    formDialog({
+      title: "绑定工作区",
+      hint: "一个文件夹只能属于一个项目；嵌套目录按最长前缀归属",
+      fields: [
+        { name: "path", label: "文件夹路径", required: true, placeholder: "E:\\workspace\\some-repo" },
+        { name: "role", label: "角色", type: "segments", options: ["main", "sub", "reference"], value: "main" }
+      ],
+      submitLabel: "绑定",
+      onSubmit: async (v) => {
+        await api("/api/v2/projects/bind", { project_id: p.id, path: v.path, role: v.role });
+        toast("已绑定 " + v.path);
+        await refresh();
+      }
+    });
+  };
+  if (nt) nt.onclick = () => {
+    if (!LIVE.on) { toast("演示模式：新建任务需要连上服务"); return; }
+    formDialog({
+      title: "新建任务",
+      hint: "一个项目建议 1–5 个在跑的任务",
+      fields: [
+        { name: "title", label: "标题", required: true, placeholder: "这件事做什么" },
+        { name: "goal", label: "目标", required: true, type: "textarea", rows: 2, placeholder: "为什么做这件事" },
+        { name: "stage", label: "阶段", type: "segments", options: ["设计", "实现", "验证", "发布"], value: "设计" },
+        { name: "criteria", label: "完成条件", type: "textarea", rows: 3, placeholder: "一行一条", hint: "留空也可以，但收尾时就没有「怎么算做完」的判据，服务端也会拒绝直接标完成" }
+      ],
+      submitLabel: "建任务",
+      onSubmit: async (v) => {
+        await api("/api/v2/tasks", {
+          project_id: p.id,
+          title: v.title,
+          goal: v.goal,
+          stage: v.stage,
+          state: "todo",
+          done_criteria: v.criteria.split("\n").map(s => s.trim()).filter(Boolean).map(text => ({ text }))
+        });
+        toast("已创建任务：" + v.title);
+        await refresh();
+      }
+    });
+  };
+  document.querySelectorAll(".titem").forEach(el => el.onclick = () => location.hash = `#/p/${p.id}/t/${el.dataset.t}`);
+  // 任务多时，点了深处的任务后列表会重渲染回顶部——把当前选中的那条滚回视野。
+  const active = document.querySelector(".titem.on");
+  if (active) active.scrollIntoView({ block: "nearest" });
+  document.querySelectorAll(".crit input").forEach(inp => inp.onchange = async () => {
+    const i = +inp.dataset.i;
+    const next = task.criteria.map((c, j) => ({ text: c.text, done: j === i ? inp.checked : c.done }));
+    if (!LIVE.on) {
+      task.criteria = next;
+      render();
+      return;
+    }
+    // 真实数据：勾选必须落库，否则刷新就回弹——那等于界面在撒谎。
+    inp.disabled = true;
+    try {
+      await api("/api/v2/tasks", {
+        task_id: task.id,
+        expected_version: task.version,
+        done_criteria: next
+      });
+      toast(inp.checked ? "已勾选" : "已取消勾选");
+      await refresh();
+    } catch (e) {
+      inp.checked = !inp.checked;
+      toast("保存失败：" + e.message);
+      inp.disabled = false;
+    }
+  });
+}
+
+function renderTask(p, t) {
+  const logs = t.logs.slice().sort((a,b)=>b.at-a.at);
+  return `
+    <div class="dhead">
+      <div style="display:flex;align-items:flex-start;gap:12px">
+        <div style="flex:1;min-width:0">
+          <h2>${esc(t.title)}</h2>
+          <div class="dmeta">
+            <span class="chip stage">${esc(t.stage)}</span>
+            <span class="chip ${t.state==="blocked"?"danger":""}">${STATE_LABEL[t.state]}</span>
+            <span>更新于 ${t.logs.length?fmt(t.logs[0].at):"—"}</span>
+            <span>·</span><span>${t.logs.length} 条日志</span>
+          </div>
+        </div>
+        <button class="btn" id="btnEditTask" title="改标题、目标、阶段、完成条件">编辑</button>
+      </div>
+    </div>
+    <div class="block">
+      <div class="lbl">目标 · 为什么做这件事</div>
+      <div class="goal">${esc(t.goal)}</div>
+    </div>
+    <div class="block">
+      <div class="lbl">下一步</div>
+      <div class="nextline"><span class="arrow">→</span><span>${esc(t.next)}</span></div>
+      ${(t.blockers||[]).map(b=>`<div class="blocker">${esc(b)}</div>`).join("")}
+    </div>
+    <div class="block">
+      <div class="lbl">完成条件</div>
+      ${t.criteria.length ? `<div class="crit">
+        ${t.criteria.map((c,i)=>`<label class="${c.done?"done":""}"><input type="checkbox" data-i="${i}" ${c.done?"checked":""}><span>${esc(c.text)}</span></label>`).join("")}
+      </div>` : `<div style="font-size:12.5px;color:var(--ink3);line-height:1.6">这个任务还没有完成条件——收尾时就不存在"怎么算做完"的判据，服务端也会拒绝直接标完成。</div>`}
+    </div>
+    <div class="block">
+      <div class="lbl">事件时间线 · 只追加，不改写</div>
+      <div class="tl">
+        ${logs.length ? logs.map(l=>`
+          <div class="log">
+            <div class="node ${l.actor==="human"?"accent":(l.summary.includes("阻塞")?"danger":"")}"></div>
+            <div>
+              <div class="lh"><span class="actor ${l.actor}">${HOSTS[l.actor].label}</span><span>${fmt(l.at)}</span></div>
+              <div class="ls">${esc(l.summary)}</div>
+              ${l.next?`<div class="lnext">下一步 → ${esc(l.next)}</div>`:""}
+            </div>
+          </div>`).join("") : `<div style="font-size:12.5px;color:var(--ink3)">还没有日志。AI 干完一段就写一条，人也可以手动写。</div>`}
+      </div>
+    </div>`;
+}
+
+function viewReport() {
+  const idx = window.__range || 0;
+  const mode = window.__reportMode || "project";
+  const ranges = [{label:"今天", days:1},{label:"近 7 天", days:7},{label:"近 30 天", days:30}];
+  const total = ranges[idx].days;
+  const end = new Date(T0.getFullYear(), T0.getMonth(), T0.getDate(), 23, 59, 59, 999);
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - (total - 1));
+  const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const rangeLabel = `${dayKey(start)} → ${dayKey(end)}`;
+  const inRange = (d) => d >= start && d <= end;
+
+  const groups = PROJECTS.filter(p => !p.dormant).map(p => ({
+    p,
+    logs: p.tasks.flatMap(t => t.logs.map(l => ({ ...l, task: t, proj: p })))
+      .filter(l => inRange(l.at))
+      .sort((a, b) => b.at - a.at)
+  })).filter(g => g.logs.length);
+
+  const entries = groups.flatMap(g => g.logs);
+  // 筛选只影响"显示哪些"，缺口仍按**全部**记录计算——否则筛选会让缺口凭空变多。
+  const rq = (window.__reportQ || "").trim().toLowerCase();
+  const shownGroups = rq ? groups.filter(g => g.p.name.toLowerCase().includes(rq)) : groups;
+  const seen = new Set(entries.map(l => dayKey(l.at)));
+  // 缺口：先算完整日期，再把连续的日子压成区间（30 天里列 16 个日期没人读得下去）。
+  const missingDays = [];
+  for (let i = 0; i < total; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    if (!seen.has(dayKey(d))) missingDays.push(d);
+  }
+  const missingLabel = (() => {
+    if (!missingDays.length) return "";
+    const out = [];
+    let runStart = missingDays[0], prev = missingDays[0];
+    const push = () => {
+      const a = dayKey(runStart).slice(5), b = dayKey(prev).slice(5);
+      out.push(a === b ? a : `${a}~${b}`);
+    };
+    missingDays.slice(1).forEach(d => {
+      if (d - prev === 86400000) { prev = d; return; }
+      push();
+      runStart = d; prev = d;
+    });
+    push();
+    return out.join("、");
+  })();
+  const hasGap = missingDays.length > 0;
+
+  // 按天视图：日期倒序，天内再按项目分组（日报的口径）
+  const dayBuckets = {};
+  entries.forEach(e => { (dayBuckets[dayKey(e.at)] ||= []).push(e); });
+  const dayOrder = Object.keys(dayBuckets).sort().reverse();
+
+  const lineHtml = (e) =>
+    `<div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}"><span class="s">${esc(e.summary)}</span><span class="rw">${esc(HOSTS[e.actor].label)}</span></div>${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}`;
+
+  let md = `# 工作报告 · ${rangeLabel}\n\n`;
+  if (mode === "day") {
+    dayOrder.forEach(d => {
+      const kept = dayBuckets[d].filter(e => !rq || e.proj.name.toLowerCase().includes(rq));
+      if (!kept.length) return;
+      md += `## ${d}\n`;
+      kept.forEach(e => { md += `- **${e.proj.name}** [${HOSTS[e.actor].label}] ${e.summary}\n`; });
+      md += `\n`;
+    });
+  } else {
+    shownGroups.forEach(g => {
+      md += `## ${g.p.name}${g.p.stage ? " · " + g.p.stage : ""}\n`;
+      const byDay = {};
+      g.logs.forEach(l => { (byDay[dayKey(l.at)] ||= []).push(l); });
+      Object.keys(byDay).sort().reverse().forEach(d => {
+        md += `### ${d.slice(5)}\n`;
+        byDay[d].forEach(l => { md += `- [${HOSTS[l.actor].label}] ${l.summary}\n`; });
+      });
+      const bl = blockers(g.p);
+      if (bl.length) md += `- 未闭合阻塞：${bl[0]}\n`;
+      const nx = nextOf(g.p);
+      if (nx) md += `- 下一步：${nx.text}\n`;
+      md += `\n`;
+    });
+  }
+  md += hasGap
+    ? `> 覆盖缺口：${missingLabel} 没有任何记录（不等于那几天没工作）。\n`
+    : `> 这个区间每天都有记录。\n`;
+
+  const projectView = shownGroups.map(g => `
+    <div class="byproj">
+      <h4>${esc(g.p.name)} <span class="pstage">${esc(g.p.stage)}</span>
+        ${blockers(g.p).length ? `<span class="chip danger">阻塞 ${blockers(g.p).length}</span>` : ""}</h4>
+      ${(() => {
+        const byDay = {};
+        g.logs.forEach(l => { (byDay[dayKey(l.at)] ||= []).push(l); });
+        return Object.keys(byDay).sort().reverse().map(d => `
+          <div class="rday"><div class="d">${d.slice(5)}</div><div class="c">
+            ${byDay[d].map(lineHtml).join("")}
+          </div></div>`).join("");
+      })()}
+    </div>`).join("");
+
+  // 按天视图：一条时间线，日期只在当天第一条出现。30 天时这样才读得动。
+  const dayRows = [];
+  dayOrder.forEach(d => {
+    const kept = dayBuckets[d].filter(e => !rq || e.proj.name.toLowerCase().includes(rq));
+    kept.forEach((e, i) => {
+      dayRows.push(`
+        <div class="rday"><div class="d">${i === 0 ? d.slice(5) : ""}</div><div class="c">
+          <div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}">
+            <span class="pjn">${esc(e.proj.name)}</span>
+            <span class="s">${esc(e.summary)}</span>
+            <span class="rw">${esc(HOSTS[e.actor].label)}</span>
+          </div>
+          ${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}
+        </div></div>`);
+    });
+  });
+  const dayView = dayRows.join("");
+
+  $("#view").innerHTML = `
+    <div class="top">
+      <div><h1>报告</h1><div class="sub">从日志直接聚合，不调模型 · <b>${entries.length}</b> 条记录 / <b>${groups.length}</b> 个项目</div></div>
+    </div>
+    <div class="toolbar">
+      <div class="seg" id="range">${ranges.map((r,i)=>`<button class="${i===idx?"on":""}" data-r="${i}">${r.label}</button>`).join("")}</div>
+      <div class="seg" id="rmode">
+        <button class="${mode==="project"?"on":""}" data-m="project">按项目</button>
+        <button class="${mode==="day"?"on":""}" data-m="day">按天</button>
+      </div>
+      <div class="search" id="repFilter"><span>⌕</span><input id="rq" placeholder="筛项目名"></div>
+      <div class="search" style="cursor:default"><span>⌗</span><span style="color:var(--ink2)">${rangeLabel}</span></div>
+    </div>
+    <div class="repgrid">
+      <section class="panel ${mode==="day" ? "byday" : ""}">
+        ${hasGap && entries.length ? `<div class="gap">${missingLabel} 没有记录。空白不是"没工作"，是"没写"——报表面板不会替你说谎。</div>` : ""}
+        ${entries.length
+          ? ((rq && shownGroups.length === 0 && mode === "project")
+              ? `<div style="padding:26px 20px;text-align:center;color:var(--ink3);font-size:13px">没有项目名匹配「${esc(rq)}」。</div>`
+              : (mode === "day" ? dayView : projectView))
+          : `<div style="padding:30px 20px;text-align:center;color:var(--ink3);font-size:13px;line-height:1.8">这个区间没有任何记录。<br><span style="font-size:12px">不是"没工作"，是"没写"。</span></div>`}
+      </section>
+      <section class="panel">
+        <div class="copybar"><h3 style="padding:0;border:0">Markdown · 可直接贴走</h3>
+          <button class="btn" id="btnCopy">复制</button></div>
+        <div class="md" id="md">${esc(md)}</div>
+      </section>
+    </div>`;
+  document.querySelectorAll("#range button").forEach(b => b.onclick = () => { window.__range = +b.dataset.r; render(); });
+  const rqEl = $("#rq");
+  if (rqEl) {
+    rqEl.value = window.__reportQ || "";
+    rqEl.oninput = (e) => { window.__reportQ = e.target.value; window.__rqFocus = true; render(); };
+    rqEl.onblur = () => { window.__rqFocus = false; };
+    if (window.__rqFocus) {
+      rqEl.focus();
+      const n = rqEl.value.length;
+      try { rqEl.setSelectionRange(n, n); } catch (_) {}
+    }
+  }
+  document.querySelectorAll("#rmode button").forEach(b => b.onclick = () => { window.__reportMode = b.dataset.m; render(); });
+  document.querySelectorAll("[data-goto]").forEach(el => el.onclick = () => { location.hash = el.dataset.goto; });
+  $("#btnCopy").onclick = () => navigator.clipboard?.writeText(md)
+    .then(() => toast("已复制 markdown"), () => toast("复制失败：请在右侧手动选择"));
+}
+
+async function viewSettings() {
+  const hashAtStart = location.hash;
+  let info = null;
+  let err = null;
+  if (LIVE.on) {
+    try { info = await api("/api/service"); } catch (e) { err = e.message; }
+  }
+  if (location.hash !== hashAtStart) return;
+
+  const cli = `graph-memory-cli task log --id <task-id> --summary "做了什么" --actor claude-code --state doing --next "下一步"`;
+  const cliShort = `graph-memory-cli task log --id <task-id> --summary "…" --actor <tool>`;
+  const cards = [
+    {
+      title: "服务",
+      lines: LIVE.on
+        ? [
+            ["地址", info?.api_url || location.origin],
+            ["数据目录", info?.data_dir || err || "接口没有返回"],
+            ["实例", info?.instance_id ? info.instance_id.slice(0, 8) + "…" : "—"],
+            ["模式", info?.mode || "—"]
+          ]
+        : [["状态", "演示数据。用 --web-root web 启动服务，再从 http://127.0.0.1:端口/ 打开"]]
+    },
+    {
+      title: "让 AI 工具写状态",
+      lines: [
+        ["命令", cliShort],
+        ["说明", "人和 AI 走同一个 task_log：一句事实 + 一个状态 + 一句下一步。不写批量、不改历史。"]
+      ],
+      action: { label: "复制完整命令", value: cli }
+    },
+    {
+      title: "显示密度",
+      lines: [["说明", "紧凑适合项目多、只想扫下一步；舒适适合慢慢读。设置只存本机浏览器"]],
+      seg: { options: [["comfortable", "舒适"], ["compact", "紧凑"]], value: DENSITY }
+    },
+    {
+      title: "数据边界",
+      lines: [
+        ["监听", "只监听 127.0.0.1；带 Origin 的跨源请求会被拒绝"],
+        ["任务库", "tasks-v2.db，与 v1 记忆库并列，互不影响"],
+        ["备份", "v2 还没有备份格式（S5 待做）—— 这条不藏"]
+      ]
+    }
+  ];
+
+  const tidy = (v) => String(v || "").replace(/^\\\\\?\\/, "");
+  $("#view").innerHTML = `
+    <div class="top"><div><h1>设置</h1><div class="sub">只放会影响"状态可不可信"的信息</div></div></div>
+    <div class="rows">
+      ${cards.map(c => `
+        <article class="prow settings" style="cursor:default">
+          <div class="spine"></div>
+          <div class="pbody">
+            <div class="ptop"><span class="pname">${esc(c.title)}</span></div>
+            ${c.lines.map(([k, v]) => `
+              <div class="kv2"><span class="k">${esc(k)}</span><span class="v">${esc(tidy(v))}</span></div>`).join("")}
+            ${c.action ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+              <button class="btn" data-copy="${esc(c.action.value)}">${esc(c.action.label)}</button></div>` : ""}
+            ${c.seg ? `<div class="seg" style="margin-top:10px">${c.seg.options.map(([v, label]) =>
+              `<button data-den="${v}" class="${c.seg.value === v ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
+          </div>
+        </article>`).join("")}
+    </div>`;
+  document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () =>
+    navigator.clipboard.writeText(b.dataset.copy)
+      .then(() => toast("已复制"), () => toast("复制失败")));
+  document.querySelectorAll("[data-den]").forEach(b => b.onclick = () => {
+    setDensity(b.dataset.den);
+    render();
+  });
+}
+
+/* ----------------------------------------------------------- record flow */
+/* ------------------------------------------------------------------ 表单弹窗
+   替代 prompt()：字段明确、就地校验、失败原因留在弹窗里而不是一个一闪而过的提示。 */
+/* 显示密度是使用者的偏好，不是开发开关：存进 localStorage，设置页可切换。 */
+let DENSITY = "comfortable";
+function setDensity(value) {
+  DENSITY = value === "compact" ? "compact" : "comfortable";
+  try { localStorage.setItem("tc.density", DENSITY); } catch (_) {}
+  document.body.classList.toggle("compact", DENSITY === "compact");
+}
+
+/* 服务端错误保持英文（对 MCP/CLI 稳定可判），界面负责翻译成人话。
+   未命中规则的原文照旧显示，不做"出了点问题"这种糊弄。 */
+const ERROR_HINTS = [
+  [/project name "(.+?)" already exists as (\S+)/, (m) => `已经有一个叫「${m[1]}」的项目了`],
+  [/folder (\S+) is already a workspace of (.+?) \((\S+)\)/, (m) => `这个文件夹已经属于「${m[2]}」`],
+  [/path is required/, () => "要填文件夹路径"],
+  [/workspace path must not be blank/, () => "工作区路径不能为空"],
+  [/goal is required/, () => "任务必须有目标——没有目标的任务只是一条笔记"],
+  [/title is required/, () => "任务要有标题"],
+  [/summary is required/, () => "先写一句这次实际做了什么"],
+  [/actor is required/, () => "缺少 actor"],
+  [/state=done requires every completion criterion/, () => "完成条件还没勾完，不能标完成"],
+  [/state=blocked requires at least one blocker/, () => "选了阻塞就要写清卡在哪"],
+  [/version conflict on \S+: expected \d+, current (\d+)/, (m) => `这条已被别处改过（当前版本 ${m[1]}），刷新后再试`],
+  [/folder does not exist: (.+)/, (m) => `文件夹不存在：${m[1]}`],
+  [/only folders bound to this project can be opened/, () => "只能打开这个项目已绑定的文件夹"],
+  [/this project has no workspace to open/, () => "这个项目还没绑定工作区"],
+];
+function friendlyError(message) {
+  const text = String(message || "");
+  for (const [pattern, build] of ERROR_HINTS) {
+    const hit = text.match(pattern);
+    if (hit) return build(hit);
+  }
+  return text;
+}
+
+function formDialog({ title, hint, fields, submitLabel = "保存", onSubmit }) {
+  const body = fields.map(f => {
+    const lab = `<label>${esc(f.label)}${f.required ? ' <span class="req">必填</span>' : ""}</label>`;
+    if (f.type === "textarea") {
+      return `<div class="field">${lab}<textarea data-f="${f.name}" rows="${f.rows || 3}" placeholder="${esc(f.placeholder || "")}">${esc(f.value || "")}</textarea>${f.hint ? `<div class="fhint">${esc(f.hint)}</div>` : ""}</div>`;
+    }
+    if (f.type === "segments") {
+      return `<div class="field">${lab}<div class="seg" data-seg="${f.name}">${f.options.map(o =>
+        `<button type="button" data-v="${esc(o)}" class="${(f.value || f.options[0]) === o ? "on" : ""}">${esc(o)}</button>`).join("")}</div></div>`;
+    }
+    return `<div class="field">${lab}<input data-f="${f.name}" value="${esc(f.value || "")}" placeholder="${esc(f.placeholder || "")}">${f.hint ? `<div class="fhint">${esc(f.hint)}</div>` : ""}</div>`;
+  }).join("");
+
+  $("#dialog").innerHTML = `
+    <header><b>${esc(title)}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">${body}<div class="formerr" id="formErr"></div></div>
+    <footer><div class="hint">${esc(hint || "")}</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>取消</button>
+        <button class="btn primary" id="formGo">${esc(submitLabel)}</button>
+      </div></footer>`;
+  $("#modal").classList.add("on");
+
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  document.querySelectorAll("#dialog .seg button").forEach(b => b.onclick = () => {
+    b.parentElement.querySelectorAll("button").forEach(x => x.classList.remove("on"));
+    b.classList.add("on");
+  });
+
+  const collect = () => {
+    const out = {};
+    fields.forEach(f => {
+      if (f.type === "segments") {
+        out[f.name] = document.querySelector(`#dialog .seg[data-seg="${f.name}"] button.on`)?.dataset.v || f.options[0];
+      } else {
+        out[f.name] = (document.querySelector(`#dialog [data-f="${f.name}"]`).value || "").trim();
+      }
+    });
+    return out;
+  };
+  const fail = (msg) => {
+    const box = $("#formErr");
+    box.textContent = msg;
+    box.classList.add("on");
+  };
+  const go = async () => {
+    const values = collect();
+    const missing = fields.find(f => f.required && !values[f.name]);
+    if (missing) { fail(`「${missing.label}」不能为空`); return; }
+    const btn = $("#formGo");
+    btn.disabled = true;
+    btn.textContent = "保存中…";
+    try {
+      await onSubmit(values);
+      closeModal();
+    } catch (e) {
+      fail(friendlyError(e.message || String(e)));
+      btn.disabled = false;
+      btn.textContent = submitLabel;
+    }
+  };
+  $("#formGo").onclick = go;
+  document.querySelectorAll("#dialog input").forEach(el =>
+    el.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); go(); } }));
+  document.querySelectorAll("#dialog textarea").forEach(el =>
+    el.addEventListener("keydown", ev => {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); go(); }
+    }));
+  setTimeout(() => document.querySelector("#dialog [data-f]")?.focus(), 30);
+}
+
+/* 接力：先把弹窗打开，再异步尝试复制。
+   曾经先 await clipboard.writeText 再开弹窗——在拿不到剪贴板权限的上下文里那个 Promise
+   既不 resolve 也不 reject，结果点了「接力」永远没反应。 */
+function showHandoff(h) {
+  $("#dialog").innerHTML = `
+    <header><b>接力：${esc(h.project.name)}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <div class="fhint" id="hoHint">正在复制到剪贴板…</div>
+      <pre class="md" style="max-height:280px">${esc(h.markdown)}</pre>
+      <div class="formerr" id="hoErr"></div>
+    </div>
+    <footer>
+      <div class="hint">${h.workspace ? "工作区：" + esc(h.workspace) : "这个项目还没绑工作区，只能复制摘要"}</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>关闭</button>
+        <button class="btn" id="hoCopy">复制摘要</button>
+        ${h.workspace ? `<button class="btn primary" id="hoOpen">在资源管理器打开</button>` : ""}
+      </div>
+    </footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+
+  const setHint = (text) => { const el = $("#hoHint"); if (el) el.textContent = text; };
+  const copyText = () => {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return Promise.reject(new Error("no clipboard"));
+    return navigator.clipboard.writeText(h.markdown);
+  };
+  copyText()
+    .then(() => setHint("续接摘要已复制到剪贴板，可以直接粘进任何 AI 工具。"))
+    .catch(() => setHint("没拿到剪贴板权限：请手动选择下面这段复制。"));
+
+  $("#hoCopy").onclick = () => copyText()
+    .then(() => { setHint("已复制。"); toast("已复制"); }, () => setHint("复制失败，请手动选择。"));
+  const op = $("#hoOpen");
+  if (op) op.onclick = async () => {
+    op.disabled = true;
+    try {
+      await api("/api/v2/open-folder", { project_id: h.project.id });
+      toast("已在资源管理器打开");
+      closeModal();
+    } catch (e) {
+      const box = $("#hoErr");
+      box.textContent = "打开失败：" + friendlyError(e.message);
+      box.classList.add("on");
+      op.disabled = false;
+    }
+  };
+}
+
+const TASK_STAGES = ["设计", "实现", "验证", "发布"];
+
+/* 任务写错了要能改。状态不在这里改——那要走「记录状态」，才会留下一条日志。 */
+function openEditTask(p, t) {
+  if (!LIVE.on) { toast("演示模式：编辑任务需要连上服务"); return; }
+  formDialog({
+    title: "编辑任务",
+    hint: "状态请用「记录状态」改，那样会留下一条可追溯的日志",
+    fields: [
+      { name: "title", label: "标题", required: true, value: t.title },
+      { name: "goal", label: "目标", required: true, type: "textarea", rows: 2, value: t.goal },
+      { name: "stage", label: "阶段", type: "segments", options: TASK_STAGES,
+        value: TASK_STAGES.includes(t.stage) ? t.stage : TASK_STAGES[0] },
+      { name: "criteria", label: "完成条件", type: "textarea", rows: 4,
+        value: t.criteria.map(c => c.text).join("\n"),
+        hint: "一行一条；文字没变的条件保留原来的勾选状态" }
+    ],
+    submitLabel: "保存",
+    onSubmit: async (v) => {
+      const criteria = v.criteria.split("\n").map(s => s.trim()).filter(Boolean).map(text => {
+        const old = t.criteria.find(c => c.text === text);
+        return { text, done: old ? old.done : false };
+      });
+      await api("/api/v2/tasks", {
+        task_id: t.id,
+        expected_version: t.version,
+        title: v.title,
+        goal: v.goal,
+        stage: v.stage,
+        done_criteria: criteria
+      });
+      toast("已保存");
+      await refresh();
+    }
+  });
+}
+
+/* 走廊里点「接力」：先生成摘要再复制，失败照实说。 */
+async function rowHandoff(projectId) {
+  if (!LIVE.on) { toast("演示模式：接力需要连上服务"); return; }
+  const proj = PROJECTS.find(x => x.id === projectId);
+  if (!proj) return;
+  try {
+    const h = await api("/api/v2/handoff", { project_id: proj.id });
+    showHandoff(h);
+  } catch (err) {
+    toast("生成续接摘要失败：" + friendlyError(err.message));
+  }
+}
+
+/* 把接入文件写进项目目录：调用 /api/v2/projects/adopt，把每个文件的处理结果摊开给人看。 */
+async function openAdopt(p) {
+  if (!LIVE.on) { toast("演示模式：接入文件需要连上服务"); return; }
+  try {
+    const res = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin });
+    showAdoptResult(p, res);
+  } catch (e) {
+    toast("生成接入文件失败：" + friendlyError(e.message));
+  }
+}
+
+function showAdoptResult(p, res) {
+  const actions = res.actions || [];
+  const rows = actions.map(a => {
+    const statusText = {
+      created: "新建", appended: "追加", exists: "已存在（未改动）",
+      skipped: "跳过", failed: "失败"
+    }[a.status] || a.status;
+    const detail = a.reason && a.reason !== statusText ? ` · ${esc(a.reason)}` : "";
+    return `<div class="kv2"><span class="k">${esc(a.file || "—")}</span>
+      <span class="v">${esc(statusText)}${detail}</span></div>`;
+  }).join("");
+  const snippet = actions.find(a => a.snippet && a.snippet.mcpServers);
+  $("#dialog").innerHTML = `
+    <header><b>接入 AI 工具 · ${esc(p.name)}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <div class="fhint">写进项目的每个工作区。已有文件只追加带标记的一段，不会覆盖你原来的内容。</div>
+      ${rows || `<div style="color:var(--ink3);font-size:12.5px">这个项目还没有绑定工作区，先绑一个文件夹。</div>`}
+      ${snippet ? `<div class="fhint">项目里已有 <code>.mcp.json</code>，没有改动。需要合并这段：</div>
+        <pre class="md" style="max-height:220px">${esc(JSON.stringify(snippet.snippet, null, 2))}</pre>` : ""}
+      <div class="fhint">下一步：在宿主里重载 MCP，让它读一下项目里的 <code>AGENTS.md</code> / <code>CLAUDE.md</code>。</div>
+    </div>
+    <footer><div class="hint">幂等：再点一次只会把已写过的报成"已存在"。</div>
+      <div style="display:flex;gap:8px"><button class="btn" data-close>关闭</button></div></footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+}
+
+function openNewProject() {
+  if (!LIVE.on) { toast("演示模式：建项目需要连上服务（用 --web-root 启动，走 http 打开）"); return; }
+  formDialog({
+    title: "建一个项目",
+    hint: "工作区可留空，之后在项目页再绑",
+    fields: [
+      { name: "name", label: "项目名", required: true, placeholder: "例如：任务中心" },
+      { name: "path", label: "主工作区", placeholder: "E:\\workspace\\my-project", hint: "一个项目可以绑多个文件夹；这里先填主目录即可" }
+    ],
+    submitLabel: "建项目",
+    onSubmit: async (v) => {
+      await api("/api/v2/projects", {
+        name: v.name,
+        workspaces: v.path ? [{ path: v.path, role: "main" }] : []
+      });
+      toast("已创建 " + v.name);
+      await refresh();
+    }
+  });
+}
+
+/* 记录状态时最该先看到的是"卡住的"和"在做的"，不是按创建顺序排的任务列表。
+   选项前面带状态，选的时候不用回忆哪条是哪条。 */
+const TASK_RANK = { blocked: 0, doing: 1, todo: 2, done: 3, abandoned: 4 };
+const pickableTasks = (p) => p.tasks
+  .slice()
+  .sort((a, b) => (TASK_RANK[a.state] ?? 9) - (TASK_RANK[b.state] ?? 9));
+
+function openRecord(pid, tid) {
+  // 从项目页按 R 时要落到这个项目，而不是永远落到第一个项目。
+  const p = P(pid) || P(currentProjectId()) || PROJECTS.find(x => !x.dormant) || PROJECTS[0];
+  let task = p.tasks.find(t=>t.id===tid) || pickableTasks(p)[0] || p.tasks[0];
+  if (!task && LIVE.on) {
+    toast("这个项目还没有任务：先在项目页点「＋ 新建任务」");
+    return;
+  }
+  if (!task) {
+    task = { id: p.id+"-t1", title:"未命名任务", stage:"设计", state:"doing",
+             goal:"（还没写目标：这件事为什么值得做）", next:"（还没写下一步）", criteria:[], logs:[] };
+    p.tasks.push(task);
+  }
+  $("#dialog").innerHTML = `
+    <header><b>记录项目状态</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <div class="field"><label>项目 / 任务${p.tasks.length > 8 ? ` <span class="req">共 ${p.tasks.length} 个，按状态排列</span>` : ""}</label>
+        <select id="rTask">
+          ${pickableTasks(p).map(t=>`<option value="${t.id}" ${task&&t.id===task.id?"selected":""}>${STATE_LABEL[t.state] || t.state} · ${esc(t.title)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="field"><label>这次实际做了什么（一句事实，不是计划）</label>
+        <textarea id="rSum" placeholder="例如：把三张表的 DDL 写完了，备份白名单还没动"></textarea></div>
+      <div class="field"><label>状态</label>
+        <div class="seg" id="rState">
+          <button class="on" data-s="doing">进行中</button>
+          <button data-s="blocked">阻塞</button>
+          <button data-s="done">完成</button>
+          <button data-s="abandoned">放弃</button>
+        </div></div>
+      <div class="field" id="rBlockWrap" style="display:none"><label>卡在哪 <span class="req">阻塞必填</span></label>
+        <input id="rBlock" placeholder="因为什么、缺什么、在等谁"></div>
+      <div class="field"><label>下一步（写成具体动作，下一会话能直接执行）</label>
+        <input id="rNext" placeholder="例如：改 snapshot 白名单，跑一次 export→verify→restore"></div>
+      <div class="fhint" id="rCritHint" style="display:none"></div>
+      <div class="formerr" id="rErr"></div>
+      <details class="adv"><summary>查看 AI 实际发出的调用（同一个接口，人不特殊）</summary>
+        <div class="callprev" id="rPrev"></div></details>
+    </div>
+    <footer>
+      <div class="hint">写入带 actor 与时间；不覆盖历史，只追加。</div>
+      <div style="display:flex;gap:8px"><button class="btn" data-close>取消</button>
+        <button class="btn primary" id="rGo">写入</button></div>
+    </footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+
+  // 状态一变就把后果说清楚：阻塞必须先写清卡在哪，完成前得勾完条件。
+  const syncState = () => {
+    const s = $("#rState .on").dataset.s;
+    $("#rBlockWrap").style.display = s === "blocked" ? "" : "none";
+    const hint = $("#rCritHint");
+    const left = (task.criteria || []).filter(c => !c.done);
+    if (s === "done" && left.length) {
+      hint.style.display = "";
+      hint.style.color = "var(--warn)";
+      hint.textContent = `还有 ${left.length} 条完成条件没勾：${left.map(c => c.text).join("、")}。服务端会拒绝直接标完成。`;
+    } else {
+      hint.style.display = "none";
+    }
+  };
+  const upd = () => {
+    const s = $("#rState .on").dataset.s;
+    const blockLine = s === "blocked"
+      ? `,\n            "blockers": ["${$("#rBlock").value.slice(0,20)}…"]` : "";
+    $("#rPrev").textContent =
+`{ "tool": "task_log",
+  "args": { "task_id": "${$("#rTask").value}",
+            "summary": "${$("#rSum").value.slice(0,26)}…",
+            "state": "${s}"${blockLine},
+            "next_step": "${$("#rNext").value.slice(0,20)}…" } }`;
+  };
+  document.querySelectorAll("#rState button").forEach(b=>b.onclick=()=>{
+    document.querySelectorAll("#rState button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on");
+    syncState(); upd();
+    if (b.dataset.s === "blocked") $("#rBlock").focus();
+  });
+  ["rSum","rNext","rBlock"].forEach(id => { const el = $("#"+id); if (el) el.oninput = upd; });
+  ["rSum","rNext","rBlock"].forEach(id => { const el = $("#"+id); if (el) el.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey || el.tagName !== "TEXTAREA")) { ev.preventDefault(); $("#rGo").click(); }
+  }); });
+  $("#rTask").onchange = () => {
+    task = p.tasks.find(x => x.id === $("#rTask").value) || task;
+    syncState(); upd();
+  };
+  syncState(); upd();
+  // 按 R 打开后直接能打字：焦点落在"这次做了什么"，省掉一串 Tab。
+  setTimeout(() => { const el = $("#rSum"); if (el) el.focus(); }, 30);
+
+  const showErr = (msg) => { const box = $("#rErr"); box.textContent = friendlyError(msg); box.classList.add("on"); };
+  $("#rGo").onclick = async () => {
+    const t = p.tasks.find(x=>x.id===$("#rTask").value);
+    const state = $("#rState .on").dataset.s;
+    const sum = $("#rSum").value.trim();
+    const next = $("#rNext").value.trim();
+    const blocker = $("#rBlock") ? $("#rBlock").value.trim() : "";
+    $("#rErr").classList.remove("on");
+    if (!sum) { showErr("先写一句这次实际做了什么——一句事实就够"); return; }
+    if (state === "blocked" && !blocker) { showErr("选了阻塞，就必须说清卡在哪"); return; }
+    const btn = $("#rGo");
+    btn.disabled = true;
+    btn.textContent = "写入中…";
+    if (LIVE.on) {
+      try {
+        await api("/api/v2/log", {
+          task_id: t.id, summary: sum, actor: "human", state,
+          next_step: next || undefined,
+          blockers: state === "blocked" ? [blocker] : undefined,
+          event_id: "ui:" + t.id + ":" + Date.now()
+        });
+        closeModal();
+        toast("已记录 · actor: 我");
+        await refresh();
+      } catch (e) {
+        showErr("写入被拒：" + e.message);
+        btn.disabled = false;
+        btn.textContent = "写入";
+      }
+      return;
+    }
+    t.logs.unshift({ at:new Date(), actor:"human", summary:sum, next:next });
+    t.state = state;
+    if (next) t.next = next;
+    t.blockers = state === "blocked" ? [blocker] : [];
+    closeModal();
+    toast("已记录 · 演示数据 · " + p.name);
+    cursor = Math.max(0, PROJECTS.filter(x=>!x.dormant).findIndex(x=>x.id===p.id));
+    render();
+  };
+}
+function closeModal(){ $("#modal").classList.remove("on"); }
+$("#modal").onclick = (e) => {
+  if (e.target.id !== "modal") return;
+  // 正在提交时点背景不关闭：否则写进去了但弹窗没了，用户以为没成功又写一遍。
+  if (document.querySelector("#dialog [disabled]")) return;
+  closeModal();
+};
+
+let toastTimer;
+function toast(msg) {
+  const el = $("#toast");
+  el.textContent = msg; el.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>el.classList.remove("on"), 2200);
+}
+
+/* -------------------------------------------------------------- keyboard */
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if ($("#modal").classList.contains("on")) return closeModal();
+    if (location.hash.startsWith("#/p/")) { location.hash = "#/"; return; }
+  }
+  if (e.target.matches("input,textarea,select")) return;
+  if (e.key === "/") { e.preventDefault(); location.hash = "#/"; setTimeout(()=>{$("#q")&&$("#q").focus();},0); return; }
+  if (e.key === "r" || e.key === "R") { e.preventDefault(); openRecord(); return; }
+  if (location.hash && location.hash !== "#/" ) return;
+  const rows = document.querySelectorAll(".prow");
+  if (e.key === "j" || e.key === "k") {
+    if (!rows.length) return;
+    e.preventDefault();
+    cursor = Math.max(0, Math.min(rows.length-1, cursor + (e.key==="j"?1:-1)));
+    window.__cursorActive = true;
+    render();
+  }
+  if (e.key === "Enter" && rows[cursor]) location.hash = "#/p/" + rows[cursor].dataset.id;
+  if (/^[1-9]$/.test(e.key)) {
+    const p = PROJECTS.filter(x=>!x.dormant)[+e.key-1];
+    if (p) location.hash = "#/p/" + p.id;
+  }
+});
+
+/* URL 参数在**每次**路由变化时都重新读：粘一条带参数的链接进来也得生效，
+   不能只在首次加载时读一次。 */
+function applyUrlParams() {
+  const qp = new URLSearchParams((location.hash.split("?")[1] || ""));
+  if (qp.get("density") === "full") window.__density = "full";
+  if (qp.get("empty") === "1") demoEmpty = true;
+  if (qp.get("mode") === "day") window.__reportMode = "day";
+  if (qp.get("range") !== null && qp.get("range") !== "") window.__range = +qp.get("range");
+}
+applyUrlParams();
+window.addEventListener("hashchange", () => { applyUrlParams(); render(); });
+
+/* 验证钩子：打开 `#/?selftest=1` 时，页面自己通过 /api/v2/log 写一条，用来证明
+   "界面 → 接口 → 库" 这条链路真的通（不是只有读通）。只在原型里存在。 */
+async function selfTest() {
+  const p = PROJECTS.find(x => !x.dormant && x.tasks.length);
+  if (!p) { toast("自检跳过：没有可写的任务"); return; }
+  const t = p.tasks[0];
+  try {
+    await api("/api/v2/log", {
+      task_id: t.id,
+      summary: "界面自检：这条是页面自己通过 /api/v2/log 写进去的",
+      actor: "human",
+      state: "doing",
+      next_step: "确认走廊刷出了这一条",
+      event_id: "selftest:" + Date.now()
+    });
+    toast("界面写入成功 · 已落库");
+    await refresh();
+  } catch (e) {
+    toast("界面写入失败：" + e.message);
+  }
+}
+
+/* 启动：同源托管（http/https）时读真实数据，双击打开时退回演示数据。 */
+async function boot() {
+  let saved = "comfortable";
+  try { saved = localStorage.getItem("tc.density") || "comfortable"; } catch (_) {}
+  const startQp = new URLSearchParams((location.hash.split("?")[1] || ""));
+  setDensity(startQp.get("density") === "compact" ? "compact" : saved);
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    try {
+      const fresh = await loadLive();
+      T0 = new Date();
+      PROJECTS.splice(0, PROJECTS.length, ...fresh);
+      NOTES.splice(0, NOTES.length);
+      LIVE.on = true;
+      LIVE.updatedAt = new Date();
+    } catch (e) {
+      LIVE.error = e.message;
+    }
+  }
+  render();
+  // 自动同步：30 秒一轮，切回窗口/标签页时立即补一次
+  setInterval(() => maybeAutoRefresh(false), 30000);
+  window.addEventListener("focus", () => maybeAutoRefresh(true));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) maybeAutoRefresh(true); });
+  const qp = new URLSearchParams((location.hash.split("?")[1] || ""));
+  if (qp.get("selftest") === "1" && LIVE.on) await selfTest();
+}
+boot();

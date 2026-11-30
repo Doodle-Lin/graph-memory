@@ -34,6 +34,7 @@ and says 项目待确认 in its own text instead of guessing.
 
 Other commands:
   projects             List project ids so nothing has to be guessed.
+  task <add|log|ls>    Task center (v2): projects, work items, append-only logs.
   adopt --host <name>  Print the MCP config, the agent rules and the hook command for that host.
 ";
 
@@ -49,6 +50,32 @@ graph-memory-cli projects
 
 Lists every project with its id, its work directory (or why it has none) and whether it is the
 inbox. Agents call this instead of guessing a project id.
+";
+
+const TASK_HELP: &str = "\
+graph-memory-cli task <add|log|ls> [...]
+
+The task center (v2): projects own folders, a project owns work items, a work item accumulates
+append-only logs. This is not the memory log; use `graph-memory-cli log` for that.
+
+  task add --project <id> --title <text> --goal <text> [--stage <text>] [--next <text>]
+           [--criteria \"first;second\"] [--state todo|doing|blocked|done] [--json]
+
+  task log --id <task-id> --summary <text> [--actor <name>] [--state <state>] [--next <text>]
+           [--blockers \"a;b\"] [--event <id>] [--json]
+
+      This is the one call behind \"记录项目状态\": one fact, one state, one next step.
+      Retrying with the same --event never writes twice.
+
+  task ls [--project <id>] [--state <state>] [--json]
+
+  task adopt --project <id> [--dry-run]
+      把接入文件落到项目的每个工作区：AGENTS.md / CLAUDE.md 追加带标记的一段（已写过就跳过）、
+      没有 .mcp.json 时新建（已存在则只打印需要手动合并的片段）。
+
+Honesty rules enforced by the service (and therefore by this CLI):
+  state=done     requires every completion criterion to be checked, else refused;
+  state=blocked  requires at least one blocker, else refused.
 ";
 
 const ADOPT_HELP: &str = "\
@@ -104,6 +131,7 @@ fn run(args: &[String]) -> Result<i32, (i32, String)> {
         "projects" => projects_command(&args[1..]),
         "board" => board_command(&args[1..]),
         "adopt" => adopt_command(&args[1..]),
+        "task" => task_command(&args[1..]),
         "--help" | "-h" | "help" => {
             print!("{HELP}");
             Ok(0)
@@ -590,4 +618,264 @@ fn resolve_project(
         Some(id) if !id.is_empty() => Ok((id.to_string(), false)),
         _ => inbox(),
     }
+}
+
+// ---------------------------------------------------------------- task center (v2)
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == name {
+            let value = args[i + 1].clone();
+            // `--project --title x` must not silently pass "--title" as the id; a missing value is
+            // a missing value, and the caller prints which flag it needs.
+            if value.starts_with("--") {
+                return None;
+            }
+            return Some(value);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn repeated(args: &[String], name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == name {
+            out.push(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn has(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// `--criteria "a;b"` or the flag twice → one list.
+fn split_list(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|v| v.split(';'))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn post_v2(base: &str, path: &str, body: Value) -> Result<Value, (i32, String)> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| (3, transport_error(&e)))?;
+    let response = client
+        .post(format!("{base}{path}"))
+        .json(&body)
+        .send()
+        .map_err(|e| (3, format!("task service unavailable: {e}")))?;
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    if status.is_success() {
+        serde_json::from_str(&text).map_err(|e| (3, format!("service returned non-JSON: {e}")))
+    } else {
+        Err((4, format!("service refused ({status}): {}", text.trim())))
+    }
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or("")
+}
+
+fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
+    let Some(sub) = args.first() else {
+        print!("{TASK_HELP}");
+        return Ok(2);
+    };
+    match sub.as_str() {
+        "--help" | "-h" | "help" => {
+            print!("{TASK_HELP}");
+            Ok(0)
+        }
+        "add" => task_add(&args[1..]),
+        "log" => task_log(&args[1..]),
+        "ls" | "list" => task_ls(&args[1..]),
+        "adopt" => task_adopt(&args[1..]),
+        other => Err((
+            2,
+            format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),
+        )),
+    }
+}
+
+fn task_add(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let mut body = json!({
+        "project_id": flag(args, "--project").ok_or((2, "task add needs --project".to_string()))?,
+        "title": flag(args, "--title").ok_or((2, "task add needs --title".to_string()))?,
+        "goal": flag(args, "--goal")
+            .ok_or((2, "task add needs --goal: a task without a reason to exist is a note".to_string()))?,
+    });
+    if let Some(stage) = flag(args, "--stage") {
+        body["stage"] = json!(stage);
+    }
+    if let Some(next) = flag(args, "--next") {
+        body["next_step"] = json!(next);
+    }
+    if let Some(state) = flag(args, "--state") {
+        body["state"] = json!(state);
+    }
+    let criteria = split_list(&repeated(args, "--criteria"));
+    if !criteria.is_empty() {
+        body["done_criteria"] = json!(criteria
+            .iter()
+            .map(|text| json!({ "text": text }))
+            .collect::<Vec<_>>());
+    }
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let task = post_v2(&base, "/api/v2/tasks", body)?;
+    if has(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&task).unwrap_or_default());
+        return Ok(0);
+    }
+    println!("{}  {}", field(&task, "id"), field(&task, "title"));
+    println!("   状态 {} · 下一步：{}", field(&task, "state"), next_or_placeholder(&task));
+    let criteria = task["done_criteria"].as_array().cloned().unwrap_or_default();
+    for item in criteria {
+        println!("   [{}] {}", if item["done"].as_bool().unwrap_or(false) { "x" } else { " " }, field(&item, "text"));
+    }
+    Ok(0)
+}
+
+fn next_or_placeholder(task: &Value) -> String {
+    let next = field(task, "next_step");
+    if next.is_empty() {
+        "未记录（下一会话只能靠日志推断）".to_string()
+    } else {
+        next.to_string()
+    }
+}
+
+fn task_log(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let mut body = json!({
+        "task_id": flag(args, "--id").ok_or((2, "task log needs --id".to_string()))?,
+        "summary": flag(args, "--summary").ok_or((2, "task log needs --summary".to_string()))?,
+        "actor": flag(args, "--actor").unwrap_or_else(|| "cli".to_string()),
+    });
+    if let Some(state) = flag(args, "--state") {
+        body["state"] = json!(state);
+    }
+    if let Some(next) = flag(args, "--next") {
+        body["next_step"] = json!(next);
+    }
+    if let Some(event) = flag(args, "--event") {
+        body["event_id"] = json!(event);
+    }
+    let blockers = split_list(&repeated(args, "--blockers"));
+    if !blockers.is_empty() {
+        body["blockers"] = json!(blockers);
+    }
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let response = post_v2(&base, "/api/v2/log", body)?;
+    if has(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&response).unwrap_or_default());
+        return Ok(0);
+    }
+    let task = &response["task"];
+    println!("已记录 {} · 状态 {}", field(&response, "log_id"), field(task, "state"));
+    println!("   下一步：{}", next_or_placeholder(task));
+    for blocker in task["blockers"].as_array().cloned().unwrap_or_default() {
+        println!("   卡在：{}", blocker.as_str().unwrap_or(""));
+    }
+    Ok(0)
+}
+
+/// 把接入文件（AGENTS.md / CLAUDE.md / .mcp.json）落到项目的工作区里。
+/// 只追加不覆盖，重复运行靠标记跳过，`--dry-run` 只报告。
+fn task_adopt(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let project = flag(args, "--project").ok_or((2, "task adopt needs --project".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let mut body = json!({ "project_id": project, "api_url": base });
+    if has(args, "--dry-run") {
+        body["dry_run"] = json!(true);
+    }
+    let res = post_v2(&base, "/api/v2/projects/adopt", body)?;
+    let actions = res["actions"].as_array().cloned().unwrap_or_default();
+    if actions.is_empty() {
+        println!("没有工作区可写入。先给项目绑一个文件夹。");
+        return Ok(0);
+    }
+    for a in actions {
+        let status = field(&a, "status");
+        let file = field(&a, "file");
+        let ws = field(&a, "workspace");
+        println!("{status:<9} {file:<11} {ws}");
+        let reason = field(&a, "reason");
+        if !reason.is_empty() {
+            println!("          {reason}");
+        }
+        if a["snippet"].is_object() {
+            println!("          需手动合并到 .mcp.json：");
+            println!("{}", serde_json::to_string_pretty(&a["snippet"]).unwrap_or_default());
+        }
+    }
+    if res["dry_run"].as_bool().unwrap_or(false) {
+        println!("\n（dry-run：没有写盘）");
+    } else {
+        println!("\n接入文件已处理。宿主里重载 MCP 后，让模型读一下项目里的 AGENTS.md / CLAUDE.md。");
+    }
+    Ok(0)
+}
+
+fn task_ls(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let mut body = json!({});
+    if let Some(project) = flag(args, "--project") {
+        body["project_id"] = json!(project);
+    }
+    if let Some(state) = flag(args, "--state") {
+        body["state"] = json!(state);
+    }
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let listed = post_v2(&base, "/api/v2/tasks/list", body)?;
+    if has(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&listed).unwrap_or_default());
+        return Ok(0);
+    }
+    let tasks = listed["tasks"].as_array().cloned().unwrap_or_default();
+    if tasks.is_empty() {
+        println!("没有任务。`graph-memory-cli task add` 建一个，或让 Agent 记录状态时创建。");
+        return Ok(0);
+    }
+    for task in tasks {
+        println!(
+            "{}  {}  [{} · v{}]",
+            field(&task, "id"),
+            field(&task, "title"),
+            field(&task, "state"),
+            task["version"].as_i64().unwrap_or(0)
+        );
+        println!("   下一步：{}", next_or_placeholder(&task));
+        for blocker in task["blockers"].as_array().cloned().unwrap_or_default() {
+            println!("   卡在：{}", blocker.as_str().unwrap_or(""));
+        }
+    }
+    Ok(0)
 }

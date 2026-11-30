@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-pub fn run(data_dir: &Path, port: u16) -> Result<()> {
+pub fn run(data_dir: &Path, port: u16, web_root: Option<&Path>) -> Result<()> {
     std::fs::create_dir_all(data_dir).context("create service data directory")?;
     let data_dir = data_dir
         .canonicalize()
@@ -40,17 +40,25 @@ pub fn run(data_dir: &Path, port: u16) -> Result<()> {
     let mut state = ModelState::new();
     state.service_info = Some(Arc::new(info.clone()));
     state.memory_store = Some(Arc::new(Mutex::new(
-        crate::memory_store::MemoryStore::open(&data_dir.join("work-memory.db"))
-            .map_err(|e| anyhow::anyhow!("{}", e.1))?,
+        crate::memory_store::MemoryStore::open_with_tasks(
+            &data_dir.join("work-memory.db"),
+            Some(&data_dir.join("tasks-v2.db")),
+        )
+        .map_err(|e| anyhow::anyhow!("{}", e.1))?,
     )));
     println!("{}", info);
-    let result = static_server::serve_api(
-        listener,
-        state,
-        EngineHandle {
-            engine: Arc::new(Mutex::new(engine)),
-        },
-    );
+    let handle = EngineHandle {
+        engine: Arc::new(Mutex::new(engine)),
+    };
+    let result = match web_root {
+        Some(root) => {
+            let root = root
+                .canonicalize()
+                .with_context(|| format!("resolve web root {}", root.display()))?;
+            static_server::serve_api_with_root(listener, root, state, handle)
+        }
+        None => static_server::serve_api(listener, state, handle),
+    };
     drop(guard);
     result.context("service listener stopped")
 }

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务中心 · 原型 v0</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <aside class="rail">
+    <div class="brand">
+      <div class="mark"></div>
+      <div><b>任务中心</b><em>项目状态中枢 · 原型 v0</em></div>
+    </div>
+    <nav class="nav" id="nav">
+      <a href="#/" data-nav="corridor">项目<span class="n" id="navCount">5</span></a>
+      <a href="#/report" data-nav="report">报告</a>
+      <a href="#/settings" data-nav="settings">设置</a>
+    </nav>
+    <div>
+      <div class="rlabel" style="margin-bottom:7px">最近活动的工具</div>
+      <div class="hosts" id="hosts"></div>
+    </div>
+    <div class="railfoot">
+      <div style="line-height:1.9">
+        <span class="kbd">J</span> <span class="kbd">K</span> 移动 · <span class="kbd">↵</span> 打开<br>
+        <span class="kbd">Esc</span> 返回 · <span class="kbd">R</span> 记录状态<br>
+        <span class="kbd">1</span>–<span class="kbd">5</span> 直跳项目
+      </div>
+      <div class="mono" id="srcLine" style="font-size:10px;color:var(--ink4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">正在检查数据源…</div>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <span class="tb-brand">任务中心</span>
+      <nav class="tb-nav">
+        <a href="#/">项目</a>
+        <a href="#/report">报告</a>
+        <a href="#/settings">设置</a>
+      </nav>
+      <span class="tb-src" id="srcLineTop"></span>
+    </header>
+    <div class="wrap" id="view"><div style="padding:26px;color:var(--ink3);font-size:13px">读取中…</div></div>
+  </main>
+</div>
+
+<div id="modal"><div class="dialog" id="dialog"></div></div>
+<div id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

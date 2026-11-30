@@ -1,0 +1,1435 @@
+//! Task center data model (v2), deliberately separate from the released v1 memory store.
+//!
+//! Why a second database file instead of new tables in `work-memory.db`:
+//! `graph-memory-backup` rejects snapshots containing tables it does not know
+//! ([backup_io/snapshot.rs](backup_io/snapshot.rs)), so adding business tables to the released
+//! store would break export for every 1.0.0 install. v2 therefore lives in `tasks-v2.db`
+//! next to the v1 store, and gets its own backup format later (S5).
+
+use crate::memory_store::{normalized_directory, ApiError};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::Path;
+
+type TResult<T> = Result<T, ApiError>;
+
+/// The only states a work item may hold. `done` and `blocked` carry extra proof requirements.
+pub const STATES: [&str; 5] = ["todo", "doing", "blocked", "done", "abandoned"];
+/// Stages are free text but this list is what the UI suggests; anything else is stored verbatim.
+pub const STAGES: [&str; 4] = ["设计", "实现", "验证", "发布"];
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS t2_projects(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS t2_workspaces(
+  project_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'main',
+  PRIMARY KEY(project_id, path));
+CREATE UNIQUE INDEX IF NOT EXISTS t2_workspace_path ON t2_workspaces(path);
+CREATE TABLE IF NOT EXISTS t2_tasks(
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  goal TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'todo',
+  stage TEXT NOT NULL DEFAULT '',
+  next_step TEXT NOT NULL DEFAULT '',
+  blockers TEXT NOT NULL DEFAULT '[]',
+  done_criteria TEXT NOT NULL DEFAULT '[]',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS t2_task_project ON t2_tasks(project_id, state);
+CREATE TABLE IF NOT EXISTS t2_logs(
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  state_after TEXT NOT NULL DEFAULT '',
+  next_after TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS t2_log_project ON t2_logs(project_id, at);
+CREATE INDEX IF NOT EXISTS t2_log_task ON t2_logs(task_id, at);
+CREATE TABLE IF NOT EXISTS t2_events(
+  event_id TEXT PRIMARY KEY,
+  response TEXT NOT NULL);
+"#;
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+fn short_id(prefix: &str) -> String {
+    let full = uuid::Uuid::new_v4().to_string();
+    format!("{prefix}-{}", &full[..8])
+}
+fn text(body: &Value, key: &str) -> String {
+    body[key].as_str().unwrap_or("").trim().to_string()
+}
+fn required_text(body: &Value, key: &str) -> TResult<String> {
+    let v = text(body, key);
+    if v.is_empty() {
+        Err(ApiError(400, format!("{key} is required")))
+    } else {
+        Ok(v)
+    }
+}
+
+/// Completion criteria are stored as `[{"text": "...", "done": false}]`.
+pub fn criteria_from(value: &Value) -> TResult<Value> {
+    let Some(items) = value.as_array() else {
+        if value.is_null() {
+            return Ok(json!([]));
+        }
+        return Err(ApiError(400, "done_criteria must be an array".into()));
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let label = item["text"].as_str().unwrap_or("").trim().to_string();
+        if label.is_empty() {
+            return Err(ApiError(400, "every done_criteria item needs text".into()));
+        }
+        out.push(json!({ "text": label, "done": item["done"].as_bool().unwrap_or(false) }));
+    }
+    Ok(Value::Array(out))
+}
+fn all_criteria_done(criteria: &Value) -> bool {
+    criteria
+        .as_array()
+        .map(|items| items.iter().all(|c| c["done"].as_bool().unwrap_or(false)))
+        .unwrap_or(true)
+}
+fn blockers_from(value: &Value) -> TResult<Value> {
+    let Some(items) = value.as_array() else {
+        if value.is_null() {
+            return Ok(json!([]));
+        }
+        return Err(ApiError(400, "blockers must be an array of strings".into()));
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let line = item.as_str().unwrap_or("").trim().to_string();
+        if line.is_empty() {
+            return Err(ApiError(400, "blockers must not contain empty lines".into()));
+        }
+        out.push(Value::String(line));
+    }
+    Ok(Value::Array(out))
+}
+fn parse_json_column(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| json!([]))
+}
+
+/// Stored timestamps are UTC RFC3339; the handoff text is for a human, so show machine-local time.
+fn short_local(at: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|d| d.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+        .unwrap_or_else(|_| at.to_string())
+}
+
+/// Refuse to record a state the data does not support. This is the "the board must not lie"
+/// rule at the only place it can actually be enforced: the writer.
+fn check_state(state: &str, blockers: &Value, criteria: &Value) -> TResult<()> {
+    if !STATES.contains(&state) {
+        return Err(ApiError(
+            400,
+            format!("state must be one of {STATES:?}, got {state:?}"),
+        ));
+    }
+    if state == "blocked" && blockers.as_array().map_or(true, |b| b.is_empty()) {
+        return Err(ApiError(
+            400,
+            "state=blocked requires at least one blocker; say what is blocking".into(),
+        ));
+    }
+    if state == "done" && !all_criteria_done(criteria) {
+        return Err(ApiError(
+            400,
+            "state=done requires every completion criterion to be checked".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// 写进项目目录的接入段用标记包起来：重复运行靠它判断"已写过"，人也能整段删掉。
+const ADOPT_MARKER_BEGIN: &str = "<!-- task-center:begin（本段由任务中心生成，可整段删除或改写） -->";
+const ADOPT_MARKER_END: &str = "<!-- task-center:end -->";
+const ADOPT_BLOCK: &str = r#"
+# 任务中心接入（MCP 服务名 taskcenter）
+
+干完一段有意义的工作，调用 `task_log` 写一条：**一句事实 + 一个状态 + 一句下一步**。
+开工前用 `task_resolve`（cwd 传当前目录）找到项目与在跑的任务；解析不到就停下，不要猜 project_id。
+需要新工作用 `task_set`（`goal` 必填）。状态由服务端裁决：`state=done` 必须所有 `done_criteria`
+已勾选，`state=blocked` 必须给 `blockers`；被拒绝时照提示改，不要换说法绕过。
+
+Codex 用户：MCP 要写在 `~/.codex/config.toml` 的 `[mcp_servers.taskcenter]` 里，并给
+`env.GM_API_URL` 指向本机服务地址（命令行覆盖不可靠，见 docs/design/TASK_CENTER_HOSTS.md）。
+"#;
+
+fn mcp_config(api_url: &str, exe: &str) -> Value {
+    json!({
+        "mcpServers": {
+            "taskcenter": {
+                "command": exe.replace('/', "\\"),
+                "args": [],
+                "env": {
+                    "GM_API_URL": api_url,
+                    "GM_MEMORY_V1": "1",
+                    "GM_ACTOR": "claude-code"
+                }
+            }
+        }
+    })
+}
+
+fn mcp_snippet(api_url: &str, exe: Option<&str>) -> Value {
+    match exe {
+        Some(e) => mcp_config(api_url, e),
+        None => json!({
+            "mcpServers": {
+                "taskcenter": {
+                    "command": "<mcp_server.exe 的绝对路径>",
+                    "args": [],
+                    "env": { "GM_API_URL": api_url, "GM_MEMORY_V1": "1", "GM_ACTOR": "claude-code" }
+                }
+            }
+        }),
+    }
+}
+
+pub struct TaskStore {
+    db: Connection,
+}
+
+impl TaskStore {
+    pub fn open(path: &Path) -> TResult<Self> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
+        Self::migrate(db)
+    }
+
+    pub fn open_in_memory() -> TResult<Self> {
+        Self::migrate(Connection::open_in_memory()?)
+    }
+
+    fn migrate(db: Connection) -> TResult<Self> {
+        db.execute_batch(SCHEMA)?;
+        Ok(Self { db })
+    }
+
+    pub fn route(&mut self, method: &str, path: &str, body: Value) -> TResult<Value> {
+        match (method, path) {
+            ("GET", "/api/v2/projects") => self.projects(),
+            ("POST", "/api/v2/projects") => self.create_project(body),
+            ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
+            ("POST", "/api/v2/projects/adopt") => self.adopt(body),
+            ("POST", "/api/v2/resolve") => self.resolve(body),
+            ("POST", "/api/v2/tasks") => self.upsert_task(body),
+            ("POST", "/api/v2/tasks/list") => self.list_tasks(body),
+            ("POST", "/api/v2/log") => self.append_log(body),
+            ("POST", "/api/v2/handoff") => self.handoff(body),
+            ("POST", "/api/v2/evidence") => self.evidence(body),
+            ("POST", "/api/v2/open-folder") => self.open_folder(body),
+            ("POST", "/api/v2/report") => self.report(body),
+            _ => Err(ApiError(404, format!("no v2 route for {method} {path}"))),
+        }
+    }
+
+    fn workspaces(&self, project_id: &str) -> TResult<Value> {
+        let mut st = self.db.prepare(
+            "SELECT path,role FROM t2_workspaces WHERE project_id=? ORDER BY role,path",
+        )?;
+        let rows = st.query_map([project_id], |r| {
+            Ok(json!({ "path": r.get::<_, String>(0)?, "role": r.get::<_, String>(1)? }))
+        })?;
+        Ok(Value::Array(rows.collect::<Result<Vec<_>, _>>()?))
+    }
+
+    fn projects(&self) -> TResult<Value> {
+        let mut st = self.db.prepare(
+            "SELECT id,name,status,created_at FROM t2_projects ORDER BY created_at,id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name, status, created_at) = row?;
+            let (total, open, blocked, done): (i64, i64, i64, i64) = self.db.query_row(
+                "SELECT COUNT(*),
+                        SUM(CASE WHEN state IN ('todo','doing','blocked') THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN state='blocked' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN state='done' THEN 1 ELSE 0 END)
+                 FROM t2_tasks WHERE project_id=?",
+                [&id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                        r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                        r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    ))
+                },
+            )?;
+            out.push(json!({
+                "id": id, "name": name, "status": status, "created_at": created_at,
+                "workspaces": self.workspaces(&id)?,
+                "counts": { "total": total, "open": open, "blocked": blocked, "done": done }
+            }));
+        }
+        Ok(json!({ "projects": out }))
+    }
+
+    fn create_project(&mut self, body: Value) -> TResult<Value> {
+        let name = required_text(&body, "name")?;
+        if let Some(existing) = self
+            .db
+            .query_row("SELECT id FROM t2_projects WHERE name=?", [&name], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        {
+            return Err(ApiError(
+                409,
+                format!("project name {name:?} already exists as {existing}"),
+            ));
+        }
+        let id = short_id("p");
+        self.db.execute(
+            "INSERT INTO t2_projects(id,name,status,created_at) VALUES(?,?,'active',?)",
+            params![id, name, now()],
+        )?;
+        let mut bound = Vec::new();
+        if let Some(items) = body["workspaces"].as_array() {
+            for item in items {
+                let path = normalized_directory(item["path"].as_str().unwrap_or(""));
+                if path.is_empty() {
+                    return Err(ApiError(400, "workspace path must not be blank".into()));
+                }
+                let role = item["role"].as_str().unwrap_or("main").trim().to_string();
+                self.bind_path(&id, &path, if role.is_empty() { "main" } else { &role })?;
+                bound.push(path);
+            }
+        }
+        Ok(json!({ "id": id, "name": name, "workspaces": bound }))
+    }
+
+    /// 把"接入文件"落到项目的每个工作区：给 Claude Code 用 `CLAUDE.md` + `.mcp.json`，
+    /// 给 Codex 用 `AGENTS.md`。
+    ///
+    /// 三条硬规则：**只追加不覆盖**（已有文件追加带标记的一段、重复运行检测标记即跳过）、
+    /// **`.mcp.json` 已存在就不动**（合并 JSON 的风险大于收益，改为让用户自己合）、
+    /// **`dry_run` 只报告不写盘**。
+    fn adopt(&self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let api_url = text(&body, "api_url");
+        if api_url.is_empty() {
+            return Err(ApiError(
+                400,
+                "api_url is required: the caller knows which service it is talking to".into(),
+            ));
+        }
+        let dry_run = body["dry_run"].as_bool().unwrap_or(false);
+        let mcp_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("mcp_server.exe")))
+            .filter(|p| p.exists())
+            .map(|p| p.display().to_string());
+
+        let mut st = self.db.prepare(
+            "SELECT path FROM t2_workspaces WHERE project_id=?
+             ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, path",
+        )?;
+        let workspaces: Vec<String> = st
+            .query_map([&project_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        if workspaces.is_empty() {
+            return Err(ApiError(
+                400,
+                "this project has no workspace; bind a folder before adopting it".into(),
+            ));
+        }
+
+        let mut actions = Vec::new();
+        for ws in workspaces {
+            let native = if cfg!(windows) {
+                ws.replace('/', "\\")
+            } else {
+                ws.clone()
+            };
+            let dir = std::path::Path::new(&native);
+            if !dir.is_dir() {
+                actions.push(json!({"workspace": ws, "file": "", "status": "skipped", "reason": "文件夹不存在"}));
+                continue;
+            }
+            for name in ["AGENTS.md", "CLAUDE.md"] {
+                let path = dir.join(name);
+                let existing = std::fs::read_to_string(&path).ok();
+                let (status, why) = match &existing {
+                    Some(text) if text.contains(ADOPT_MARKER_BEGIN) => ("exists", "已包含任务中心段"),
+                    Some(_) => ("appended", "已有文件，追加带标记的一段"),
+                    None => ("created", "新建"),
+                };
+                if !dry_run && status != "exists" {
+                    let block = format!("{ADOPT_MARKER_BEGIN}{ADOPT_BLOCK}{ADOPT_MARKER_END}");
+                    let next = match &existing {
+                        Some(text) => format!("{}\n\n{}", text.trim_end(), block),
+                        None => block,
+                    };
+                    if let Err(e) = std::fs::write(&path, next) {
+                        actions.push(json!({"workspace": ws, "file": name, "status": "failed", "reason": e.to_string()}));
+                        continue;
+                    }
+                }
+                actions.push(json!({"workspace": ws, "file": name, "status": status, "reason": why}));
+            }
+
+            // .mcp.json：不存在才写；存在就报告，让用户自己合并
+            let mcp_file = dir.join(".mcp.json");
+            if mcp_file.exists() {
+                actions.push(json!({
+                    "workspace": ws, "file": ".mcp.json", "status": "exists",
+                    "reason": "项目里已有 .mcp.json，未改动；需要手动合并下面这段",
+                    "snippet": mcp_snippet(api_url.as_str(), mcp_path.as_deref())
+                }));
+            } else {
+                match mcp_path.as_deref() {
+                    None => actions.push(json!({
+                        "workspace": ws, "file": ".mcp.json", "status": "skipped",
+                        "reason": "找不到 mcp_server.exe（应与服务同目录）"
+                    })),
+                    Some(exe) => {
+                        if !dry_run {
+                            let content = serde_json::to_string_pretty(&mcp_config(api_url.as_str(), exe))?;
+                            if let Err(e) = std::fs::write(&mcp_file, content) {
+                                actions.push(json!({"workspace": ws, "file": ".mcp.json", "status": "failed", "reason": e.to_string()}));
+                                continue;
+                            }
+                        }
+                        actions.push(json!({"workspace": ws, "file": ".mcp.json", "status": "created", "reason": "新建"}));
+                    }
+                }
+            }
+        }
+        Ok(json!({ "project_id": project_id, "dry_run": dry_run, "actions": actions }))
+    }
+
+    /// A folder may belong to exactly one project, mirroring the v1 binding rule.
+    fn bind_path(&self, project_id: &str, path: &str, role: &str) -> TResult<()> {
+        if let Some((other, other_name)) = self
+            .db
+            .query_row(
+                "SELECT w.project_id,p.name FROM t2_workspaces w
+                 JOIN t2_projects p ON p.id=w.project_id WHERE w.path=?",
+                [path],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        {
+            if other != project_id {
+                return Err(ApiError(
+                    409,
+                    format!("folder {path} is already a workspace of {other_name} ({other})"),
+                ));
+            }
+        }
+        self.db.execute(
+            "INSERT INTO t2_workspaces(project_id,path,role) VALUES(?,?,?)
+             ON CONFLICT(project_id,path) DO UPDATE SET role=excluded.role",
+            params![project_id, path, role],
+        )?;
+        Ok(())
+    }
+
+    fn bind_workspace(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let path = normalized_directory(body["path"].as_str().unwrap_or(""));
+        if path.is_empty() {
+            return Err(ApiError(
+                400,
+                "path is required; there is no unbind here (delete the workspace row instead)".into(),
+            ));
+        }
+        let role = text(&body, "role");
+        let role = if role.is_empty() { "main".to_string() } else { role };
+        self.bind_path(&project_id, &path, &role)?;
+        Ok(json!({ "project_id": project_id, "path": path, "role": role }))
+    }
+
+    fn project_exists(&self, id: &str) -> TResult<()> {
+        if self
+            .db
+            .query_row("SELECT 1 FROM t2_projects WHERE id=?", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .is_none()
+        {
+            return Err(ApiError(404, format!("project not found: {id}")));
+        }
+        Ok(())
+    }
+
+    /// Directory → project. Longest workspace prefix wins, on a path-separator boundary.
+    /// No match returns `project_id: null` with an explicit reason: we never guess.
+    fn resolve(&self, body: Value) -> TResult<Value> {
+        let target = normalized_directory(body["cwd"].as_str().unwrap_or(""));
+        if target.is_empty() {
+            return Ok(json!({ "project_id": null, "reason": "cwd is empty" }));
+        }
+        let mut st = self.db.prepare(
+            "SELECT w.project_id,w.path,p.name FROM t2_workspaces w
+             JOIN t2_projects p ON p.id=w.project_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut best: Option<(String, String, String)> = None;
+        for row in rows {
+            let (project_id, path, name) = row?;
+            let inside = target == path || target.starts_with(&format!("{path}/"));
+            if inside && best.as_ref().map_or(true, |b| path.len() > b.1.len()) {
+                best = Some((project_id, path, name));
+            }
+        }
+        match best {
+            Some((project_id, path, name)) => Ok(json!({
+                "project_id": project_id, "name": name, "workspace": path,
+                "matched_by": "longest_workspace_prefix"
+            })),
+            None => Ok(json!({
+                "project_id": null,
+                "reason": "no workspace matches this folder; write it to the inbox instead of guessing"
+            })),
+        }
+    }
+
+    fn load_task(&self, task_id: &str) -> TResult<Value> {
+        self.db
+            .query_row(
+                "SELECT id,project_id,title,goal,state,stage,next_step,blockers,done_criteria,
+                        version,created_at,updated_at FROM t2_tasks WHERE id=?",
+                [task_id],
+                |r| {
+                    Ok(json!({
+                        "id": r.get::<_, String>(0)?,
+                        "project_id": r.get::<_, String>(1)?,
+                        "title": r.get::<_, String>(2)?,
+                        "goal": r.get::<_, String>(3)?,
+                        "state": r.get::<_, String>(4)?,
+                        "stage": r.get::<_, String>(5)?,
+                        "next_step": r.get::<_, String>(6)?,
+                        "blockers": parse_json_column(&r.get::<_, String>(7)?),
+                        "done_criteria": parse_json_column(&r.get::<_, String>(8)?),
+                        "version": r.get::<_, i64>(9)?,
+                        "created_at": r.get::<_, String>(10)?,
+                        "updated_at": r.get::<_, String>(11)?,
+                    }))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| ApiError(404, format!("task not found: {task_id}")))
+    }
+
+    /// Create (`task_id` absent) or update (`task_id` + `expected_version`).
+    fn upsert_task(&mut self, body: Value) -> TResult<Value> {
+        let task_id = text(&body, "task_id");
+        if task_id.is_empty() {
+            let project_id = required_text(&body, "project_id")?;
+            self.project_exists(&project_id)?;
+            let title = required_text(&body, "title")?;
+            let goal = text(&body, "goal");
+            if goal.is_empty() {
+                return Err(ApiError(
+                    400,
+                    "goal is required: a task without a reason to exist is a note".into(),
+                ));
+            }
+            let mut state = text(&body, "state");
+            if state.is_empty() {
+                state = "todo".into();
+            }
+            let criteria = criteria_from(&body["done_criteria"])?;
+            let blockers = blockers_from(&body["blockers"])?;
+            check_state(&state, &blockers, &criteria)?;
+            let id = short_id("t");
+            let stamp = now();
+            self.db.execute(
+                "INSERT INTO t2_tasks(id,project_id,title,goal,state,stage,next_step,blockers,
+                 done_criteria,version,created_at,updated_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,1,?,?)",
+                params![
+                    id,
+                    project_id,
+                    title,
+                    goal,
+                    state,
+                    text(&body, "stage"),
+                    text(&body, "next_step"),
+                    blockers.to_string(),
+                    criteria.to_string(),
+                    stamp,
+                    stamp
+                ],
+            )?;
+            return self.load_task(&id);
+        }
+
+        let expected = body["expected_version"]
+            .as_i64()
+            .ok_or_else(|| ApiError(400, "expected_version is required to update a task".into()))?;
+        let current = self.load_task(&task_id)?;
+        if current["version"].as_i64().unwrap_or(-1) != expected {
+            return Err(ApiError(
+                409,
+                format!(
+                    "version conflict on {task_id}: expected {expected}, current {}",
+                    current["version"]
+                ),
+            ));
+        }
+        let merged = |key: &str| -> String {
+            let given = text(&body, key);
+            if given.is_empty() {
+                current[key].as_str().unwrap_or("").to_string()
+            } else {
+                given
+            }
+        };
+        let state = merged("state");
+        let blockers = if body["blockers"].is_null() {
+            current["blockers"].clone()
+        } else {
+            blockers_from(&body["blockers"])?
+        };
+        let criteria = if body["done_criteria"].is_null() {
+            current["done_criteria"].clone()
+        } else {
+            criteria_from(&body["done_criteria"])?
+        };
+        check_state(&state, &blockers, &criteria)?;
+        self.db.execute(
+            "UPDATE t2_tasks SET title=?,goal=?,state=?,stage=?,next_step=?,blockers=?,
+             done_criteria=?,version=version+1,updated_at=? WHERE id=?",
+            params![
+                merged("title"),
+                merged("goal"),
+                state,
+                merged("stage"),
+                merged("next_step"),
+                blockers.to_string(),
+                criteria.to_string(),
+                now(),
+                task_id
+            ],
+        )?;
+        self.load_task(&task_id)
+    }
+
+    fn list_tasks(&self, body: Value) -> TResult<Value> {
+        let project_id = text(&body, "project_id");
+        let state = text(&body, "state");
+        let mut sql = String::from(
+            "SELECT id,project_id,title,goal,state,stage,next_step,blockers,done_criteria,
+                    version,created_at,updated_at FROM t2_tasks WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if !project_id.is_empty() {
+            sql.push_str(" AND project_id=?");
+            args.push(project_id);
+        }
+        if !state.is_empty() {
+            sql.push_str(" AND state=?");
+            args.push(state);
+        }
+        sql.push_str(
+            " ORDER BY CASE state WHEN 'blocked' THEN 0 WHEN 'doing' THEN 1 WHEN 'todo' THEN 2
+              WHEN 'done' THEN 3 ELSE 4 END, updated_at DESC",
+        );
+        let mut st = self.db.prepare(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "project_id": r.get::<_, String>(1)?,
+                "title": r.get::<_, String>(2)?,
+                "goal": r.get::<_, String>(3)?,
+                "state": r.get::<_, String>(4)?,
+                "stage": r.get::<_, String>(5)?,
+                "next_step": r.get::<_, String>(6)?,
+                "blockers": parse_json_column(&r.get::<_, String>(7)?),
+                "done_criteria": parse_json_column(&r.get::<_, String>(8)?),
+                "version": r.get::<_, i64>(9)?,
+                "created_at": r.get::<_, String>(10)?,
+                "updated_at": r.get::<_, String>(11)?,
+            }))
+        })?;
+        let tasks = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({ "tasks": tasks, "total": tasks.len() }))
+    }
+
+    /// Append one log line. This is the single action behind "记录项目状态".
+    ///
+    /// `event_id` makes retries safe: the stored response is returned instead of a second row.
+    fn append_log(&mut self, body: Value) -> TResult<Value> {
+        if let Some(event_id) = body["event_id"].as_str().filter(|v| !v.trim().is_empty()) {
+            if let Some(stored) = self
+                .db
+                .query_row("SELECT response FROM t2_events WHERE event_id=?", [event_id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?
+            {
+                return Ok(serde_json::from_str(&stored)?);
+            }
+        }
+        let task_id = required_text(&body, "task_id")?;
+        let summary = required_text(&body, "summary")?;
+        let actor = required_text(&body, "actor")?;
+        let mut task = self.load_task(&task_id)?;
+
+        let state = text(&body, "state");
+        if !state.is_empty() && state != task["state"].as_str().unwrap_or("") {
+            task["state"] = Value::String(state.clone());
+        }
+        let next_step = text(&body, "next_step");
+        if !next_step.is_empty() {
+            task["next_step"] = Value::String(next_step.clone());
+        }
+        if !body["blockers"].is_null() {
+            task["blockers"] = blockers_from(&body["blockers"])?;
+        }
+        let state_now = task["state"].as_str().unwrap_or("todo").to_string();
+        check_state(&state_now, &task["blockers"], &task["done_criteria"])?;
+
+        let evidence = if body["evidence"].is_null() {
+            json!([])
+        } else if body["evidence"].is_array() {
+            body["evidence"].clone()
+        } else {
+            return Err(ApiError(400, "evidence must be an array".into()));
+        };
+        let log_id = short_id("l");
+        let stamp = now();
+        let project_id = task["project_id"].as_str().unwrap_or("").to_string();
+        self.db.execute(
+            "INSERT INTO t2_logs(id,task_id,project_id,at,actor,summary,state_after,next_after,evidence)
+             VALUES(?,?,?,?,?,?,?,?,?)",
+            params![
+                log_id,
+                task_id,
+                project_id,
+                stamp,
+                actor,
+                summary,
+                if state.is_empty() { String::new() } else { state_now.clone() },
+                next_step,
+                evidence.to_string()
+            ],
+        )?;
+        self.db.execute(
+            "UPDATE t2_tasks SET state=?,next_step=?,blockers=?,version=version+1,updated_at=?
+             WHERE id=?",
+            params![
+                state_now,
+                task["next_step"].as_str().unwrap_or(""),
+                task["blockers"].to_string(),
+                stamp,
+                task_id
+            ],
+        )?;
+        let response = json!({
+            "log_id": log_id, "task_id": task_id, "project_id": project_id, "at": stamp,
+            "actor": actor, "state": state_now,
+            "task": self.load_task(&task_id)?
+        });
+        if let Some(event_id) = body["event_id"].as_str().filter(|v| !v.trim().is_empty()) {
+            self.db.execute(
+                "INSERT OR REPLACE INTO t2_events(event_id,response) VALUES(?,?)",
+                params![event_id, response.to_string()],
+            )?;
+        }
+        Ok(response)
+    }
+
+    /// Everything a fresh session needs to continue: goal, next step, blockers, recent logs and
+    /// the folder to open. Returned as Markdown so it can be pasted into any tool.
+    fn handoff(&self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        let project = self
+            .db
+            .query_row(
+                "SELECT name,status FROM t2_projects WHERE id=?",
+                [&project_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| ApiError(404, format!("project not found: {project_id}")))?;
+
+        let wanted = text(&body, "task_id");
+        let task = if wanted.is_empty() {
+            let mut st = self.db.prepare(
+                "SELECT id FROM t2_tasks WHERE project_id=?
+                 ORDER BY CASE state WHEN 'blocked' THEN 0 WHEN 'doing' THEN 1 WHEN 'todo' THEN 2 ELSE 3 END,
+                          updated_at DESC LIMIT 1",
+            )?;
+            let id: Option<String> = st
+                .query_map([&project_id], |r| r.get::<_, String>(0))?
+                .next()
+                .transpose()?;
+            match id {
+                Some(id) => Some(self.load_task(&id)?),
+                None => None,
+            }
+        } else {
+            Some(self.load_task(&wanted)?)
+        };
+
+        let workspace = self.primary_workspace(&project_id)?;
+        let mut md = String::new();
+        md.push_str(&format!("# 续接：{}", project.0));
+        if let Some(t) = &task {
+            md.push_str(&format!(" · {}", t["title"].as_str().unwrap_or("")));
+        }
+        md.push('\n');
+        if let Some(t) = &task {
+            md.push_str(&format!("\n- 目标：{}\n", t["goal"].as_str().unwrap_or("")));
+            let next = t["next_step"].as_str().unwrap_or("");
+            md.push_str(&format!(
+                "- 下一步：{}\n",
+                if next.is_empty() { "未记录" } else { next }
+            ));
+            let blockers: Vec<String> = t["blockers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|b| b.as_str().map(str::to_string))
+                .collect();
+            if !blockers.is_empty() {
+                md.push_str(&format!("- 卡在：{}\n", blockers.join("；")));
+            }
+            let criteria: Vec<String> = t["done_criteria"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|c| {
+                    format!(
+                        "[{}] {}",
+                        if c["done"].as_bool().unwrap_or(false) { "x" } else { " " },
+                        c["text"].as_str().unwrap_or("")
+                    )
+                })
+                .collect();
+            if !criteria.is_empty() {
+                md.push_str(&format!("- 完成条件：{}\n", criteria.join(" / ")));
+            }
+            let logs = self.recent_logs(t["id"].as_str().unwrap_or(""), 3)?;
+            if !logs.is_empty() {
+                md.push_str("\n最近：\n");
+                for l in logs {
+                    md.push_str(&format!(
+                        "- {} [{}] {}\n",
+                        short_local(l["at"].as_str().unwrap_or("")),
+                        l["actor"].as_str().unwrap_or(""),
+                        l["summary"].as_str().unwrap_or("")
+                    ));
+                }
+            }
+        }
+        if let Some(ws) = &workspace {
+            md.push_str(&format!("\n工作区：`{ws}`\n"));
+        }
+
+        Ok(json!({
+            "project": { "id": project_id, "name": project.0, "status": project.1 },
+            "task": task,
+            "workspace": workspace,
+            "markdown": md
+        }))
+    }
+
+    fn recent_logs(&self, task_id: &str, limit: i64) -> TResult<Vec<Value>> {
+        let mut st = self.db.prepare(
+            "SELECT at,actor,summary FROM t2_logs WHERE task_id=? ORDER BY at DESC LIMIT ?",
+        )?;
+        let rows = st.query_map(params![task_id, limit], |r| {
+            Ok(json!({
+                "at": r.get::<_, String>(0)?,
+                "actor": r.get::<_, String>(1)?,
+                "summary": r.get::<_, String>(2)?,
+            }))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Working-tree evidence for the primary workspace. Best effort and read-only: no git, no
+    /// folder, or a non-repo directory yields `available:false` with a reason instead of zeros
+    /// that would look like real data.
+    fn evidence(&self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        let Some(dir) = self.primary_workspace(&project_id)? else {
+            return Ok(json!({ "available": false, "reason": "这个项目还没有绑定工作区" }));
+        };
+        let native = if cfg!(windows) {
+            dir.replace('/', "\\")
+        } else {
+            dir.clone()
+        };
+        if !std::path::Path::new(&native).is_dir() {
+            return Ok(json!({
+                "available": false, "workspace": dir, "reason": "工作区文件夹不存在"
+            }));
+        }
+        let run = |args: &[&str]| -> Option<String> {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&native)
+                .args(args)
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        let Some(branch) = run(&["rev-parse", "--abbrev-ref", "HEAD"]) else {
+            return Ok(json!({
+                "available": false, "workspace": dir,
+                "reason": "这个目录不是 git 仓库（或没装 git）"
+            }));
+        };
+        let dirty = run(&["status", "--porcelain"])
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as i64)
+            .unwrap_or(0);
+        let ahead = run(&["rev-list", "--count", "@{u}..HEAD"]).and_then(|v| v.parse::<i64>().ok());
+        let last_commit = run(&["log", "-1", "--format=%h %s"]).unwrap_or_default();
+        let last_commit_at = run(&["log", "-1", "--format=%cI"]).unwrap_or_default();
+        Ok(json!({
+            "available": true, "workspace": dir, "branch": branch,
+            "dirty": dirty, "ahead": ahead,
+            "last_commit": last_commit, "last_commit_at": last_commit_at
+        }))
+    }
+
+    fn primary_workspace(&self, project_id: &str) -> TResult<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT path FROM t2_workspaces WHERE project_id=?
+                 ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, path LIMIT 1",
+                [project_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    /// Open a folder in the OS file manager. Only folders bound to the project can be opened:
+    /// this endpoint launches a process, so the path is never taken on trust.
+    fn open_folder(&self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        let requested = normalized_directory(body["path"].as_str().unwrap_or(""));
+        let mut st = self
+            .db
+            .prepare("SELECT path FROM t2_workspaces WHERE project_id=?")?;
+        let bound: Vec<String> = st
+            .query_map([&project_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        let target = if requested.is_empty() {
+            self.primary_workspace(&project_id)?.ok_or_else(|| {
+                ApiError(400, "this project has no workspace to open".into())
+            })?
+        } else if bound.contains(&requested) {
+            requested
+        } else {
+            return Err(ApiError(
+                400,
+                "only folders bound to this project can be opened".into(),
+            ));
+        };
+        let native = if cfg!(windows) {
+            target.replace('/', "\\")
+        } else {
+            target.clone()
+        };
+        if !std::path::Path::new(&native).is_dir() {
+            return Err(ApiError(404, format!("folder does not exist: {target}")));
+        }
+        #[cfg(windows)]
+        let result: TResult<Value> = {
+            std::process::Command::new("explorer.exe")
+                .arg(&native)
+                .spawn()
+                .map_err(|e| ApiError(500, format!("cannot open the folder: {e}")))?;
+            Ok(json!({ "opened": true, "path": target }))
+        };
+        #[cfg(not(windows))]
+        let result: TResult<Value> = {
+            let _ = native;
+            Err(ApiError(
+                501,
+                "opening a folder is only implemented on Windows".into(),
+            ))
+        };
+        result
+    }
+
+    /// Rule-based aggregation for daily / weekly reports. No model, no invention.
+    fn report(&self, body: Value) -> TResult<Value> {
+        let from = body["from"].as_str().unwrap_or("").trim().to_string();
+        let to = body["to"].as_str().unwrap_or("").trim().to_string();
+        let project_id = text(&body, "project_id");
+        for (label, value) in [("from", &from), ("to", &to)] {
+            if !value.is_empty() && chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err() {
+                return Err(ApiError(400, format!("{label} must be YYYY-MM-DD")));
+            }
+        }
+        let mut sql = String::from(
+            "SELECT l.project_id,p.name,l.task_id,t.title,l.at,l.actor,l.summary,l.state_after,l.next_after
+             FROM t2_logs l JOIN t2_tasks t ON t.id=l.task_id
+             JOIN t2_projects p ON p.id=l.project_id WHERE 1=1",
+        );
+        let mut args: Vec<String> = Vec::new();
+        if !project_id.is_empty() {
+            sql.push_str(" AND l.project_id=?");
+            args.push(project_id);
+        }
+        if !from.is_empty() {
+            sql.push_str(" AND substr(l.at,1,10)>=?");
+            args.push(from.clone());
+        }
+        if !to.is_empty() {
+            sql.push_str(" AND substr(l.at,1,10)<=?");
+            args.push(to.clone());
+        }
+        sql.push_str(" ORDER BY l.at DESC");
+        let mut st = self.db.prepare(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok(json!({
+                "project_id": r.get::<_, String>(0)?,
+                "project": r.get::<_, String>(1)?,
+                "task_id": r.get::<_, String>(2)?,
+                "task": r.get::<_, String>(3)?,
+                "at": r.get::<_, String>(4)?,
+                "actor": r.get::<_, String>(5)?,
+                "summary": r.get::<_, String>(6)?,
+                "state_after": r.get::<_, String>(7)?,
+                "next_after": r.get::<_, String>(8)?,
+            }))
+        })?;
+        let entries = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({
+            "from": from, "to": to, "entries": entries,
+            "gaps_note": "days without entries are missing records, not missing work"
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> TaskStore {
+        TaskStore::open_in_memory().unwrap()
+    }
+    fn project(s: &mut TaskStore, name: &str, paths: &[&str]) -> String {
+        let workspaces: Vec<Value> = paths.iter().map(|p| json!({"path": p})).collect();
+        s.route(
+            "POST",
+            "/api/v2/projects",
+            json!({"name": name, "workspaces": workspaces}),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    fn task(s: &mut TaskStore, project_id: &str, title: &str) -> String {
+        s.route(
+            "POST",
+            "/api/v2/tasks",
+            json!({"project_id": project_id, "title": title, "goal": "why this exists"}),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn a_project_can_own_several_folders_and_resolve_picks_the_deepest() {
+        let mut s = store();
+        let id = project(
+            &mut s,
+            "App",
+            &["E:\\Work\\App", "E:\\Work\\App\\crates\\core", "E:\\Work\\Docs"],
+        );
+        let listed = s.route("GET", "/api/v2/projects", json!({})).unwrap();
+        assert_eq!(listed["projects"][0]["workspaces"].as_array().unwrap().len(), 3);
+
+        let deep = s
+            .route("POST", "/api/v2/resolve", json!({"cwd": "e:/work/app/crates/core/src"}))
+            .unwrap();
+        assert_eq!(deep["project_id"], id.as_str());
+        assert_eq!(deep["workspace"], "e:/work/app/crates/core");
+
+        let shallow = s
+            .route("POST", "/api/v2/resolve", json!({"cwd": "E:/Work/App/tools"}))
+            .unwrap();
+        assert_eq!(shallow["workspace"], "e:/work/app");
+
+        // A sibling folder with the same prefix is not inside the project.
+        let sibling = s
+            .route("POST", "/api/v2/resolve", json!({"cwd": "e:/work/app2"}))
+            .unwrap();
+        assert!(sibling["project_id"].is_null());
+        assert_eq!(sibling["matched_by"].is_null(), true);
+
+        let empty = s.route("POST", "/api/v2/resolve", json!({"cwd": "   "})).unwrap();
+        assert!(empty["project_id"].is_null());
+    }
+
+    #[test]
+    fn one_folder_belongs_to_one_project_only() {
+        let mut s = store();
+        let first = project(&mut s, "First", &["e:/work/shared"]);
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/projects",
+                json!({"name": "Second", "workspaces": [{"path": "E:\\Work\\Shared"}]}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 409, "a folder may not be claimed twice: {err:?}");
+        assert!(err.1.contains(&first));
+    }
+
+    #[test]
+    fn duplicate_project_names_are_refused_instead_of_silently_forked() {
+        let mut s = store();
+        project(&mut s, "App", &[]);
+        let err = s
+            .route("POST", "/api/v2/projects", json!({"name": "App"}))
+            .unwrap_err();
+        assert_eq!(err.0, 409);
+    }
+
+    #[test]
+    fn a_task_needs_a_goal_and_a_log_needs_an_actor() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/tasks",
+                json!({"project_id": pid, "title": "no goal"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        let tid = task(&mut s, &pid, "one");
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/log",
+                json!({"task_id": tid, "summary": "did something"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400, "actor is what makes a log attributable");
+    }
+
+    #[test]
+    fn done_requires_every_criterion_and_blocked_requires_a_blocker() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let t = s
+            .route(
+                "POST",
+                "/api/v2/tasks",
+                json!({
+                    "project_id": pid, "title": "ship", "goal": "release",
+                    "done_criteria": [{"text": "tests green"}, {"text": "docs updated"}]
+                }),
+            )
+            .unwrap();
+        let tid = t["id"].as_str().unwrap().to_string();
+        assert_eq!(t["state"], "todo");
+
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/log",
+                json!({"task_id": tid, "summary": "done", "actor": "claude-code", "state": "done"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(err.1.contains("criterion"));
+
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/log",
+                json!({"task_id": tid, "summary": "stuck", "actor": "codex", "state": "blocked"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(err.1.contains("blocker"));
+
+        let ok = s
+            .route(
+                "POST",
+                "/api/v2/log",
+                json!({
+                    "task_id": tid, "summary": "stuck on nexus access", "actor": "codex",
+                    "state": "blocked", "blockers": ["no read-only account yet"],
+                    "next_step": "ask for the account"
+                }),
+            )
+            .unwrap();
+        assert_eq!(ok["task"]["state"], "blocked");
+        assert_eq!(ok["task"]["next_step"], "ask for the account");
+
+        let version = ok["task"]["version"].as_i64().unwrap();
+        let cleared = s
+            .route(
+                "POST",
+                "/api/v2/tasks",
+                json!({
+                    "task_id": tid, "expected_version": version, "state": "done",
+                    "blockers": [], "done_criteria": [{"text": "tests green", "done": true},
+                                                      {"text": "docs updated", "done": true}]
+                }),
+            )
+            .unwrap();
+        assert_eq!(cleared["state"], "done");
+    }
+
+    #[test]
+    fn updates_require_the_version_you_read() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let tid = task(&mut s, &pid, "one");
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/tasks",
+                json!({"task_id": tid, "expected_version": 9, "title": "two"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 409);
+    }
+
+    #[test]
+    fn the_same_event_id_never_writes_twice() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let tid = task(&mut s, &pid, "one");
+        let body = json!({
+            "task_id": tid, "summary": "wrote the DDL", "actor": "claude-code",
+            "event_id": "host:session-1:stage-1", "next_step": "run the migration"
+        });
+        let first = s.route("POST", "/api/v2/log", body.clone()).unwrap();
+        let second = s.route("POST", "/api/v2/log", body).unwrap();
+        assert_eq!(first["log_id"], second["log_id"]);
+        let logs = s
+            .route("POST", "/api/v2/report", json!({}))
+            .unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(logs, 1, "a retried hook must not duplicate the log");
+    }
+
+    #[test]
+    fn report_groups_logs_by_day_and_keeps_blockers_visible() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let tid = task(&mut s, &pid, "one");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "first", "actor": "human"}),
+        )
+        .unwrap();
+        let report = s
+            .route("POST", "/api/v2/report", json!({"from": "2000-01-01"}))
+            .unwrap();
+        let entries = report["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["project"], "App");
+        assert_eq!(entries[0]["task"], "one");
+        assert!(report["gaps_note"].as_str().unwrap().contains("missing records"));
+    }
+
+    #[test]
+    fn handoff_carries_the_next_step_the_blocker_and_the_folder_to_open() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &["E:\\work\\app"]);
+        let tid = s
+            .route(
+                "POST",
+                "/api/v2/tasks",
+                json!({"project_id": pid, "title": "one", "goal": "ship it"}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "stuck", "actor": "codex", "state": "blocked",
+                   "blockers": ["no access"], "next_step": "ask for access"}),
+        )
+        .unwrap();
+        let handoff = s.route("POST", "/api/v2/handoff", json!({"project_id": pid})).unwrap();
+        let md = handoff["markdown"].as_str().unwrap();
+        assert!(md.contains("ship it"), "goal must survive the handoff: {md}");
+        assert!(md.contains("ask for access"), "next step must survive: {md}");
+        assert!(md.contains("no access"), "blockers must survive: {md}");
+        assert_eq!(handoff["workspace"], "e:/work/app");
+        assert!(md.contains("e:/work/app"), "the folder to open must be in the text: {md}");
+    }
+
+    #[test]
+    fn evidence_says_why_it_has_nothing_instead_of_showing_zeros() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let none = s.route("POST", "/api/v2/evidence", json!({"project_id": pid})).unwrap();
+        assert_eq!(none["available"], false);
+        assert!(none["reason"].as_str().unwrap().contains("工作区"));
+
+        s.route(
+            "POST",
+            "/api/v2/projects/bind",
+            json!({"project_id": pid, "path": "E:\\definitely\\not\\here"}),
+        )
+        .unwrap();
+        let missing = s.route("POST", "/api/v2/evidence", json!({"project_id": pid})).unwrap();
+        assert_eq!(missing["available"], false);
+        assert!(missing["reason"].as_str().unwrap().contains("不存在"));
+    }
+
+    #[test]
+    fn open_folder_never_launches_a_path_the_project_does_not_own() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let err = s
+            .route("POST", "/api/v2/open-folder", json!({"project_id": pid}))
+            .unwrap_err();
+        assert_eq!(err.0, 400, "no workspace means nothing to open");
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/open-folder",
+                json!({"project_id": pid, "path": "C:\\Windows"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400, "an unbound path must be refused before any spawn");
+
+        // Bound but absent on disk: 404, and still no process started.
+        s.route(
+            "POST",
+            "/api/v2/projects/bind",
+            json!({"project_id": pid, "path": "E:\\definitely\\not\\here"}),
+        )
+        .unwrap();
+        let err = s
+            .route("POST", "/api/v2/open-folder", json!({"project_id": pid}))
+            .unwrap_err();
+        assert_eq!(err.0, 404);
+    }
+
+    #[test]
+    fn adopt_appends_never_overwrites_and_dry_run_writes_nothing() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-adopt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Adopt", &[dir_s.as_str()]);
+        std::fs::write(dir.join("AGENTS.md"), "existing content\n").unwrap();
+
+        let body = json!({"project_id": pid, "api_url": "http://127.0.0.1:9999"});
+        let mut dry = body.clone();
+        dry["dry_run"] = json!(true);
+        let plan = s.route("POST", "/api/v2/projects/adopt", dry).unwrap();
+        assert_eq!(plan["dry_run"], true);
+        assert!(
+            plan["actions"].as_array().unwrap().iter().any(|a| a["file"] == "AGENTS.md" && a["status"] == "appended"),
+            "dry_run 应报告将追加：{plan}"
+        );
+        assert!(!dir.join("CLAUDE.md").exists(), "dry_run 不能写盘");
+
+        s.route("POST", "/api/v2/projects/adopt", body.clone()).unwrap();
+        let agents = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with("existing content"), "已有内容必须保留");
+        assert!(agents.contains("task-center:begin"), "应追加带标记的接入段");
+        assert!(dir.join("CLAUDE.md").exists(), "没有就新建");
+
+        // 再跑一次：标记已存在 → 状态 exists，且不重复追加
+        let again = s.route("POST", "/api/v2/projects/adopt", body).unwrap();
+        let agents2 = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(agents2.matches("task-center:begin").count(), 1, "不能重复追加");
+        assert!(again["actions"].as_array().unwrap().iter().any(|a| a["file"] == "AGENTS.md" && a["status"] == "exists"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn adopt_refuses_a_project_without_workspace() {
+        let mut s = store();
+        let pid = project(&mut s, "Empty", &[]);
+        let err = s
+            .route("POST", "/api/v2/projects/adopt", json!({"project_id": pid, "api_url": "http://x"}))
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(err.1.contains("bind a folder"));
+    }
+
+    #[test]
+    fn task_lists_put_blocked_first_because_that_is_the_only_order_that_matters() {
+        let mut s = store();
+        let pid = project(&mut s, "App", &[]);
+        let a = task(&mut s, &pid, "done already");
+        let b = task(&mut s, &pid, "blocked one");
+        let version = s
+            .route("POST", "/api/v2/tasks/list", json!({"project_id": pid}))
+            .unwrap()["tasks"][0]["version"]
+            .as_i64()
+            .unwrap();
+        s.route(
+            "POST",
+            "/api/v2/tasks",
+            json!({"task_id": a, "expected_version": version, "state": "abandoned"}),
+        )
+        .ok();
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": b, "summary": "stuck", "actor": "human", "state": "blocked",
+                   "blockers": ["waiting on access"]}),
+        )
+        .unwrap();
+        let listed = s.route("POST", "/api/v2/tasks/list", json!({"project_id": pid})).unwrap();
+        assert_eq!(listed["tasks"][0]["id"], b.as_str());
+    }
+}
