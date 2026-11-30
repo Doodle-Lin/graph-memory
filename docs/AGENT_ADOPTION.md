@@ -1,5 +1,15 @@
 # Agent 接入规范（v1，2026-11-19）
 
+> **任务中心（v2）的接入看这里**：如果你要接的是"项目任务与状态"，不是"记忆与工作日志"，走 [宿主接入](design/TASK_CENTER_HOSTS.md) + [任务中心技能](../skills/task-center/SKILL.md)，工具是 `task_resolve / task_list / task_set / task_log / work_report`，一条最小闭环：
+>
+> ```
+> task_resolve(cwd) → 读下一步与阻塞 → 干活 → task_log(task_id, summary, state, next_step)
+>    → 界面走廊上该项目的「现在 / 下一步」立刻变成刚写的内容
+> ```
+>
+> 协议层自检：`python scripts/verify-task-mcp.py`（18 项断言，含 cwd 兜底、CLI 兜底路径与"被拒的写入不落库"）。
+> 本文件余下部分是 **v1 记忆/工作日志** 的接入规范，仍然有效（两者共用同一个 MCP server 与同一个服务）。
+
 这个文件是给**任何 Agent 工具**看的接入规范：照着做就能自己接完、自己验证，不需要 Graph Memory 为每个宿主单独写适配。适配只有两层——MCP（模型用）和 CLI（进程用），两者指向同一个工作库。
 
 ## 0. 一条最小闭环

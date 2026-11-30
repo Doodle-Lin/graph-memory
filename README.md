@@ -6,6 +6,33 @@
 
 ## 快速开始
 
+### 任务中心界面（Web，开发中）
+
+双击仓库根目录的 **`start-task-center.cmd`**，或：
+
+```powershell
+.\scripts\start-task-center.ps1            # 起服务 + 开浏览器；关闭窗口即停止
+.\scripts\start-task-center.ps1 -Port 8760 -NoBrowser
+```
+
+它用的是 `src-tauri\target\debug\graph-memory-service.exe`（**不在 PATH 里**，直接敲 `graph-memory-service` 会报"无法识别"）。服务没构建过就先跑一次：
+
+```powershell
+cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin graph-memory-service
+```
+
+界面与 API 同源（`web/index.html + app.css + app.js`），数据在 `%LOCALAPPDATA%\TaskCenter\ui-dev`，与桌面版的 `%LOCALAPPDATA%\GraphMemory\workspace-v1` 互不影响。设计文档见 [界面规范](docs/design/TASK_CENTER_UI_SPEC.md) 与 [API v2](docs/design/TASK_CENTER_API_V2.md)。
+
+**让 AI 工具自己写状态**：MCP server（`mcp_server.exe`，`GM_MEMORY_V1=1`）上带 5 个任务工具——`task_resolve` / `task_list` / `task_set` / `task_log` / `work_report`。干完一段活调 `task_log` 写一条（一句事实 + 一个状态 + 一句下一步），界面立刻反映。指令与好/坏示例见 [任务中心技能](skills/task-center/SKILL.md)；自检：
+
+```powershell
+python scripts/verify-task-mcp.py     # 真起服务 + 真走 stdio，18 项断言
+```
+
+各宿主的接入方式与实测现状见 [宿主接入](docs/design/TASK_CENTER_HOSTS.md)（Claude Code 已实测跑通：模型自己调 `task_resolve` + `task_log`，日志落库、版本推进）。
+
+### 桌面端（1.0.0 已发布）
+
 从仓库根目录运行以下命令（已有源码 checkout）。
 
 构建前提：
