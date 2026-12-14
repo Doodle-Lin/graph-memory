@@ -376,6 +376,7 @@ impl TaskStore {
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/projects/unadopt") => self.unadopt(body),
+            ("POST", "/api/v2/projects/adoption") => self.adoption_status(body),
             ("POST", "/api/v2/resolve") => self.resolve(body),
             ("POST", "/api/v2/tasks") => self.upsert_task(body),
             ("POST", "/api/v2/tasks/list") => self.list_tasks(body),
@@ -846,6 +847,40 @@ impl TaskStore {
             params![project_id, workspace, file, mode, sha256, previous, now()],
         )?;
         Ok(())
+    }
+
+    /// 接入状态：只看主工作区里那几个文件在不在、是不是我们写的。
+    /// 界面用它把"已经做过的事"标成完成，而不是一直劝人再做一遍。
+    fn adoption_status(&self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let ws = match self.main_workspace(&project_id)? {
+            Some(w) => w,
+            None => return Ok(json!({"adopted": false, "doc": false, "files": [], "reason": "这个项目还没有工作区"})),
+        };
+        let native = if cfg!(windows) { ws.replace('/', "\\") } else { ws.clone() };
+        let dir = Path::new(&native);
+        if !dir.is_dir() {
+            return Ok(json!({"adopted": false, "doc": false, "files": [], "reason": "工作区目录不存在或读不到"}));
+        }
+        let mut files = Vec::new();
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            let text = std::fs::read_to_string(dir.join(name)).ok();
+            files.push(json!({
+                "file": name,
+                "exists": text.is_some(),
+                "ours": text.as_deref().map(|t| t.contains(ADOPT_MARKER_BEGIN)).unwrap_or(false),
+            }));
+        }
+        let mcp = std::fs::read_to_string(dir.join(".mcp.json")).ok();
+        files.push(json!({
+            "file": ".mcp.json",
+            "exists": mcp.is_some(),
+            "ours": mcp.as_deref().map(|t| t.contains("taskcenter")).unwrap_or(false),
+        }));
+        let adopted = files.iter().any(|f| f["ours"] == json!(true));
+        let doc = dir.join(STATUS_DOC_DIR).join(STATUS_DOC_NAME).exists();
+        Ok(json!({ "project_id": project_id, "workspace": ws, "adopted": adopted, "doc": doc, "files": files }))
     }
 
     /// 撤销 `adopt` 写过的东西。**指纹变了就不动**：文件在被接入之后被人改过，
@@ -3285,6 +3320,41 @@ mod tests {
         let wb1b = list.iter().find(|s| s["id"] == "wb1").unwrap();
         assert_eq!(wb1b["logs_after"], 1, "之后这个项目多了一条记录");
         assert!(act2["gaps"].as_array().unwrap().is_empty(), "按既有规则缺口不再成立");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn adoption_status_tracks_what_is_actually_on_disk() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-adst-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "AdSt", &[dir_s.as_str()]);
+
+        let before = s.route("POST", "/api/v2/projects/adoption", json!({"project_id": pid})).unwrap();
+        assert_eq!(before["adopted"], false, "还没接入");
+        assert_eq!(before["doc"], false);
+
+        s.route(
+            "POST",
+            "/api/v2/projects/adopt",
+            json!({"project_id": pid, "api_url": "http://127.0.0.1:1"}),
+        )
+        .unwrap();
+        let after = s.route("POST", "/api/v2/projects/adoption", json!({"project_id": pid})).unwrap();
+        assert_eq!(after["adopted"], true, "接入后应显示已接入");
+        let claude = after["files"].as_array().unwrap().iter()
+            .find(|f| f["file"] == "CLAUDE.md").cloned().unwrap();
+        assert_eq!(claude["ours"], true, "文件带我们的标记段");
+
+        s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap();
+        let with_doc = s.route("POST", "/api/v2/projects/adoption", json!({"project_id": pid})).unwrap();
+        assert_eq!(with_doc["doc"], true, "生成文档后 doc=true");
+
+        s.route("POST", "/api/v2/projects/unadopt", json!({"project_id": pid})).unwrap();
+        let gone = s.route("POST", "/api/v2/projects/adoption", json!({"project_id": pid})).unwrap();
+        assert_eq!(gone["adopted"], false, "撤销后不再显示已接入");
 
         std::fs::remove_dir_all(&dir).ok();
     }

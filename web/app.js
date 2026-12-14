@@ -595,9 +595,14 @@ function viewCorridor() {
   }
 }
 
-function viewProject(pid, tid) {
+async function viewProject(pid, tid) {
   const p = P(pid);
   if (!p) { location.hash = "#/"; return; }
+  // 接入/文档是否已经做过：读磁盘现状，让引导卡别一直劝人做已经做过的事。
+  let adoptState = null;
+  if (LIVE.on) {
+    try { adoptState = await api("/api/v2/projects/adoption", { project_id: p.id }); } catch (e) { adoptState = null; }
+  }
   const tasks = p.tasks;
   const task = tasks.find(t => t.id === tid) || tasks[0];
   document.title = p.name + " · 任务中心";
@@ -635,12 +640,16 @@ function viewProject(pid, tid) {
           <h2>这个项目还是空的，三步就能让它活起来</h2>
           <p>顺序不重要，但第 1 步决定 AI 会不会自己写回。</p>
           <div class="steps">
-            <div class="step"><b>1 · 把接入文件放进目录</b><span>AGENTS.md / CLAUDE.md / .mcp.json。没有它，AI 不会主动记录状态——这是实测出来的。写完可以一键撤销。</span>
-              <div style="margin-top:8px"><button class="btn" id="firstAdopt">接入</button></div></div>
+            <div class="step"><b>1 · 把接入文件放进目录${adoptState && adoptState.adopted ? ` <span class="chip done">已完成</span>` : ""}</b><span>${adoptState && adoptState.adopted
+              ? "目录里已经有接入文件了。以后想撤掉，可以在「接入」里一键撤销。"
+              : "AGENTS.md / CLAUDE.md / .mcp.json。没有它，AI 不会主动记录状态——这是实测出来的。写完可以一键撤销。"}</span>
+              <div style="margin-top:8px"><button class="btn" id="firstAdopt">${adoptState && adoptState.adopted ? "查看接入" : "接入"}</button></div></div>
             <div class="step"><b>2 · 建第一项在跑的工作</b><span>目标 + 完成条件。没有目标的任务只是一条笔记。</span>
               <div style="margin-top:8px"><button class="btn" id="firstTask">＋ 新建任务</button></div></div>
-            <div class="step"><b>3 · 生成状态文档（可选）</b><span>让目录里有一份人也能读的进度。手改它不会被覆盖。</span>
-              <div style="margin-top:8px"><button class="btn" id="firstDoc">生成文档</button></div></div>
+            <div class="step"><b>3 · 生成状态文档（可选）${adoptState && adoptState.doc ? ` <span class="chip done">已完成</span>` : ""}</b><span>${adoptState && adoptState.doc
+              ? "目录里已经有 .task-center/status.md 了；库变了它会显示过期，重新生成不会覆盖你手改的内容。"
+              : "让目录里有一份人也能读的进度。手改它不会被覆盖。"}</span>
+              <div style="margin-top:8px"><button class="btn" id="firstDoc">${adoptState && adoptState.doc ? "查看文档" : "生成文档"}</button></div></div>
           </div>
         </div></div>`}
       </section>

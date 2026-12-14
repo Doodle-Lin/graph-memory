@@ -31,6 +31,7 @@
 | POST | `/api/v2/projects/archive` · `/unarchive` | `{project_id}` → 改状态，记录一条不删；走廊默认不显示归档项目 |
 | POST | `/api/v2/projects/remove` | `{project_id, confirm:"DELETE"}` → 连任务/日志/会话一起删，不可撤销；没有 confirm 返回 400 |
 | POST | `/api/v2/projects/unadopt` | `{project_id, dry_run?}` → 追加过的恢复原文、新建的删除、**被改过的不碰** |
+| POST | `/api/v2/projects/adoption` | `{project_id}` → 主工作区里 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 在不在、是不是我们写的（看标记段）；外加 `status.md` 是否存在。界面用它把已经做过的事标成"已完成" |
 | POST | `/api/v2/project/export` | `{project_id, dry_run?}` → 写 `<主工作区>/.task-center/status.md`；文件被手改过则只写 `.new`。分段固定为 **在跑 / 已完成 / 已放弃 / 未写回的会话 / 最近记录**：做完和放弃分开，仍然成立的会话缺口单独列出来并写明"补一条 `task_log` 就消失" |
 | POST | `/api/v2/project/drift` | `{project_id}` → `clean` / `stale` / `edited` / `missing`，附说明 |
 | POST | `/api/v2/session/open` | `{session_id, host, cwd}` → 按目录认项目；认不出就明说 |
