@@ -103,6 +103,11 @@ def main():
 
         # ---------------- P1-3 接入与撤销 ----------------
         (folder / "AGENTS.md").write_text("原有说明\n", encoding="utf-8")
+        # 预览：只说会写什么，不动磁盘
+        pre = src.call("/api/v2/projects/adopt", {"project_id": pid, "api_url": src.base, "dry_run": True})[1]
+        planned = {a["file"]: a["status"] for a in pre["actions"]}
+        check(planned.get("CLAUDE.md") == "created" and not (folder / "CLAUDE.md").exists(),
+              "接入：预览说明了会新建 CLAUDE.md，但没有写它")
         status, act = src.call("/api/v2/projects/adopt", {"project_id": pid, "api_url": src.base})
         files = {a["file"]: a["status"] for a in act["actions"]}
         check(files.get("AGENTS.md") == "appended", "接入：已有文件只追加")

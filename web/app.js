@@ -1309,12 +1309,55 @@ async function rowHandoff(projectId) {
 /* 把接入文件写进项目目录：调用 /api/v2/projects/adopt，把每个文件的处理结果摊开给人看。 */
 async function openAdopt(p) {
   if (!LIVE.on) { toast("演示模式：接入文件需要连上服务"); return; }
+  // 先预览：写文件之前让人看清要动哪些文件。和「从文件夹导入」保持同样的保护水平。
   try {
-    const res = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin });
-    showAdoptResult(p, res);
+    const res = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin, dry_run: true });
+    showAdoptPreview(p, res);
   } catch (e) {
-    toast("生成接入文件失败：" + friendlyError(e.message));
+    toast("预览失败：" + friendlyError(e.message));
   }
+}
+
+function showAdoptPreview(p, res) {
+  const actions = res.actions || [];
+  const willWrite = actions.filter(a => a.status === "created" || a.status === "appended");
+  const rows = actions.map(a => {
+    const label = {
+      created: "将新建", appended: "将追加", exists: "已存在（不改动）",
+      changed: "跳过（刚刚被改过）", skipped: "跳过", failed: "会失败"
+    }[a.status] || a.status;
+    // 服务端对"新建"给的原因就是"新建"，别在预览里重复一遍
+    const extra = a.reason && a.reason !== "新建" && a.reason !== label ? ` · ${esc(a.reason)}` : "";
+    return `<div class="kv2"><span class="k">${esc(a.file || "—")}</span>
+      <span class="v">${esc(label)}${extra}</span></div>`;
+  }).join("");
+  const snippet = actions.find(a => a.snippet && a.snippet.mcpServers);
+  $("#dialog").innerHTML = `
+    <header><b>接入前的预览 · ${esc(p.name)}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <div class="fhint">写进去的是"什么时候该记录状态"的指令，AI 靠它才知道要写回。已有文件只追加带标记的一段，不覆盖你的内容。</div>
+      ${rows || `<div style="color:var(--ink3);font-size:12.5px">这个项目还没有绑定工作区，先绑一个文件夹。</div>`}
+      ${snippet ? `<div class="fhint">项目里已有 <code>.mcp.json</code>，不会改动；需要合并这段：</div>
+        <pre class="md" style="max-height:200px">${esc(JSON.stringify(snippet.snippet, null, 2))}</pre>` : ""}
+    </div>
+    <footer><div class="hint">${willWrite.length ? `将写 ${willWrite.length} 个文件；预览没有动任何东西。` : "没有需要写入的文件。"}</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>取消</button>
+        ${willWrite.length ? `<button class="btn primary" id="doAdopt">确认写入</button>` : ""}
+      </div></footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  const go = $("#doAdopt");
+  if (go) go.onclick = async () => {
+    go.disabled = true;
+    try {
+      const written = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin });
+      showAdoptResult(p, written);
+    } catch (e) {
+      go.disabled = false;
+      toast("写入失败：" + friendlyError(e.message));
+    }
+  };
 }
 
 function showAdoptResult(p, res) {
