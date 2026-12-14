@@ -615,7 +615,7 @@ async function viewProject(pid, tid) {
         <div class="wsline">工作区 ${p.workspaces.map(w => `<code>${esc(w.path)}</code><span class="role">${w.role}</span>`).join('<span style="color:var(--line2)">·</span>')}</div>
       </div>
       <div style="display:flex;gap:8px">
-        <button class="btn" id="btnAdopt" title="把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录">接入</button>
+        <button class="btn" id="btnAdopt" title="${adoptState && adoptState.adopted ? "已经接入：点开可以看现状或撤销" : "把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录"}">${adoptState && adoptState.adopted ? "接入 ✓" : "接入"}</button>
         <button class="btn" id="btnDoc" title="查看/生成 .task-center/status.md">文档</button>
         <button class="btn" id="btnArchive" title="${p.status === "archived" ? "让它回到走廊" : "从走廊收起，记录一条不删"}">${p.status === "archived" ? "取消归档" : "归档"}</button>
         <button class="btn" id="btnHandoff">接力</button>
@@ -1179,13 +1179,28 @@ async function viewSettings() {
           ? [
               ["状态", "还没有登记过任何会话"],
               ["说明", "宿主没挂 hook。此时界面无法判断「有产出没记录」——不是没进展，是看不见"],
-              ["怎么接", "Claude Code：scripts/host-hook.ps1 -Event start / stop（见 docs/design/TASK_CENTER_HOSTS.md）"]
+              ["怎么接", "看下面那张卡，可以一键复制 hooks 配置"]
             ]
           : [
               ["已登记会话", String(watch.count)],
               ["最近一次", watch.last ? fmt(new Date(watch.last)) : "—"],
               ["能看到什么", "服务端按会话区间核对：改了工作区却没有记录，走廊上标「有产出无记录」"]
             ]
+    },
+    {
+      title: "让 AI 自动感知会话（可选）",
+      lines: info && info.hook_script
+        ? [["脚本", info.hook_script],
+           ["作用", "会话开始/结束时告诉服务端；有改动没记录时，走廊会标「有产出无记录」"],
+           ["怎么用", "把下面的 JSON 合并进 ~/.claude/settings.json 的 hooks"]]
+        : [["状态", "当前构建找不到 scripts/host-hook.ps1（可能不是从仓库运行的）"],
+           ["说明", "没有 hook 也能用：界面只是无法判断「有产出无记录」"]],
+      copy: info && info.hook_script ? JSON.stringify({
+        hooks: {
+          SessionStart: [{ hooks: [{ type: "command", command: `powershell -NoProfile -ExecutionPolicy Bypass -File "${info.hook_script}" -Event start -HostName claude-code` }] }],
+          Stop: [{ hooks: [{ type: "command", command: `powershell -NoProfile -ExecutionPolicy Bypass -File "${info.hook_script}" -Event stop -HostName claude-code` }] }]
+        }
+      }, null, 2) : null
     },
     {
       title: "备份",
@@ -1213,6 +1228,8 @@ async function viewSettings() {
               `<button data-den="${v}" class="${c.seg.value === v ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
             ${c.backup ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
               <button class="btn" id="btnBackup">${esc(c.backup.label)}</button></div>` : ""}
+            ${c.copy ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+              <button class="btn" data-copy="${esc(c.copy)}">复制 hook 配置</button></div>` : ""}
           </div>
         </article>`).join("")}
     </div>`;

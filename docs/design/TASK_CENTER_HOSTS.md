@@ -123,7 +123,9 @@ GM_ACTOR = "codex"
 
 ### 6.1 Claude Code 怎么挂
 
-`~/.claude/settings.json` 里加（Windows 路径按需改）：
+**最省事**：设置页「让 AI 自动感知会话」那张卡已经按当前构建算好了脚本路径，点「复制 hook 配置」就能拿到下面这段 JSON，合并进 `~/.claude/settings.json` 即可。
+
+手工写法（Windows 路径按需改）：
 
 ```json
 {

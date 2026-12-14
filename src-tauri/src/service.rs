@@ -31,9 +31,22 @@ pub fn run(data_dir: &Path, port: u16, web_root: Option<&Path>) -> Result<()> {
     )?;
     let listener = TcpListener::bind(("127.0.0.1", port)).context("bind local service port")?;
     let port = listener.local_addr()?.port();
+    // 界面要用「可复制的 hook 配置」，所以把仓库里的脚本路径一起报出去。
+    // 只从自身 exe 位置推：target/debug/x.exe → 上四级就是仓库根。找不到就报 null，不猜。
+    let hook_script = std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            p.parent()
+                .and_then(|d| d.parent())
+                .and_then(|d| d.parent())
+                .and_then(|d| d.parent())
+                .map(|root| root.join("scripts").join("host-hook.ps1"))
+        })
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string());
     let info = serde_json::json!({"protocol_version":1,"instance_id":uuid::Uuid::new_v4().to_string(),
         "pid":std::process::id(),"data_dir":data_dir,"api_url":format!("http://127.0.0.1:{port}"),
-        "mode":"keyword-only","experimental":true});
+        "mode":"keyword-only","experimental":true,"hook_script":hook_script});
     let temporary = data_dir.join("service.json.tmp");
     std::fs::write(&temporary, serde_json::to_vec_pretty(&info)?)?;
     std::fs::rename(&temporary, data_dir.join("service.json")).context("publish discovery")?;
