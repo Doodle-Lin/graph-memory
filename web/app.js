@@ -506,8 +506,12 @@ function viewCorridor() {
           : "现在没有在跑的项目；下面是还没有记录的项目。"}</div>`) + `</div>`;
 
   const collapsed = window.__collapsed || {};
+  // 一大片"没有记录"的项目默认收起：第一眼该看到在做的事，不是一个空项目名录。
+  // 用户点过之后以他的选择为准（存在 window.__collapsed 里）。
+  const dormantCollapsed = collapsed.dormant !== undefined ? !!collapsed.dormant : dormant.length > 5;
+  const collapsedView = { ...collapsed, dormant: dormantCollapsed };
   const groupLabel = (key, count, text) =>
-    `<button class="grouplbl" data-group="${key}"><span class="caret">${collapsed[key] ? "▸" : "▾"}</span>${text} · ${count} 个</button>`;
+    `<button class="grouplbl" data-group="${key}" data-collapsed="${collapsedView[key] ? 1 : 0}"><span class="caret">${collapsedView[key] ? "▸" : "▾"}</span>${text} · ${count} 个</button>`;
 
   if (f === "all" && closed.length) {
     html += groupLabel("closed", closed.length, "刚结束");
@@ -517,7 +521,7 @@ function viewCorridor() {
   }
   if (f === "all" && dormant.length) {
     html += groupLabel("dormant", dormant.length, "没有记录");
-    if (!collapsed.dormant) {
+    if (!dormantCollapsed) {
       html += `<div class="rows">` + dormant.map(p => `
         <article class="prow lean closed" data-id="${p.id}">
           <div class="spine done"></div>
@@ -533,7 +537,8 @@ function viewCorridor() {
   if (np) np.onclick = openNewProject;
   document.querySelectorAll("[data-group]").forEach(b => b.onclick = () => {
     window.__collapsed = window.__collapsed || {};
-    window.__collapsed[b.dataset.group] = !window.__collapsed[b.dataset.group];
+    // 用渲染时写下的真实状态取反：默认收起的分组第一次点击才是「展开」。(!undefined 会是 true，点了没反应。)
+      window.__collapsed[b.dataset.group] = b.dataset.collapsed !== "1";
     render();
   });
   const rb = $("#btnRetry");
