@@ -554,6 +554,7 @@ function viewProject(pid, tid) {
       </div>
       <div style="display:flex;gap:8px">
         <button class="btn" id="btnAdopt" title="把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录">接入</button>
+        <button class="btn" id="btnDoc" title="查看/生成 .task-center/status.md">文档</button>
         <button class="btn" id="btnHandoff">接力</button>
         <button class="btn primary" id="btnRecord">＋ 记录状态</button>
       </div>
@@ -624,6 +625,8 @@ function viewProject(pid, tid) {
   }
   const ad = $("#btnAdopt");
   if (ad) ad.onclick = () => openAdopt(p);
+  const doc = $("#btnDoc");
+  if (doc) doc.onclick = () => openProjectDoc(p);
   const ho = $("#btnHandoff");
   if (ho) ho.onclick = async () => {
     if (!LIVE.on) { toast("演示模式：接力需要连上服务"); return; }
@@ -1238,23 +1241,131 @@ function showAdoptResult(p, res) {
 
 function openNewProject() {
   if (!LIVE.on) { toast("演示模式：建项目需要连上服务（用 --web-root 启动，走 http 打开）"); return; }
+  // 先问"哪种方式"：手建，或从文件夹导入。导入是更自然的那条路，所以放在上面。
+  $("#dialog").innerHTML = `
+    <header><b>新增项目</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <button class="pick" id="pickFolder">从文件夹导入
+        <small>选一个已存在的目录，项目名默认取目录名；同一个目录导两次还是同一个项目</small></button>
+      <button class="pick" id="pickBlank">新建空白项目
+        <small>先建项目，稍后在项目页再绑工作区</small></button>
+    </div>
+    <footer><div class="hint">导入前会先给一份预览，确认了才写入。</div>
+      <div><button class="btn" data-close>关闭</button></div></footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  $("#pickFolder").onclick = () => openImportDialog();
+  $("#pickBlank").onclick = () => openBlankProject();
+}
+
+function openBlankProject() {
   formDialog({
     title: "建一个项目",
     hint: "工作区可留空，之后在项目页再绑",
-    fields: [
-      { name: "name", label: "项目名", required: true, placeholder: "例如：任务中心" },
-      { name: "path", label: "主工作区", placeholder: "E:\\workspace\\my-project", hint: "一个项目可以绑多个文件夹；这里先填主目录即可" }
-    ],
+    fields: [{ name: "name", label: "项目名", required: true, placeholder: "例如：任务中心" }],
     submitLabel: "建项目",
     onSubmit: async (v) => {
-      await api("/api/v2/projects", {
-        name: v.name,
-        workspaces: v.path ? [{ path: v.path, role: "main" }] : []
-      });
+      await api("/api/v2/projects", { name: v.name, workspaces: [] });
       toast("已创建 " + v.name);
       await refresh();
     }
   });
+}
+
+function openImportDialog() {
+  formDialog({
+    title: "从文件夹导入",
+    hint: "填一个已存在的目录。先预览，确认后才真正创建。",
+    fields: [{ name: "path", label: "文件夹路径", required: true, placeholder: "E:\\workspace\\my-project" }],
+    submitLabel: "预览",
+    onSubmit: async (v) => {
+      const res = await api("/api/v2/projects/import", { path: v.path, dry_run: true });
+      showImportPreview(v.path, res);
+    }
+  });
+}
+
+function showImportPreview(path, res) {
+  const kind = {
+    would_create: ["可以导入", `将创建项目「${res.name}」，并把 ${res.path} 绑成主工作区。`],
+    reused: ["这个目录已经是项目了", `属于「${res.name}」（${res.project_id}）。不会重复创建。`],
+    needs_confirm: ["需要你决定", res.reason || "这个文件夹有问题"]
+  }[res.status] || ["未知结果", String(res.status)];
+  const overlap = (res.overlapping || [])
+    .map(o => `<div class="kv2"><span class="k">${esc(o.project)}</span><span class="v">${esc(o.path)}</span></div>`)
+    .join("");
+  $("#dialog").innerHTML = `
+    <header><b>${esc(kind[0])}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <div class="fhint">${esc(kind[1])}</div>
+      <div class="kv2"><span class="k">目录</span><span class="v">${esc(res.path || path)}</span></div>
+      <div class="kv2"><span class="k">项目名</span><span class="v">${esc(res.name || "—")}</span></div>
+      ${overlap ? `<div class="fhint">这个文件夹里已有的项目：</div>${overlap}` : ""}
+    </div>
+    <footer><div class="hint">预览没有写入任何东西。</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>取消</button>
+        ${res.status === "would_create" ? `<button class="btn primary" id="doImport">确认导入</button>`
+          : res.status === "reused" ? `<button class="btn" id="openExisting">打开这个项目</button>` : ""}
+      </div></footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  const go = $("#doImport");
+  if (go) go.onclick = async () => {
+    go.disabled = true;
+    try {
+      const made = await api("/api/v2/projects/import", { path: res.path || path });
+      closeModal();
+      toast("已导入 " + (made.name || ""));
+      await refresh();
+      location.hash = `#/p/${made.project_id}`;
+    } catch (e) {
+      go.disabled = false;
+      toast("导入失败：" + friendlyError(e.message));
+    }
+  };
+  const open = $("#openExisting");
+  if (open) open.onclick = () => { closeModal(); location.hash = `#/p/${res.project_id}`; };
+}
+
+/* 项目页的「文档」：.task-center/status.md 和任务库对不对得上。 */
+async function openProjectDoc(p) {
+  if (!LIVE.on) { toast("演示模式：文档需要连上服务"); return; }
+  let drift;
+  try {
+    drift = await api("/api/v2/project/drift", { project_id: p.id });
+  } catch (e) { toast("读不到文档状态：" + friendlyError(e.message)); return; }
+  const label = {
+    clean: "文档与库一致",
+    stale: "库里有新进展，这份文档是旧的",
+    edited: "文档被手改过，它的内容不是状态",
+    missing: "还没有生成过状态文档"
+  }[drift.status] || drift.status;
+  $("#dialog").innerHTML = `
+    <header><b>状态文档 · ${esc(p.name)}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body">
+      <div class="fhint">${esc(label)}</div>
+      <div class="kv2"><span class="k">位置</span><span class="v">${esc(drift.file || "—")}</span></div>
+      <div class="fhint">${esc(drift.so || "")}</div>
+      <div class="fhint">这份文档只从任务库生成，不会被读回；手改它不会改变状态。</div>
+    </div>
+    <footer><div class="hint">${drift.status === "edited" ? "原文件不会被覆盖，新内容写到 status.md.new。" : ""}</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>关闭</button>
+        ${drift.status !== "clean" ? `<button class="btn primary" id="doExport">${drift.status === "missing" ? "生成文档" : "更新文档"}</button>` : ""}
+      </div></footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  const btn = $("#doExport");
+  if (btn) btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const res = await api("/api/v2/project/export", { project_id: p.id });
+      closeModal();
+      toast({ created: "已生成状态文档", updated: "已更新状态文档",
+              unchanged: "没有变化", edited: "原文件被改过，新内容写到 status.md.new" }[res.status] || res.status);
+    } catch (e) { btn.disabled = false; toast("生成失败：" + friendlyError(e.message)); }
+  };
 }
 
 /* 记录状态时最该先看到的是"卡住的"和"在做的"，不是按创建顺序排的任务列表。
