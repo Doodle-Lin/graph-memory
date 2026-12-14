@@ -39,7 +39,8 @@
 | GET | `/api/v2/activity` | 最近 200 个会话 + **仍然成立**的缺口。每个会话带 `logs_after`（会话结束后该项目又写了多少条记录）——**这不是"这次会话被写回了"**：日志没有会话 id，归因做不到，界面据此只说"之后有 N 条记录" |
 | GET | `/api/v2/doctor` | 体检：`{ok, checks:[{key, level: ok/warn/fail, label, detail, fix}]}`。判断只此一份，CLI 与设置页共用；`fail` 才算"必须修"，`warn` 影响的是可观测性 |
 | GET | `/api/v2/backup` | 导出整库 JSON（`format` / `schema_version` / 每表行数） |
-| POST | `/api/v2/backup/restore` | `{payload, dry_run?}` → 只允许恢复进空库；先验格式/版本/表/行数，再一个事务写入 || POST | `/api/v2/projects/adopt` | `{project_id, api_url, dry_run?}` → 把 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 落到每个工作区。**只追加不覆盖**；`.mcp.json` 已存在则只返回合并片段；`dry_run` 只报告不写盘 |
+| POST | `/api/v2/backup/restore` | `{payload, dry_run?}` → 只允许恢复进空库；先验格式/版本/表/行数，再一个事务写入 |
+| POST | `/api/v2/projects/adopt` | `{project_id, api_url, dry_run?}` → 把 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 落到每个工作区。**只追加不覆盖**；`.mcp.json` 已存在则只返回合并片段；`dry_run` 只报告不写盘 |
 | POST | `/api/v2/resolve` | `{cwd}` → 最长前缀匹配的工作区；匹配不到返回 `project_id:null` **并说明不猜** |
 | POST | `/api/v2/tasks` | 无 `task_id` = 新建；有 `task_id` + `expected_version` = 更新（版本不符 409） |
 | POST | `/api/v2/tasks/list` | `{project_id?, state?}`，阻塞优先排序 |
