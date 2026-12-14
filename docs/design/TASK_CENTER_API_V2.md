@@ -86,7 +86,7 @@ graph-memory-cli task ls --project p-xxxx
 
 | 工具 | 作用 |
 | --- | --- |
-| `task_resolve` | `{cwd?, include_done?}` → 项目 + 在跑的任务（含下一步、阻塞、完成条件进度）；匹配不到明确说 `no_match`，不猜。**仍然成立的会话缺口会一并警告**（"有 N 次会话改了工作区却没写记录"），并且提示补一条 `task_log` 就消失 |
+| `task_resolve` | `{cwd?, include_done?}` → 项目 + 在跑的任务（含下一步、阻塞、完成条件进度）；匹配不到明确说 `no_match`，不猜，**并给出两条把它变成项目的具体做法**（界面导入 / `task import --path`）。**仍然成立的会话缺口会一并警告**（"有 N 次会话改了工作区却没写记录"），并且提示补一条 `task_log` 就消失 |
 | `task_list` | `{project_id?, state?}`，按 阻塞→进行中→未开始→已完成→已放弃 排序 |
 | `task_set` | 建/改任务；新建要 `goal`；改要 `task_id + expected_version` |
 | `task_log` | **"记录项目状态"的唯一入口**；`actor` 缺省取 `GM_ACTOR`，`event_id` 缺省自动生成（重试请自带） |

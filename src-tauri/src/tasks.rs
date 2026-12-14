@@ -1521,7 +1521,7 @@ impl TaskStore {
             })),
             None => Ok(json!({
                 "project_id": null,
-                "reason": "no workspace matches this folder; write it to the inbox instead of guessing"
+                "reason": "no workspace matches this folder"
             })),
         }
     }

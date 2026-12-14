@@ -376,9 +376,13 @@ fn task_tool_call(name: &str, args: &serde_json::Value) -> Result<Vec<serde_json
             let pid = resolved.get("project_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if pid.is_empty() {
                 let reason = resolved.get("reason").and_then(|v| v.as_str()).unwrap_or("no match");
+                // 只说"不要猜"等于把人晾在原地：给出两条能立刻走的路，仍然不猜 project_id。
                 return Ok(text(format!(
-                    "未匹配到项目（{}）。\n当前目录：{}\n不要猜项目：让用户先在界面里建项目、把这个文件夹绑成工作区。",
-                    reason, cwd
+                    "未匹配到项目（{reason}）。\n当前目录：{cwd}\n\n\
+                     不要猜 project_id。要让它变成项目，二选一：\n  \
+                     · 界面：＋项目 → 从文件夹导入，选这个目录（会先给预览，确认才建）\n  \
+                     · 命令行：graph-memory-cli task import --path \"{cwd}\"\n\
+                     建好之后再调一次 task_resolve。"
                 )));
             }
             let tasks = post("/api/v2/tasks/list", serde_json::json!({"project_id": pid}))?;

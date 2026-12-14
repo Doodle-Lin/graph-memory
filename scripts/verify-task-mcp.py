@@ -161,6 +161,7 @@ def main():
             text, is_err = text_of(miss[0])
             check(not is_err and "未匹配到项目" in text and "不要猜" in text,
                   "目录不在任何项目里时明确 no_match，不猜也不报错")
+            check("task import --path" in text, "并且给出怎么把它变成项目的具体办法")
         finally:
             shutil.rmtree(stranger, ignore_errors=True)
 
