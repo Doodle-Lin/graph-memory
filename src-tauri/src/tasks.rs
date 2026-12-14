@@ -705,19 +705,7 @@ impl TaskStore {
 
         // 还没被写回的会话：改了工作区却没留记录。补一条日志它就不再出现——
         // 所以这份文档不会拿"历史缺口"去吓后来读它的 AI。
-        let open_gaps: Vec<(String, String, String)> = {
-            let mut st = self.db.prepare(
-                "SELECT s.closed_at, s.host, COALESCE(s.gap_reason, '') FROM t2_sessions s
-                 WHERE s.project_id=? AND s.gap=1 AND s.closed_at IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM t2_logs l
-                                   WHERE l.project_id=s.project_id AND l.at>s.closed_at)
-                 ORDER BY s.closed_at DESC LIMIT 10",
-            )?;
-            let rows = st.query_map([project_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        let open_gaps = self.standing_gaps(project_id, 10)?;
         if !open_gaps.is_empty() {
             body.push_str(&format!("## 未写回的会话（{}）\n\n", open_gaps.len()));
             body.push_str("_这些会话改了工作区却没有记录。补一条 `task_log` 之后就自动从这份文档里消失。_\n\n");
@@ -1936,13 +1924,41 @@ impl TaskStore {
         if let Some(ws) = &workspace {
             md.push_str(&format!("\n工作区：`{ws}`\n"));
         }
+        // 人比 AI 更容易把"没写"读成"没干"，所以接力摘要也要把这件事说出来。
+        let gaps = self.standing_gaps(&project_id, 5)?;
+        if !gaps.is_empty() {
+            md.push_str(&format!(
+                "\n> 注意：这个项目有 {} 次会话改了工作区却没写记录（最近一次 {}，{}）。\n\
+                 > 那不是「没进展」，是「没写」；补一条 `task_log` 之后就不再有这条提醒。\n",
+                gaps.len(),
+                gaps[0].1,
+                short_local(&gaps[0].0)
+            ));
+        }
 
         Ok(json!({
             "project": { "id": project_id, "name": project.0, "status": project.1 },
             "task": task,
             "workspace": workspace,
+            "gaps": gaps.len(),
             "markdown": md
         }))
+    }
+
+    /// 仍然成立的会话缺口：改了工作区却没写记录，且之后也没补过日志。
+    /// 走廊、报告、状态文档、接力摘要、MCP 都用这一条规则，别各写一份。
+    fn standing_gaps(&self, project_id: &str, limit: i64) -> TResult<Vec<(String, String, String)>> {
+        let mut st = self.db.prepare(
+            "SELECT s.closed_at, s.host, COALESCE(s.gap_reason, '') FROM t2_sessions s
+             WHERE s.project_id=? AND s.gap=1 AND s.closed_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM t2_logs l
+                               WHERE l.project_id=s.project_id AND l.at>s.closed_at)
+             ORDER BY s.closed_at DESC LIMIT ?",
+        )?;
+        let rows = st.query_map(params![project_id, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     fn recent_logs(&self, task_id: &str, limit: i64) -> TResult<Vec<Value>> {
@@ -3181,6 +3197,45 @@ mod tests {
         let after = std::fs::read_to_string(&doc).unwrap();
         assert!(!after.contains("## 未写回的会话"), "补记后不该再列：{after}");
         assert!(after.contains("补记了刚才那次会话"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_handoff_says_when_the_history_has_an_unwritten_session() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-ho-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Ho", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "要接力");
+
+        let before = s.route("POST", "/api/v2/handoff", json!({"project_id": pid})).unwrap();
+        assert!(!before["markdown"].as_str().unwrap().contains("没写记录"), "没缺口就别提");
+        assert_eq!(before["gaps"], 0);
+
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "ho", "host": "codex", "cwd": dir_s}))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("y.txt"), "work").unwrap();
+        s.route("POST", "/api/v2/session/close", json!({"session_id": "ho"})).unwrap();
+
+        let after = s.route("POST", "/api/v2/handoff", json!({"project_id": pid})).unwrap();
+        let md = after["markdown"].as_str().unwrap();
+        assert!(md.contains("没写记录"), "接力摘要要提到没写回的会话：{md}");
+        assert!(md.contains("codex"), "要写清是哪个宿主");
+        assert_eq!(after["gaps"], 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "补记", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+        let clean = s.route("POST", "/api/v2/handoff", json!({"project_id": pid})).unwrap();
+        assert!(!clean["markdown"].as_str().unwrap().contains("没写记录"), "补记后不再提醒");
+        assert_eq!(clean["gaps"], 0);
 
         std::fs::remove_dir_all(&dir).ok();
     }
