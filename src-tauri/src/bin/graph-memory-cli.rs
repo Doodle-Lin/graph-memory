@@ -1085,12 +1085,24 @@ fn task_import(args: &[String]) -> Result<i32, (i32, String)> {
     }
     let res = post_v2(&base, "/api/v2/projects/import", body)?;
     match field(&res, "status") {
-        "created" => println!("已建项目「{}」→ {}", field(&res, "name"), field(&res, "path")),
-        "reused" => println!(
-            "这个文件夹已经属于项目「{}」（{}），没有重复创建",
-            field(&res, "name"),
-            field(&res, "project_id")
-        ),
+        "created" => {
+            println!("已建项目「{}」→ {}", field(&res, "name"), field(&res, "path"));
+            // 建完项目最容易卡住的问题就是"然后呢"。给出两条能直接跑的命令，不是一段说明文。
+            let pid = field(&res, "project_id");
+            println!("\n下一步（都可以跳过，先做哪条都行）：");
+            println!("  · 把接入文件放进项目，让 AI 知道什么时候该写回：");
+            println!("      graph-memory-cli task adopt --project {pid}");
+            println!("  · 建第一项在跑的工作（goal 必填：没有目标的任务只是一条笔记）：");
+            println!("      graph-memory-cli task add --project {pid} --title \"先写第一件事\" --goal \"为什么做它\"");
+        }
+        "reused" => {
+            println!(
+                "这个文件夹已经属于项目「{}」（{}），没有重复创建",
+                field(&res, "name"),
+                field(&res, "project_id")
+            );
+            println!("\n要接着做，用：graph-memory-cli task ls --project {}", field(&res, "project_id"));
+        }
         "would_create" => println!(
             "将建项目「{}」→ {}（dry-run，没有写入）",
             field(&res, "name"),

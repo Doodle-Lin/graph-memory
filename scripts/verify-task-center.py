@@ -212,6 +212,33 @@ def main():
         check(len(src.call("/api/v2/projects")[1]["projects"]) == 0, "删除：项目没了")
         check(len(src.call("/api/v2/tasks/list", {})[1]["tasks"]) == 0, "删除：任务一起没了")
         check(len(src.call("/api/v2/report", {})[1]["entries"]) == 0, "删除：日志一起没了")
+
+        # ---------------- 首次使用：从零到走廊（新用户路径坏了最致命） ----------------
+        first_dir = Path(tempfile.mkdtemp(prefix="gm-firstrun-"))
+        try:
+            step = src.call("/api/v2/projects/import", {"path": str(first_dir)})
+            check(step[1] and step[1]["status"] == "created", "新用户 1/5：从文件夹建项目")
+            fpid = step[1]["project_id"]
+
+            adopted = src.call("/api/v2/projects/adopt", {"project_id": fpid, "api_url": src.base})[1]
+            made = {a["file"]: a["status"] for a in adopted["actions"]}
+            check(made.get("AGENTS.md") == "created" and (first_dir / "AGENTS.md").exists(),
+                  "新用户 2/5：接入文件写进目录")
+
+            first_task = src.call("/api/v2/tasks", {
+                "project_id": fpid, "title": "先写第一件事", "goal": "为什么做它",
+                "stage": "实现", "state": "doing", "next_step": "做完记录一次"})[1]
+            check(first_task["state"] == "doing", "新用户 3/5：建了第一项在跑的工作")
+
+            logged = src.call("/api/v2/log", {
+                "task_id": first_task["id"], "summary": "第一次记录状态",
+                "actor": "human", "state": "doing", "next_step": "下一步"})[1]
+            check(logged["task"]["version"] == 2, "新用户 4/5：写进第一条状态")
+
+            mine = [p for p in src.call("/api/v2/projects")[1]["projects"] if p["id"] == fpid][0]
+            check(mine["counts"]["open"] == 1, "新用户 5/5：走廊上这个项目显示 1 项未完成")
+        finally:
+            shutil.rmtree(first_dir, ignore_errors=True)
     finally:
         src.stop()
         dst.stop()

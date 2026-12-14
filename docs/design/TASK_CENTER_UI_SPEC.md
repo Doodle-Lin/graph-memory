@@ -191,10 +191,10 @@
 
 | 判据 | 门槛 | 怎么测 | 当前 |
 | --- | --- | --- | --- |
-| 从文件夹导入 | 先预览后写入；同一目录导两次是同一个项目；重名或目录里已有别的项目时只报告不建 | 合成点击 + 接口核对 | 通过：9/9（82-ui-import-ok.png）；`reused` 时项目数仍为 1；脚本 44/44 |
+| 从文件夹导入 | 先预览后写入；同一目录导两次是同一个项目；重名或目录里已有别的项目时只报告不建 | 合成点击 + 接口核对 | 通过：9/9（82-ui-import-ok.png）；`reused` 时项目数仍为 1；脚本 49/49 |
 | 接入先预览 | 点「接入」先看到将新建/将追加的文件，磁盘不动 | 合成点击 + 磁盘核对 | 通过：6/6（94-adopt-preview-state.png）；预览阶段 `drift` 仍 `missing` |
 | 撤销接入 | 追加过的逐字还原、我们新建的删除、**被改过的一律不碰** | 合成点击 + 磁盘核对 | 通过：5/5（92-unadopt-ui.png）；`AGENTS.md` 回到接入前原文，`CLAUDE.md` 消失 |
-| 状态文档卡 | missing / stale / edited / clean 四态可区分；手改过的文件不被覆盖 | 合成点击 + 接口核对 | 通过（81-ui-import.png；脚本 44/44）|
+| 状态文档卡 | missing / stale / edited / clean 四态可区分；手改过的文件不被覆盖 | 合成点击 + 接口核对 | 通过（81-ui-import.png；脚本 49/49）|
 | 归档可逆 | 归档后走廊不显示、记录一条不删、可取消 | 合成点击 | 通过：9/9（91-archive.png）；归档档里能找到它 |
 | 删除项目 | **界面没有入口**；CLI 必须 `--confirm DELETE` | 代码检索 + CLI 实测 | 通过：界面上只有归档；无 confirm 返回 2 并拒绝 |
 | 备份导出 | 设置页一键导出，拿到的是 `task-center-v2` 且行数真实 | 合成点击 + blob 解析 | 通过：6/6（83-settings-backup.png）|
@@ -206,7 +206,7 @@
 | 大分组默认收起 | "没有记录"超过 5 个时默认收起；点一次展开、再点收起；箭头与行数始终一致 | 合成点击 + DOM 断言 | 通过：7/7（98-collapse-check.png）。**顺带修掉一个真 bug**：原 toggle 是 `!当前存储值`，默认收起时 `!undefined === true`，第一次点击等于没反应 |
 | 全部放弃 ≠ 做完了 | 一条完成的都没有的项目进「已放弃」组，行上标「全部放弃」，不给"完成"的灰色条；顶部统计与筛选档位同步 | 合成点击 + DOM 断言 | 通过：7/7（99-dropped-group.png）。**这是看真实库发现的**：只有一条作废任务的 Graph Memory 原来显示在「刚结束」里，读起来像项目做完了 |
 | 覆盖缺口只按"记录"算 | 只有会话缺口（有产出无记录）的日期，仍算那一天没有记录；报告顶部"条记录"不含缺口，另起一个"未写回的会话"计数 | 合成点击 + DOM 断言 | 通过：3/3（100-gap-only-day.png）、2/2（101-report-counts.png）|
-| 结果可复现 | 以上能力有一次性的脚本，不是只在我这次终端里跑过 | 脚本 | `python scripts/verify-task-center.py`（44 项）与 `scripts/verify-task-mcp.py`（18 项） |
+| 结果可复现 | 以上能力有一次性的脚本，不是只在我这次终端里跑过 | 脚本 | `python scripts/verify-task-center.py`（49 项）与 `scripts/verify-task-mcp.py`（18 项） |
 
 ## 9. 与实现的对应
 
@@ -214,4 +214,4 @@
 - **启动入口**：仓库根目录的 `start-task-center.cmd`（或 `scripts/start-task-center.ps1`）。它自己找二进制、挑空闲端口、等 `service.json` 就绪再开浏览器。手工敲 `graph-memory-service` 会失败——二进制在 `src-tauri\target\debug\` 下，不在 PATH 里；另外 PowerShell 5.1 读无 BOM 的 .ps1 会按 ANSI 解析中文，脚本必须存成 UTF-8 with BOM。
 - **开发期控件不在界面上**：信息密度的"全量对照"仍是 URL 钩子（`#/?density=full`），空态预览是 `#/?empty=1`，接口自检是 `#/?selftest=1`。**用户可见的密度开关**（舒适/紧凑）在设置页，属于使用者偏好，存本机 `localStorage`。
 - 门禁口径：新增或修改界面行为时，先在本文件里找到对应的一行；找不到就先补一行，再改代码。**"看起来对"不算通过**，必须有截图 / DOM 断言 / 接口核对中的至少一种证据，并写清数据形状与视口。
-- 可复现的验证入口：`scripts/verify-task-center.py`（三期能力，44 项）、`scripts/verify-task-mcp.py`（MCP 协议层，18 项）、`cargo test --lib`。界面层仍是"注入脚本 + 截图"，脚本不进产品文件，跑完即删。
+- 可复现的验证入口：`scripts/verify-task-center.py`（三期能力 + 新用户路径，49 项）、`scripts/verify-task-mcp.py`（MCP 协议层，18 项）、`cargo test --lib`。界面层仍是"注入脚本 + 截图"，脚本不进产品文件，跑完即删。
