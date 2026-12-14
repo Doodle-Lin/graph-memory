@@ -640,9 +640,15 @@ impl TaskStore {
             let s = t["state"].as_str().unwrap_or("");
             s != "done" && s != "abandoned"
         }).collect();
-        let done: Vec<&Value> = tasks.iter().filter(|t| {
-            matches!(t["state"].as_str().unwrap_or(""), "done" | "abandoned")
-        }).collect();
+        // 做完和放弃是两件事：一份给 AI 读的状态文档里更不能混。
+        let finished: Vec<&Value> = tasks
+            .iter()
+            .filter(|t| t["state"].as_str() == Some("done"))
+            .collect();
+        let dropped: Vec<&Value> = tasks
+            .iter()
+            .filter(|t| t["state"].as_str() == Some("abandoned"))
+            .collect();
 
         body.push_str(&format!("## 在跑（{}）\n\n", live.len()));
         if live.is_empty() {
@@ -681,14 +687,18 @@ impl TaskStore {
             body.push('\n');
         }
 
-        if !done.is_empty() {
-            body.push_str(&format!("## 已结束（{}）\n\n", done.len()));
-            for t in &done {
-                body.push_str(&format!(
-                    "- {} — {}\n",
-                    t["title"].as_str().unwrap_or("?"),
-                    t["state"].as_str().unwrap_or("?")
-                ));
+        if !finished.is_empty() {
+            body.push_str(&format!("## 已完成（{}）\n\n", finished.len()));
+            for t in &finished {
+                body.push_str(&format!("- {}\n", t["title"].as_str().unwrap_or("?")));
+            }
+            body.push('\n');
+        }
+        if !dropped.is_empty() {
+            body.push_str(&format!("## 已放弃（{}）\n\n", dropped.len()));
+            body.push_str("_这些没有做完，是不做了——不要当成已完成。_\n\n");
+            for t in &dropped {
+                body.push_str(&format!("- {}\n", t["title"].as_str().unwrap_or("?")));
             }
             body.push('\n');
         }
@@ -3073,6 +3083,39 @@ mod tests {
         let after = s.route("POST", "/api/v2/report", json!({})).unwrap();
         assert!(after["gaps"].as_array().unwrap().is_empty(), "补记之后不该再报缺口：{after}");
         assert_eq!(after["entries"].as_array().unwrap().len(), 1);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_status_document_keeps_finished_and_dropped_apart() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-doc2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Doc2", &[dir_s.as_str()]);
+
+        let done = task(&mut s, &pid, "做完的事");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": done, "summary": "交付了", "actor": "human", "state": "done"}),
+        )
+        .unwrap();
+        let dropped = task(&mut s, &pid, "放弃的事");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": dropped, "summary": "不做了", "actor": "human", "state": "abandoned"}),
+        )
+        .unwrap();
+
+        s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap();
+        let text = std::fs::read_to_string(dir.join(".task-center").join("status.md")).unwrap();
+        assert!(text.contains("## 已完成（1）"), "要有单独的已完成段：{text}");
+        assert!(text.contains("## 已放弃（1）"), "要有单独的已放弃段：{text}");
+        assert!(text.contains("这些没有做完，是不做了"), "已放弃段要说清它不算完成");
+        assert!(!text.contains("## 已结束"), "旧的混在一起的说法不该再出现");
 
         std::fs::remove_dir_all(&dir).ok();
     }
