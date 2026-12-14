@@ -621,6 +621,20 @@ function viewProject(pid, tid) {
           </div>
         </div>
         <div class="panel">
+          <h3>会话观测</h3>
+          <div class="sbody">
+            ${p.lastSessionAt
+              ? `<div class="kv"><span>最近一次会话</span><b>${fmt(new Date(p.lastSessionAt))}</b></div>`
+              : `<div style="font-size:12px;color:var(--ink3)">还没有登记过会话。宿主没接 hook 时，界面无法判断"有产出没记录"——不是没进展，是看不见。</div>`}
+            ${p.gap
+              ? `<div class="kv"><span>未写回</span><b style="color:var(--danger,#b3261e)">有产出无记录</b></div>
+                 <div style="font-size:12px;color:var(--ink3);margin-top:4px;line-height:1.6">${esc(p.gap.reason || "")}<br>${esc(HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : (p.gap.host || "未知"))} · ${fmt(new Date(p.gap.at))}</div>`
+              : p.lastSessionAt
+                ? `<div class="kv"><span>未写回</span><b>没有</b></div>`
+                : ""}
+          </div>
+        </div>
+        <div class="panel">
           <h3>相关记录 · 经验</h3>
           <div class="sbody">
             ${NOTES.filter(n=>n.project===p.id).map(n=>`<div class="recall"><b>${esc(n.text)}</b><em>${fmt(n.at)} · 个人经验</em></div>`).join("") || `<div style="font-size:12px;color:var(--ink3)">没有相关经验。经验只在真的复用时才有用，不主动堆。</div>`}
