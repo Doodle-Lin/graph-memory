@@ -114,11 +114,51 @@ GM_ACTOR = "codex"
 
 **命令本身已验证**（`verify-task-mcp.py` 里有 3 项断言覆盖）：`graph-memory-cli task log` 能写入、`task ls` 读得回来、写入只落一条。
 
-```powershell
-graph-memory-cli task log --id <task-id> --summary "…" --actor <host> --state doing --next "…"
+兜底不是"替模型写日志"，而是**让"没写"这件事可被发现**：
+
+1. 宿主在会话开始/结束时调一次 `scripts/host-hook.ps1`；
+2. 服务端在 close 时自己核对：这段时间该项目的日志条数、工作区文件有没有变动；
+3. 改了却没写 → 记一条缺口，走廊上标 **有产出无记录**（悬停给出原因、来源和时间）；
+4. 之后补一条日志，缺口自动不成立——补记录就是修复。
+
+### 6.1 Claude Code 怎么挂
+
+`~/.claude/settings.json` 里加（Windows 路径按需改）：
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File E:\\workspace\\graph-memory\\scripts\\host-hook.ps1 -Event start -HostName claude-code" }] }],
+    "Stop": [{ "hooks": [{ "type": "command",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File E:\\workspace\\graph-memory\\scripts\\host-hook.ps1 -Event stop -HostName claude-code" }] }]
+  }
+}
 ```
 
-**hook 还没接**：把它挂到 Claude Code 的 `Stop` / DSH 的 `turn end` 上就能在模型没调工具时也留下记录。但要先想清楚一件事——hook 只该记录"有活动"，不该替模型编状态，否则等于把假状态写进库（走廊的"现在"会被流水账淹掉）。合理的形态是：hook 记到单独的"待补记"队列，界面提示"这个目录今天有活动但没写状态"，由人或模型补一条；这属于新功能，没排期。
+脚本自己取当前目录、自己记 session id（同一个目录的 start/stop 用同一个 id），
+**任何失败都退出 0**——服务没起、CLI 找不到，都不会拖住宿主会话。
+
+### 6.2 Codex / DSH
+
+- **Codex**：没有 Stop 等价钩子，只能靠 MCP 工具自觉（§8 的实测：写回需要指令）。没接观测时，设置页会明说"还没有登记过任何会话"。
+- **DSH**：`dsh-plugins/graph-memory-hook` 目前只覆盖 v1 的 work_log；接 v2 需要装插件改 profile，尚未做。
+
+### 6.3 没接 hook 时界面怎么说
+
+这一点是刻意设计的：没有会话记录 ≠ 没有进展。
+
+- 设置页「会话观测」：`还没有登记过任何会话` + `不是没进展，是看不见`；
+- 走廊上只陈述事实（`最后记录 N 天前`），**不再写"N 天未更新"**——那句话在没有观测能力时是在编。
+
+实测（真起服务 + 真跑 hook）：
+
+```
+第一段会话（claude-code）：改了文件、没写日志 → gap=1  这次会话改动了工作区，但没有写入任何记录
+第二段会话（codex）：改了文件、也写了日志     → gap=0
+走廊红标：有产出无记录（悬停：原因 · 来源 claude-code · 时间）
+补一条日志后红标消失
+```
 
 ## 7. 复验清单
 

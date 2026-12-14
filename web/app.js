@@ -394,7 +394,7 @@ function rowHtml(p, i, closed) {
     ? `<span class="chip danger" title="${esc((p.gap.reason || "") + " · 来源 " + (HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : p.gap.host || "未知") + " · " + fmt(new Date(p.gap.at)))}">有产出无记录</span>`
     : "";
   const chips = lean
-    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · ${staleDays} 天未更新` : ""}</span>${gapChip}`
+    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · 最后记录 ${staleDays} 天前` : ""}</span>${gapChip}`
     : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${gapChip}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
   const nextLine = closed ? "" :
     `<div class="pline"><span class="k accent">下一步</span><span class="v ${nx?"":"muted"}" title="${nx ? esc(nx.text) : ""}">${nx ? esc(nx.text) : "未记录下一步"}</span></div>`;
@@ -970,10 +970,23 @@ async function viewSettings() {
   if (LIVE.on) {
     try { info = await api("/api/service"); } catch (e) { err = e.message; }
   }
+  // 会话观测：有没有 hook 在报告，是"能不能判断有产出没记录"的前提。没接就明说没接。
+  let watch = { count: 0, last: null, error: null };
+  if (LIVE.on) {
+    try {
+      const act = await api("/api/v2/activity");
+      const list = act.sessions || [];
+      watch.count = list.length;
+      watch.last = list.length ? list[0].last_seen_at || list[0].started_at : null;
+    } catch (e) { watch.error = e.message; }
+  }
   if (location.hash !== hashAtStart) return;
 
   const cli = `graph-memory-cli task log --id <task-id> --summary "做了什么" --actor claude-code --state doing --next "下一步"`;
   const cliShort = `graph-memory-cli task log --id <task-id> --summary "…" --actor <tool>`;
+  // 必须定义在 cards 之前：cards 里会用到它，const 在声明前使用会抛 TDZ 错，
+  // 整个设置页就会卡在"读取中…"（这轮就是这么踩的）。
+  const tidy = (v) => String(v || "").replace(/^\\\\\?\\/, "");
   const cards = [
     {
       title: "服务",
@@ -1008,6 +1021,22 @@ async function viewSettings() {
       ]
     },
     {
+      title: "会话观测",
+      lines: watch.error
+        ? [["状态", "读不到：" + watch.error]]
+        : watch.count === 0
+          ? [
+              ["状态", "还没有登记过任何会话"],
+              ["说明", "宿主没挂 hook。此时界面无法判断「有产出没记录」——不是没进展，是看不见"],
+              ["怎么接", "Claude Code：scripts/host-hook.ps1 -Event start / stop（见 docs/design/TASK_CENTER_HOSTS.md）"]
+            ]
+          : [
+              ["已登记会话", String(watch.count)],
+              ["最近一次", watch.last ? fmt(new Date(watch.last)) : "—"],
+              ["能看到什么", "服务端按会话区间核对：改了工作区却没有记录，走廊上标「有产出无记录」"]
+            ]
+    },
+    {
       title: "备份",
       lines: [
         ["导出", "项目 / 工作区 / 任务 / 日志 / 事件，一份 JSON，带格式与版本号"],
@@ -1017,7 +1046,6 @@ async function viewSettings() {
     }
   ];
 
-  const tidy = (v) => String(v || "").replace(/^\\\\\?\\/, "");
   $("#view").innerHTML = `
     <div class="top"><div><h1>设置</h1><div class="sub">只放会影响"状态可不可信"的信息</div></div></div>
     <div class="rows">
