@@ -9,6 +9,7 @@
 use crate::memory_store::{normalized_directory, ApiError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 type TResult<T> = Result<T, ApiError>;
@@ -176,6 +177,31 @@ Codex 用户：MCP 要写在 `~/.codex/config.toml` 的 `[mcp_servers.taskcenter
 `env.GM_API_URL` 指向本机服务地址（命令行覆盖不可靠，见 docs/design/TASK_CENTER_HOSTS.md）。
 "#;
 
+const STATUS_DOC_DIR: &str = ".task-center";
+const STATUS_DOC_NAME: &str = "status.md";
+
+fn sha256_hex(text: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// 文档第一行是生成头，正文从第二行开始。没有换行就当作全是正文。
+fn split_status_doc(text: &str) -> (Option<&str>, &str) {
+    match text.find('\n') {
+        Some(i) => (Some(&text[..i]), &text[i + 1..]),
+        None => (None, text),
+    }
+}
+
+fn header_hash(header: &str) -> Option<&str> {
+    let marker = "body-sha256: ";
+    let start = header.find(marker)? + marker.len();
+    let rest = &header[start..];
+    let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
 /// 先写同目录临时文件、sync、再 rename 覆盖。中途失败最多留下一个 `.tmp`，
 /// 不会留下写了一半的文件让下一个读的人解析出错。
 fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
@@ -258,6 +284,8 @@ impl TaskStore {
             ("POST", "/api/v2/projects/import") => self.import_folder(body),
             ("GET", "/api/v2/backup") => self.backup_export(),
             ("POST", "/api/v2/backup/restore") => self.backup_restore(body),
+            ("POST", "/api/v2/project/export") => self.export_doc(body),
+            ("POST", "/api/v2/project/drift") => self.doc_drift(body),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/resolve") => self.resolve(body),
@@ -459,6 +487,230 @@ impl TaskStore {
             out.push(Value::Object(obj));
         }
         Ok(out)
+    }
+
+    // ---------- status.md 单向投影：库 → 文件，绝不反向 ----------
+
+    fn main_workspace(&self, project_id: &str) -> TResult<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT path FROM t2_workspaces WHERE project_id=?
+                 ORDER BY CASE role WHEN 'main' THEN 0 ELSE 1 END, path LIMIT 1",
+                [project_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    fn status_doc_path(&self, project_id: &str) -> TResult<Option<std::path::PathBuf>> {
+        let ws = match self.main_workspace(project_id)? {
+            Some(w) => w,
+            None => return Ok(None),
+        };
+        let native = if cfg!(windows) { ws.replace('/', "\\") } else { ws };
+        Ok(Some(
+            std::path::Path::new(&native)
+                .join(STATUS_DOC_DIR)
+                .join(STATUS_DOC_NAME),
+        ))
+    }
+
+    /// 渲染文档：**只读库**，不读任何文件。返回 (完整文本, 正文字符哈希)。
+    fn render_status_doc(&self, project_id: &str) -> TResult<(String, String)> {
+        let (name, _status): (String, String) = self.db.query_row(
+            "SELECT name,status FROM t2_projects WHERE id=?",
+            [project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let all = self.list_tasks(json!({ "project_id": project_id }))?;
+        let tasks = all["tasks"].as_array().cloned().unwrap_or_default();
+
+        let mut logs: Vec<(String, String, String, String)> = Vec::new();
+        {
+            let mut st = self.db.prepare(
+                "SELECT at,actor,summary,next_after FROM t2_logs
+                 WHERE project_id=? ORDER BY at DESC LIMIT 10",
+            )?;
+            let rows = st.query_map([project_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+            for row in rows {
+                logs.push(row?);
+            }
+        }
+
+        let mut body = String::new();
+        body.push_str(&format!("# {name} · 项目状态\n\n"));
+        body.push_str(
+            "> 这份文件由任务中心生成。**状态以任务库为准**，这里只读；\n\
+             > 要改状态请让 AI 调用 `task_log`，或在界面里记录。手改这里的内容不会回流。\n\n",
+        );
+        body.push_str(&format!("项目：`{project_id}`\n\n"));
+
+        let live: Vec<&Value> = tasks.iter().filter(|t| {
+            let s = t["state"].as_str().unwrap_or("");
+            s != "done" && s != "abandoned"
+        }).collect();
+        let done: Vec<&Value> = tasks.iter().filter(|t| {
+            matches!(t["state"].as_str().unwrap_or(""), "done" | "abandoned")
+        }).collect();
+
+        body.push_str(&format!("## 在跑（{}）\n\n", live.len()));
+        if live.is_empty() {
+            body.push_str("_没有进行中的任务。_\n\n");
+        }
+        for t in &live {
+            let state = t["state"].as_str().unwrap_or("?");
+            let blockers = t["blockers"].as_array().cloned().unwrap_or_default();
+            body.push_str(&format!(
+                "- **{}** — `{}` · {} · v{}\n",
+                t["title"].as_str().unwrap_or("?"),
+                state,
+                t["stage"].as_str().unwrap_or("-"),
+                t["version"].as_i64().unwrap_or(0)
+            ));
+            let goal = t["goal"].as_str().unwrap_or("");
+            if !goal.is_empty() {
+                body.push_str(&format!("  - 目标：{goal}\n"));
+            }
+            let next = t["next_step"].as_str().unwrap_or("");
+            body.push_str(&format!(
+                "  - 下一步：{}\n",
+                if next.is_empty() { "未记录" } else { next }
+            ));
+            for b in &blockers {
+                body.push_str(&format!("  - 卡在：{}\n", b.as_str().unwrap_or("")));
+            }
+            let crit = t["done_criteria"].as_array().cloned().unwrap_or_default();
+            if !crit.is_empty() {
+                let checked = crit
+                    .iter()
+                    .filter(|c| c["done"].as_bool().unwrap_or(false))
+                    .count();
+                body.push_str(&format!("  - 完成条件：{checked}/{}\n", crit.len()));
+            }
+            body.push('\n');
+        }
+
+        if !done.is_empty() {
+            body.push_str(&format!("## 已结束（{}）\n\n", done.len()));
+            for t in &done {
+                body.push_str(&format!(
+                    "- {} — {}\n",
+                    t["title"].as_str().unwrap_or("?"),
+                    t["state"].as_str().unwrap_or("?")
+                ));
+            }
+            body.push('\n');
+        }
+
+        body.push_str("## 最近记录\n\n");
+        if logs.is_empty() {
+            body.push_str("_还没有任何记录。_\n");
+        }
+        for (at, actor, summary, next) in &logs {
+            body.push_str(&format!("- `{}` **{}**：{}", at, actor, summary));
+            if !next.is_empty() {
+                body.push_str(&format!("（下一步：{}）", next));
+            }
+            body.push('\n');
+        }
+
+        let hash = sha256_hex(&body);
+        // 时间只放头部：正文必须只由库里的内容决定，否则每次重算哈希都不一样，
+        // "文档是否过期"就永远判成过期。
+        let full = format!(
+            "<!-- generated by task-center v2 · at: {} · body-sha256: {hash} -->\n{body}",
+            now()
+        );
+        Ok((full, hash))
+    }
+
+    /// 把当前状态写成 `status.md`。**已经被人改过的文件绝不覆盖**，只写 `.new`。
+    fn export_doc(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let dry = body["dry_run"].as_bool().unwrap_or(false);
+        let path = self.status_doc_path(&project_id)?.ok_or_else(|| {
+            ApiError(400, "this project has no workspace; bind a folder before exporting".into())
+        })?;
+        let (full, hash) = self.render_status_doc(&project_id)?;
+
+        let existing = std::fs::read_to_string(&path).ok();
+        let mut status = "created";
+        let mut note = "";
+        if let Some(ref old) = existing {
+            let (header, old_body) = split_status_doc(old);
+            let edited = header
+                .and_then(header_hash)
+                .map(|h| h != sha256_hex(old_body))
+                .unwrap_or(true); // 没有头（不是我们生成的）也按"人写的"处理
+            if edited {
+                status = "edited";
+                note = "文件被改过或是别处写的，没有覆盖；新内容写到 .new";
+            } else if old_body == split_status_doc(&full).1 {
+                // 只比正文：头部的时间戳每次都会变，不该让"有没有变化"取决于它
+                status = "unchanged";
+            } else {
+                status = "updated";
+            }
+        }
+        let target = if status == "edited" {
+            path.with_file_name(format!("{STATUS_DOC_NAME}.new"))
+        } else {
+            path.clone()
+        };
+        if !dry && status != "unchanged" {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| ApiError(500, format!("cannot create {}: {e}", parent.display())))?;
+            }
+            write_atomic(&target, &full)
+                .map_err(|e| ApiError(500, format!("cannot write {}: {e}", target.display())))?;
+        }
+        Ok(json!({
+            "status": status, "dry_run": dry, "note": note,
+            "file": target.display().to_string(), "sha256": hash
+        }))
+    }
+
+    /// 文档是否过期：既能发现"文档被人改过"，也能发现"库里比文档新"。
+    fn doc_drift(&self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let path = self.status_doc_path(&project_id)?.ok_or_else(|| {
+            ApiError(400, "this project has no workspace; nothing to compare".into())
+        })?;
+        let (_, fresh_hash) = self.render_status_doc(&project_id)?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(_) => {
+                return Ok(json!({
+                    "status": "missing", "file": path.display().to_string(),
+                    "so": "文档还没生成过，或已被删除；以任务库为准"
+                }))
+            }
+        };
+        let (header, doc_body) = split_status_doc(&text);
+        let doc_hash = sha256_hex(doc_body);
+        let declared = header.and_then(header_hash).unwrap_or("").to_string();
+        let edited = declared != doc_hash;
+        let stale = doc_hash != fresh_hash;
+        Ok(json!({
+            "status": if edited { "edited" } else if stale { "stale" } else { "clean" },
+            "file": path.display().to_string(),
+            "declared_sha256": declared,
+            "actual_sha256": doc_hash,
+            "fresh_sha256": fresh_hash,
+            "so": if edited {
+                "文档被手改过，它的内容不是状态；请以 task_resolve / 界面为准"
+            } else if stale {
+                "库里有新进展，这份文档是旧的；重新导出即可"
+            } else {
+                "文档与库一致"
+            }
+        }))
     }
 
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
@@ -1990,6 +2242,98 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.0, 400);
         assert!(err.1.contains("declares"), "{err:?}");
+    }
+
+    #[test]
+    fn status_doc_is_generated_from_the_store_and_never_overwrites_a_hand_edit() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-doc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Doc", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "写文档");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "第一条记录", "actor": "human",
+                   "state": "doing", "next_step": "导出文档"}),
+        )
+        .unwrap();
+
+        // 还没有工作区文件时：missing
+        let missing = s.route("POST", "/api/v2/project/drift", json!({"project_id": pid})).unwrap();
+        assert_eq!(missing["status"], "missing");
+
+        let out = s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap();
+        assert_eq!(out["status"], "created");
+        let doc = dir.join(".task-center").join("status.md");
+        assert!(doc.exists(), "文档应该写在 <工作区>/.task-center/status.md");
+        let text = std::fs::read_to_string(&doc).unwrap();
+        assert!(text.contains("# Doc · 项目状态"));
+        assert!(text.contains("第一条记录"), "文档里要有最近的记录");
+        assert!(text.contains("下一步：导出文档"));
+
+        // 库没变 → clean；再导一次 → unchanged
+        assert_eq!(
+            s.route("POST", "/api/v2/project/drift", json!({"project_id": pid})).unwrap()["status"],
+            "clean"
+        );
+        assert_eq!(
+            s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap()["status"],
+            "unchanged"
+        );
+
+        // 人手改正文 → 必须被识别为 edited，且导出不覆盖它，只写 .new
+        let hand_edited = text.replace("第一条记录", "我手改的一句");
+        std::fs::write(&doc, &hand_edited).unwrap();
+        let drift = s.route("POST", "/api/v2/project/drift", json!({"project_id": pid})).unwrap();
+        assert_eq!(drift["status"], "edited");
+
+        let again = s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap();
+        assert_eq!(again["status"], "edited");
+        assert_eq!(
+            std::fs::read_to_string(&doc).unwrap(),
+            hand_edited,
+            "手改的内容不能被覆盖"
+        );
+        assert!(doc.with_file_name("status.md.new").exists(), "新内容写到 .new");
+
+        // 库里有了新进展 → 文档变 stale，但仍不算"被改过"
+        let doc2 = std::fs::read_to_string(&out_file(&dir)).unwrap_or_default();
+        let _ = doc2;
+        std::fs::write(&doc, &text).unwrap(); // 恢复成我们生成的那份
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "第二条记录", "actor": "codex", "state": "doing"}),
+        )
+        .unwrap();
+        let stale = s.route("POST", "/api/v2/project/drift", json!({"project_id": pid})).unwrap();
+        assert_eq!(stale["status"], "stale", "库比文档新时必须标 stale：{stale}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn out_file(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join(".task-center").join("status.md")
+    }
+
+    #[test]
+    fn exporting_a_document_needs_a_workspace() {
+        let mut s = store();
+        let pid = project(&mut s, "NoFolder", &[]);
+        assert_eq!(
+            s.route("POST", "/api/v2/project/export", json!({"project_id": pid}))
+                .unwrap_err()
+                .0,
+            400
+        );
+        assert_eq!(
+            s.route("POST", "/api/v2/project/drift", json!({"project_id": pid}))
+                .unwrap_err()
+                .0,
+            400
+        );
     }
 
     #[test]

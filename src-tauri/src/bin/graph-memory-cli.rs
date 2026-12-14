@@ -83,6 +83,13 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
   task restore --in <file.json> [--dry-run]
       恢复到**空库**；目标库有任何数据就拒绝。先验格式、再验每表行数，最后一次性写入。
 
+  task export --project <id> [--dry-run]
+      把项目状态写成 <工作区>/.task-center/status.md（库→文件，单向）。
+      文件被人改过就不覆盖，新内容写 .new。
+
+  task drift --project <id>
+      文档和库对不对得上：clean / stale（库更新了）/ edited（被人改过）/ missing。
+
 Honesty rules enforced by the service (and therefore by this CLI):
   state=done     requires every completion criterion to be checked, else refused;
   state=blocked  requires at least one blocker, else refused.
@@ -744,6 +751,52 @@ fn task_restore(args: &[String]) -> Result<i32, (i32, String)> {
     Ok(0)
 }
 
+/// 把项目状态写成工作区里的 `.task-center/status.md`（库 → 文件，单向）。
+fn task_export(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let project = flag(args, "--project").ok_or((2, "task export needs --project".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let mut body = json!({ "project_id": project });
+    if has(args, "--dry-run") {
+        body["dry_run"] = json!(true);
+    }
+    let res = post_v2(&base, "/api/v2/project/export", body)?;
+    let status = field(&res, "status");
+    let note = field(&res, "note");
+    match status {
+        "created" => println!("已生成 {}", field(&res, "file")),
+        "updated" => println!("已更新 {}", field(&res, "file")),
+        "unchanged" => println!("没有变化，未改写 {}", field(&res, "file")),
+        "edited" => println!(
+            "{}\n理由：{}\n原文件保持不动。",
+            field(&res, "file"),
+            note
+        ),
+        _ => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()),
+    }
+    Ok(0)
+}
+
+/// 文档和库对不对得上。
+fn task_drift(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let project = flag(args, "--project").ok_or((2, "task drift needs --project".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let res = post_v2(&base, "/api/v2/project/drift", json!({ "project_id": project }))?;
+    println!("{}：{}", field(&res, "status"), field(&res, "so"));
+    if !field(&res, "file").is_empty() {
+        println!("  文件 {}", field(&res, "file"));
+    }
+    // clean 之外都算需要人看一眼
+    Ok(if field(&res, "status") == "clean" { 0 } else { 1 })
+}
+
 fn post_v2(base: &str, path: &str, body: Value) -> Result<Value, (i32, String)> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -784,6 +837,8 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "import" => task_import(&args[1..]),
         "backup" => task_backup(&args[1..]),
         "restore" => task_restore(&args[1..]),
+        "export" => task_export(&args[1..]),
+        "drift" => task_drift(&args[1..]),
         other => Err((
             2,
             format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),
