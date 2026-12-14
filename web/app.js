@@ -421,8 +421,11 @@ function rowHtml(p, i, closed) {
 }
 
 function viewCorridor() {
-  const all = PROJECTS.filter(p => !p.dormant);
-  const dormantAll = PROJECTS.filter(p => p.dormant);
+  // 归档的项目默认不进走廊（记录都在，只是不再占位置），单独一档可查。
+  const archived = PROJECTS.filter(p => p.status === "archived");
+  const live = PROJECTS.filter(p => p.status !== "archived");
+  const all = live.filter(p => !p.dormant);
+  const dormantAll = live.filter(p => p.dormant);
   const q = (window.__q || "").trim().toLowerCase();
   const keep = (p) => !q || haystack(p).includes(q);
   const running = all.filter(p => openTasks(p).length && keep(p));
@@ -440,7 +443,10 @@ function viewCorridor() {
     if (la !== lb) return lb - la;
     return a.name.localeCompare(b.name);
   });
-  const list = f === "blocked" ? running.filter(p => blockers(p).length) : f === "done" ? closed : running;
+  const list = f === "blocked" ? running.filter(p => blockers(p).length)
+    : f === "done" ? closed
+    : f === "archived" ? archived.filter(keep)
+    : running;
   const emptyState = demoEmpty || (LIVE.on && PROJECTS.length === 0);
   const subLine = emptyState
     ? "先建一个项目——它决定 AI 该把状态写到哪里"
@@ -457,6 +463,7 @@ function viewCorridor() {
         <button class="${f==="all"?"on":""}" data-f="all">全部</button>
         <button class="${f==="blocked"?"on":""}" data-f="blocked">有阻塞</button>
         <button class="${f==="done"?"on":""}" data-f="done">刚结束</button>
+        ${archived.length ? `<button class="${f==="archived"?"on":""}" data-f="archived">已归档 ${archived.length}</button>` : ""}
       </div>
       <button class="btn primary" id="btnRecord">＋ 记录状态</button>
       <button class="btn" id="btnNewProject">＋ 项目</button>
@@ -573,6 +580,7 @@ function viewProject(pid, tid) {
       <div style="display:flex;gap:8px">
         <button class="btn" id="btnAdopt" title="把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录">接入</button>
         <button class="btn" id="btnDoc" title="查看/生成 .task-center/status.md">文档</button>
+        <button class="btn" id="btnArchive" title="${p.status === "archived" ? "让它回到走廊" : "从走廊收起，记录一条不删"}">${p.status === "archived" ? "取消归档" : "归档"}</button>
         <button class="btn" id="btnHandoff">接力</button>
         <button class="btn primary" id="btnRecord">＋ 记录状态</button>
       </div>
@@ -645,6 +653,20 @@ function viewProject(pid, tid) {
   if (ad) ad.onclick = () => openAdopt(p);
   const doc = $("#btnDoc");
   if (doc) doc.onclick = () => openProjectDoc(p);
+  const ar = $("#btnArchive");
+  if (ar) ar.onclick = async () => {
+    const leaving = p.status !== "archived";
+    ar.disabled = true;
+    try {
+      await api(`/api/v2/projects/${leaving ? "archive" : "unarchive"}`, { project_id: p.id });
+      toast(leaving ? "已归档：记录一条都没删" : "已取消归档");
+      await refresh();
+      if (leaving) location.hash = "#/";
+    } catch (e) {
+      ar.disabled = false;
+      toast("失败：" + friendlyError(e.message));
+    }
+  };
   const ho = $("#btnHandoff");
   if (ho) ho.onclick = async () => {
     if (!LIVE.on) { toast("演示模式：接力需要连上服务"); return; }

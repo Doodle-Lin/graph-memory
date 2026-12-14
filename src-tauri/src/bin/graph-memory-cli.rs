@@ -100,6 +100,11 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
       宿主结束会话时结账：服务端判断这次会话有没有产出、有没有记录，
       有产出没记录就记一条缺口。
 
+  task archive --project <id>   /   task unarchive --project <id>
+      归档让项目从走廊上消失，记录一条不删；取消归档就回来。
+
+  task remove --project <id> --confirm DELETE
+      彻底删除项目及其任务、日志、会话。不可撤销，所以要显式写 DELETE。
 Honesty rules enforced by the service (and therefore by this CLI):
   state=done     requires every completion criterion to be checked, else refused;
   state=blocked  requires at least one blocker, else refused.
@@ -880,6 +885,43 @@ fn task_session(args: &[String], open: bool) -> Result<i32, (i32, String)> {
     Ok(0)
 }
 
+/// 归档 / 取消归档 / 彻底删除。归档可逆；删除要显式带 --confirm DELETE。
+fn task_project_status(args: &[String], action: &str) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let project = flag(args, "--project")
+        .ok_or((2, format!("task {action} needs --project")))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let mut body = json!({ "project_id": project });
+    if action == "remove" {
+        match flag(args, "--confirm") {
+            Some(word) if word.eq_ignore_ascii_case("DELETE") => body["confirm"] = json!("DELETE"),
+            _ => {
+                println!("删除项目会连任务、日志、会话一起删掉，不可撤销。");
+                println!("确认要删，请加：--confirm DELETE");
+                return Ok(2);
+            }
+        }
+    }
+    let path = format!("/api/v2/projects/{action}");
+    let res = post_v2(&base, &path, body)?;
+    match action {
+        "archive" => println!("已归档：{} 不再出现在走廊里（记录都还在）", field(&res, "project_id")),
+        "unarchive" => println!("已取消归档：{}", field(&res, "project_id")),
+        _ => {
+            let removed = &res["removed"];
+            println!(
+                "已删除 {}：任务 {} / 日志 {} / 工作区 {} / 会话 {}",
+                field(&res, "project_id"),
+                removed["t2_tasks"], removed["t2_logs"], removed["t2_workspaces"], removed["t2_sessions"]
+            );
+        }
+    }
+    Ok(0)
+}
+
 fn post_v2(base: &str, path: &str, body: Value) -> Result<Value, (i32, String)> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -925,6 +967,9 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "drift" => task_drift(&args[1..]),
         "session-open" => task_session(&args[1..], true),
         "session-close" => task_session(&args[1..], false),
+        "archive" => task_project_status(&args[1..], "archive"),
+        "unarchive" => task_project_status(&args[1..], "unarchive"),
+        "remove" => task_project_status(&args[1..], "remove"),
         other => Err((
             2,
             format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),

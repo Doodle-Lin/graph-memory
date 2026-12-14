@@ -363,6 +363,9 @@ impl TaskStore {
             ("GET", "/api/v2/projects") => self.projects(),
             ("POST", "/api/v2/projects") => self.create_project(body),
             ("POST", "/api/v2/projects/import") => self.import_folder(body),
+            ("POST", "/api/v2/projects/archive") => self.set_project_status(body, "archived"),
+            ("POST", "/api/v2/projects/unarchive") => self.set_project_status(body, "active"),
+            ("POST", "/api/v2/projects/remove") => self.remove_project(body),
             ("GET", "/api/v2/backup") => self.backup_export(),
             ("POST", "/api/v2/backup/restore") => self.backup_restore(body),
             ("POST", "/api/v2/project/export") => self.export_doc(body),
@@ -1100,6 +1103,49 @@ impl TaskStore {
             }
         }
         Ok(json!({ "sessions": sessions, "gaps": gaps }))
+    }
+
+    /// 归档是**可逆**的收拾方式：不改任何记录，只是让它在走廊上默认不出现。
+    /// 真正想删掉的，走 `remove_project`（要求显式 confirm）。
+    fn set_project_status(&mut self, body: Value, status: &str) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        self.db.execute(
+            "UPDATE t2_projects SET status=? WHERE id=?",
+            params![status, project_id],
+        )?;
+        Ok(json!({ "project_id": project_id, "status": status }))
+    }
+
+    /// 删项目会连任务、日志、会话一起删——不可撤销，所以要求调用方明确写 confirm=DELETE。
+    /// 没有回收站是有意的：假装能撤销比说清楚不能撤销更危险。
+    fn remove_project(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        if text(&body, "confirm") != "DELETE" {
+            return Err(ApiError(
+                400,
+                "refusing to delete: pass confirm=DELETE. This removes the project, its tasks, logs and sessions for good"
+                    .into(),
+            ));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut removed = serde_json::Map::new();
+        for table in [
+            "t2_logs",
+            "t2_tasks",
+            "t2_workspaces",
+            "t2_sessions",
+            "t2_workspace_files",
+        ] {
+            let n = tx.execute(&format!("DELETE FROM {table} WHERE project_id=?"), [&project_id])?;
+            removed.insert(table.to_string(), json!(n));
+        }
+        tx.execute("DELETE FROM t2_projects WHERE id=?", [&project_id])?;
+        tx.commit()?;
+        Ok(json!({ "project_id": project_id, "status": "removed", "removed": removed }))
     }
 
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
@@ -2887,6 +2933,73 @@ mod tests {
         assert_eq!(after["sessions"].as_array().unwrap().len(), 1, "会话记录本身要保留");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn archiving_hides_a_project_without_touching_a_single_record() {
+        let mut s = store();
+        let pid = project(&mut s, "Archive", &[]);
+        let tid = task(&mut s, &pid, "留着");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "有记录", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+
+        s.route("POST", "/api/v2/projects/archive", json!({"project_id": pid})).unwrap();
+        let after = s.route("GET", "/api/v2/projects", json!({})).unwrap();
+        assert_eq!(after["projects"][0]["status"], "archived");
+        let report = s.route("POST", "/api/v2/report", json!({})).unwrap();
+        assert_eq!(report["entries"].as_array().unwrap().len(), 1, "归档不动任何日志");
+
+        s.route("POST", "/api/v2/projects/unarchive", json!({"project_id": pid})).unwrap();
+        let back = s.route("GET", "/api/v2/projects", json!({})).unwrap();
+        assert_eq!(back["projects"][0]["status"], "active");
+    }
+
+    #[test]
+    fn deleting_a_project_requires_the_word_and_removes_every_trace() {
+        let mut s = store();
+        let pid = project(&mut s, "Remove", &[]);
+        let tid = task(&mut s, &pid, "会被删");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "也会被删", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+
+        let refused = s
+            .route("POST", "/api/v2/projects/remove", json!({"project_id": pid}))
+            .unwrap_err();
+        assert_eq!(refused.0, 400);
+        assert!(refused.1.contains("confirm=DELETE"));
+        assert_eq!(
+            s.route("GET", "/api/v2/projects", json!({})).unwrap()["projects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "没确认就不能删"
+        );
+
+        let gone = s
+            .route("POST", "/api/v2/projects/remove", json!({"project_id": pid, "confirm": "DELETE"}))
+            .unwrap();
+        assert_eq!(gone["status"], "removed");
+        assert!(s.route("GET", "/api/v2/projects", json!({})).unwrap()["projects"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(s.route("POST", "/api/v2/tasks/list", json!({})).unwrap()["tasks"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(s.route("POST", "/api/v2/report", json!({})).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -190,6 +190,20 @@ def main():
         check(len(dst_tasks) == 1 and dst_tasks[0]["title"] == "验收任务", "备份：恢复后任务都在")
         code, _ = dst.call("/api/v2/backup/restore", {"payload": dump})
         check(code == 409, "备份：恢复进非空库被拒绝")
+
+        # ---------------- 收拾：归档（可逆）与删除（显式确认） ----------------
+        src.call("/api/v2/projects/archive", {"project_id": pid})
+        proj = [p for p in src.call("/api/v2/projects")[1]["projects"] if p["id"] == pid][0]
+        check(proj["status"] == "archived", "归档：状态变成 archived")
+        check(len(src.call("/api/v2/report", {})[1]["entries"]) >= 1, "归档：记录一条都没删")
+        src.call("/api/v2/projects/unarchive", {"project_id": pid})
+        proj = [p for p in src.call("/api/v2/projects")[1]["projects"] if p["id"] == pid][0]
+        check(proj["status"] == "active", "归档：可以取消")
+        check(src.call("/api/v2/projects/remove", {"project_id": pid})[0] == 400, "删除：没确认就拒绝")
+        src.call("/api/v2/projects/remove", {"project_id": pid, "confirm": "DELETE"})
+        check(len(src.call("/api/v2/projects")[1]["projects"]) == 0, "删除：项目没了")
+        check(len(src.call("/api/v2/tasks/list", {})[1]["tasks"]) == 0, "删除：任务一起没了")
+        check(len(src.call("/api/v2/report", {})[1]["entries"]) == 0, "删除：日志一起没了")
     finally:
         src.stop()
         dst.stop()
