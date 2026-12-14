@@ -158,6 +158,8 @@ const NOTES = [
    file:// 时没有同源后端，就退回演示数据，并在侧栏明确写出当前是哪一种。绝不在两者之间
    伪装：连不上就显示"演示数据"和原因，不假装连上了。                                   */
 const LIVE = { on: false, error: null, stale: false };
+// 最近一次体检结论（loadLive 填充）。走廊顶部据此提示"有影响可观测性的项"。
+let DOCTOR = null;
 
 /* 所有请求都带超时：服务卡住时按钮会一直停在"保存中…"，那是最难查的一种"点了没反应"。
    `window.__apiTimeout` 只是给自检留的口子，正常永远是 12 秒。 */
@@ -204,6 +206,8 @@ async function loadLive() {
   // 会话观测：只取一次，按项目挂到行上。取不到就当没有——不猜。
   let activity = { gaps: [], sessions: [] };
   try { activity = await api("/api/v2/activity"); } catch (e) { /* 老构建没有这个端点 */ }
+  // 体检结论也带一份：走廊顶部只在"有影响可观测性的项"时提示一句。
+  try { DOCTOR = await api("/api/v2/doctor"); } catch (e) { DOCTOR = null; }
   const gapByProject = {};
   (activity.gaps || []).forEach(g => { gapByProject[g.project_id] = g; });
   const lastSessionByProject = {};
@@ -477,6 +481,18 @@ function viewCorridor() {
         <div class="sub">${subLine}</div>
       </div>
     </div>
+    ${(() => {
+      if (!LIVE.on || !DOCTOR || !PROJECTS.length || window.__doctorDismissed) return "";
+      const checks = DOCTOR.checks || [];
+      const bad = checks.filter(c => c.level === "fail" || c.level === "warn");
+      if (!bad.length) return "";
+      const names = bad.slice(0, 3).map(c => c.label).join("、") + (bad.length > 3 ? " 等" : "");
+      return `<div class="hbanner" id="docBanner">
+        <span>${bad.length} 项影响"看得出来"的部分：${esc(names)}</span>
+        <a href="#/settings">去设置看体检</a>
+        <button class="btn" data-doctor-dismiss>知道了</button>
+      </div>`;
+    })()}
     <div class="toolbar">
       <div class="seg" id="filter">
         <button class="${f==="all"?"on":""}" data-f="all">全部</button>
@@ -580,6 +596,10 @@ function viewCorridor() {
   document.querySelectorAll("[data-jump]").forEach(b => b.onclick = (e) => { e.stopPropagation(); rowHandoff(b.dataset.jump); });
   document.querySelectorAll("#filter button").forEach(b => b.onclick = () => {
     window.__filter = b.dataset.f;
+    render();
+  });
+  document.querySelectorAll("[data-doctor-dismiss]").forEach(b => b.onclick = () => {
+    window.__doctorDismissed = true;
     render();
   });
   const qel = $("#q");
