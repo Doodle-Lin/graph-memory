@@ -920,6 +920,31 @@ function viewReport() {
     .then(() => toast("已复制 markdown"), () => toast("复制失败：请在右侧手动选择"));
 }
 
+/* 导出整库备份：服务端只给 JSON，落盘这一步在浏览器里做。 */
+async function exportBackup() {
+  if (!LIVE.on) { toast("演示模式：备份需要连上服务"); return; }
+  try {
+    const res = await fetch("/api/v2/backup", { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const dump = await res.json();
+    const text = JSON.stringify(dump, null, 2);
+    const blob = new Blob([text], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `task-center-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    const c = dump.counts || {};
+    toast(`已导出 ${Math.round(text.length / 1024)} KB：项目 ${c.t2_projects || 0} · 任务 ${c.t2_tasks || 0} · 日志 ${c.t2_logs || 0}`);
+  } catch (e) {
+    toast("导出失败：" + friendlyError(e.message));
+  }
+}
+
 async function viewSettings() {
   const hashAtStart = location.hash;
   let info = null;
@@ -961,8 +986,16 @@ async function viewSettings() {
       lines: [
         ["监听", "只监听 127.0.0.1；带 Origin 的跨源请求会被拒绝"],
         ["任务库", "tasks-v2.db，与 v1 记忆库并列，互不影响"],
-        ["备份", "v2 还没有备份格式（S5 待做）—— 这条不藏"]
+        ["备份", "GET /api/v2/backup 导出整库 JSON；恢复到空库用 graph-memory-cli task restore"]
       ]
+    },
+    {
+      title: "备份",
+      lines: [
+        ["导出", "项目 / 工作区 / 任务 / 日志 / 事件，一份 JSON，带格式与版本号"],
+        ["恢复", "只允许恢复到空库；格式、版本、每表行数全部核对通过才写入"]
+      ],
+      backup: { label: "导出备份" }
     }
   ];
 
@@ -981,6 +1014,8 @@ async function viewSettings() {
               <button class="btn" data-copy="${esc(c.action.value)}">${esc(c.action.label)}</button></div>` : ""}
             ${c.seg ? `<div class="seg" style="margin-top:10px">${c.seg.options.map(([v, label]) =>
               `<button data-den="${v}" class="${c.seg.value === v ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
+            ${c.backup ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+              <button class="btn" id="btnBackup">${esc(c.backup.label)}</button></div>` : ""}
           </div>
         </article>`).join("")}
     </div>`;
@@ -991,6 +1026,8 @@ async function viewSettings() {
     setDensity(b.dataset.den);
     render();
   });
+  const bk = $("#btnBackup");
+  if (bk) bk.onclick = exportBackup;
 }
 
 /* ----------------------------------------------------------- record flow */
