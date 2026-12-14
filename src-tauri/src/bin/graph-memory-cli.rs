@@ -77,6 +77,12 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
       从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个。
       重名、或该文件夹里已躺着别的项目时，只报告并让你决定，不替你做主。
 
+  task backup --out <file.json>
+      导出整库（项目/工作区/任务/日志/事件）为一份带 format 与 schema_version 的 JSON。
+
+  task restore --in <file.json> [--dry-run]
+      恢复到**空库**；目标库有任何数据就拒绝。先验格式、再验每表行数，最后一次性写入。
+
 Honesty rules enforced by the service (and therefore by this CLI):
   state=done     requires every completion criterion to be checked, else refused;
   state=blocked  requires at least one blocker, else refused.
@@ -671,6 +677,73 @@ fn split_list(values: &[String]) -> Vec<String> {
         .collect()
 }
 
+fn get_v2(base: &str, path: &str) -> Result<Value, (i32, String)> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| (3, transport_error(&e)))?;
+    let response = client
+        .get(format!("{base}{path}"))
+        .send()
+        .map_err(|e| (3, format!("task service unavailable: {e}")))?;
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    if status.is_success() {
+        serde_json::from_str(&text).map_err(|e| (3, format!("service returned non-JSON: {e}")))
+    } else {
+        Err((4, format!("service refused ({status}): {}", text.trim())))
+    }
+}
+
+/// 导出整库为一份 JSON 备份。恢复端会先验 format / schema_version / 每表行数。
+fn task_backup(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let out = flag(args, "--out").ok_or((2, "task backup needs --out <file.json>".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let dump = get_v2(&base, "/api/v2/backup")?;
+    let text = serde_json::to_string_pretty(&dump)
+        .map_err(|e| (3, format!("cannot serialise backup: {e}")))?;
+    std::fs::write(&out, text).map_err(|e| (3, format!("cannot write {out}: {e}")))?;
+    let c = &dump["counts"];
+    println!(
+        "已导出 → {out}\n  项目 {} / 工作区 {} / 任务 {} / 日志 {} / 事件 {}",
+        c["t2_projects"], c["t2_workspaces"], c["t2_tasks"], c["t2_logs"], c["t2_events"]
+    );
+    Ok(0)
+}
+
+/// 恢复到**空库**。目标库只要有任何数据就拒绝——合并或覆盖都不该由这里替人决定。
+fn task_restore(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let input = flag(args, "--in").ok_or((2, "task restore needs --in <file.json>".to_string()))?;
+    let text = std::fs::read_to_string(&input).map_err(|e| (3, format!("cannot read {input}: {e}")))?;
+    let payload: Value =
+        serde_json::from_str(&text).map_err(|e| (2, format!("{input} is not JSON: {e}")))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let mut body = json!({ "payload": payload });
+    if has(args, "--dry-run") {
+        body["dry_run"] = json!(true);
+    }
+    let res = post_v2(&base, "/api/v2/backup/restore", body)?;
+    if res["dry_run"].as_bool().unwrap_or(false) {
+        println!("演练：可以恢复，没有写入。");
+    } else {
+        println!("已恢复。");
+    }
+    if let Some(tables) = res["tables"].as_array() {
+        for t in tables {
+            println!("  {}: {} 行", field(t, "table"), t["rows"]);
+        }
+    }
+    Ok(0)
+}
+
 fn post_v2(base: &str, path: &str, body: Value) -> Result<Value, (i32, String)> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -709,6 +782,8 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "ls" | "list" => task_ls(&args[1..]),
         "adopt" => task_adopt(&args[1..]),
         "import" => task_import(&args[1..]),
+        "backup" => task_backup(&args[1..]),
+        "restore" => task_restore(&args[1..]),
         other => Err((
             2,
             format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),

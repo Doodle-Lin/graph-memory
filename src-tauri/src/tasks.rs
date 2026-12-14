@@ -156,6 +156,11 @@ fn check_state(state: &str, blockers: &Value, criteria: &Value) -> TResult<()> {
     Ok(())
 }
 
+/// 备份格式标识与版本。改表结构时加版本号，不要偷偷改语义。
+const BACKUP_FORMAT: &str = "task-center-v2";
+const BACKUP_SCHEMA: i64 = 1;
+const BACKUP_TABLES: [&str; 5] = ["t2_projects", "t2_workspaces", "t2_tasks", "t2_logs", "t2_events"];
+
 /// 写进项目目录的接入段用标记包起来：重复运行靠它判断"已写过"，人也能整段删掉。
 const ADOPT_MARKER_BEGIN: &str = "<!-- task-center:begin（本段由任务中心生成，可整段删除或改写） -->";
 const ADOPT_MARKER_END: &str = "<!-- task-center:end -->";
@@ -251,6 +256,8 @@ impl TaskStore {
             ("GET", "/api/v2/projects") => self.projects(),
             ("POST", "/api/v2/projects") => self.create_project(body),
             ("POST", "/api/v2/projects/import") => self.import_folder(body),
+            ("GET", "/api/v2/backup") => self.backup_export(),
+            ("POST", "/api/v2/backup/restore") => self.backup_restore(body),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/resolve") => self.resolve(body),
@@ -313,6 +320,145 @@ impl TaskStore {
             }));
         }
         Ok(json!({ "projects": out }))
+    }
+
+    /// 导出整个 v2 库为一份可读 JSON。格式自带 `format` 与 `schema_version`，
+    /// 恢复端先验这两个字段，再验表与行数——宁可拒绝，也不要把半份数据灌进空库。
+    fn backup_export(&self) -> TResult<Value> {
+        let mut tables = serde_json::Map::new();
+        let mut counts = serde_json::Map::new();
+        for table in BACKUP_TABLES {
+            let rows = self.dump_table(table)?;
+            counts.insert(table.to_string(), json!(rows.len()));
+            tables.insert(table.to_string(), Value::Array(rows));
+        }
+        Ok(json!({
+            "format": BACKUP_FORMAT,
+            "schema_version": BACKUP_SCHEMA,
+            "exported_at": now(),
+            "counts": counts,
+            "tables": tables
+        }))
+    }
+
+    /// 只允许恢复到**空库**：这是故意的。恢复进非空库要么合并（会造出无法裁决的冲突），
+    /// 要么覆盖（会静默丢数据），两种都不该由一个接口替人决定。
+    fn backup_restore(&mut self, body: Value) -> TResult<Value> {
+        let payload = body.get("payload").cloned().ok_or_else(|| {
+            ApiError(400, "payload is required: pass the exported backup object".into())
+        })?;
+        if payload["format"] != json!(BACKUP_FORMAT) {
+            return Err(ApiError(400, format!("not a {BACKUP_FORMAT} backup")));
+        }
+        if payload["schema_version"].as_i64() != Some(BACKUP_SCHEMA) {
+            return Err(ApiError(
+                400,
+                format!(
+                    "unsupported backup schema {:?}; this build reads {BACKUP_SCHEMA}",
+                    payload["schema_version"]
+                ),
+            ));
+        }
+        let dry = body["dry_run"].as_bool().unwrap_or(false);
+
+        // 目标库必须空着
+        for table in BACKUP_TABLES {
+            let existing: i64 =
+                self.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
+            if existing > 0 {
+                return Err(ApiError(
+                    409,
+                    format!("refusing to restore into a non-empty store ({table} has {existing} rows)"),
+                ));
+            }
+        }
+        // 逐表校验形状与行数，全部通过才动数据
+        let mut pending: Vec<(&str, Vec<Value>)> = Vec::new();
+        for table in BACKUP_TABLES {
+            let rows = payload["tables"][table].as_array().cloned().ok_or_else(|| {
+                ApiError(400, format!("backup is missing table {table}"))
+            })?;
+            let declared = payload["counts"][table].as_u64();
+            if let Some(n) = declared {
+                if n as usize != rows.len() {
+                    return Err(ApiError(
+                        400,
+                        format!("{table}: backup declares {n} rows but carries {}", rows.len()),
+                    ));
+                }
+            }
+            pending.push((table, rows));
+        }
+        let counts: Vec<Value> = pending
+            .iter()
+            .map(|(t, rows)| json!({"table": t, "rows": rows.len()}))
+            .collect();
+        if dry {
+            return Ok(json!({"status": "would_restore", "dry_run": true, "tables": counts}));
+        }
+
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (table, rows) in &pending {
+            for row in rows {
+                let obj = row.as_object().ok_or_else(|| ApiError(400, format!("{table}: row is not an object")))?;
+                let cols: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
+                let placeholders = vec!["?"; cols.len()].join(",");
+                let sql = format!(
+                    "INSERT INTO {table}({}) VALUES({placeholders})",
+                    cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(",")
+                );
+                let values: Vec<Box<dyn rusqlite::ToSql>> = cols
+                    .iter()
+                    .map(|c| {
+                        let v = &obj[*c];
+                        match v {
+                            Value::Null => Box::new(Option::<String>::None) as Box<dyn rusqlite::ToSql>,
+                            Value::Bool(b) => Box::new(*b as i64) as Box<dyn rusqlite::ToSql>,
+                            Value::Number(n) => {
+                                if let Some(i) = n.as_i64() {
+                                    Box::new(i) as Box<dyn rusqlite::ToSql>
+                                } else {
+                                    Box::new(n.as_f64().unwrap_or(0.0)) as Box<dyn rusqlite::ToSql>
+                                }
+                            }
+                            _ => Box::new(v.as_str().unwrap_or("").to_string()) as Box<dyn rusqlite::ToSql>,
+                        }
+                    })
+                    .collect();
+                let refs: Vec<&dyn rusqlite::ToSql> = values.iter().map(|b| b.as_ref()).collect();
+                tx.execute(&sql, refs.as_slice())?;
+            }
+        }
+        tx.commit()?;
+        Ok(json!({"status": "restored", "dry_run": false, "tables": counts}))
+    }
+
+    fn dump_table(&self, table: &str) -> TResult<Vec<Value>> {
+        let mut st = self.db.prepare(&format!("SELECT * FROM {table}"))?;
+        let cols: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+        let mut rows = st.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let mut obj = serde_json::Map::new();
+            for (i, name) in cols.iter().enumerate() {
+                let value = match row.get_ref(i)? {
+                    rusqlite::types::ValueRef::Null => Value::Null,
+                    rusqlite::types::ValueRef::Integer(n) => json!(n),
+                    rusqlite::types::ValueRef::Real(f) => json!(f),
+                    rusqlite::types::ValueRef::Text(t) => {
+                        json!(String::from_utf8_lossy(t).to_string())
+                    }
+                    rusqlite::types::ValueRef::Blob(_) => {
+                        return Err(ApiError(500, format!("{table}.{name} is a blob; refusing to export it lossily")))
+                    }
+                };
+                obj.insert(name.clone(), value);
+            }
+            out.push(Value::Object(obj));
+        }
+        Ok(out)
     }
 
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
@@ -1767,6 +1913,83 @@ mod tests {
         assert_eq!(overlap["overlapping"].as_array().unwrap().len(), 1);
 
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_backup_round_trips_into_an_empty_store_and_refuses_a_used_one() {
+        let mut src = store();
+        let pid = project(&mut src, "Backup", &[]);
+        let tid = task(&mut src, &pid, "备份我");
+        src.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "一条日志", "actor": "human",
+                   "state": "doing", "event_id": "bk:1"}),
+        )
+        .unwrap();
+        let dump = src.route("GET", "/api/v2/backup", json!({})).unwrap();
+        assert_eq!(dump["format"], "task-center-v2");
+        assert_eq!(dump["schema_version"], 1);
+        assert_eq!(dump["counts"]["t2_logs"], 1);
+        assert_eq!(dump["counts"]["t2_events"], 1);
+
+        let mut dst = store();
+        let dry = dst
+            .route("POST", "/api/v2/backup/restore", json!({"payload": dump.clone(), "dry_run": true}))
+            .unwrap();
+        assert_eq!(dry["status"], "would_restore");
+        assert!(
+            dst.route("POST", "/api/v2/tasks/list", json!({})).unwrap()["tasks"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "dry_run 不能写任何东西"
+        );
+
+        let ok = dst
+            .route("POST", "/api/v2/backup/restore", json!({"payload": dump.clone()}))
+            .unwrap();
+        assert_eq!(ok["status"], "restored");
+        let listed = dst.route("POST", "/api/v2/tasks/list", json!({"project_id": pid})).unwrap();
+        assert_eq!(listed["tasks"][0]["title"], "备份我");
+        let report = dst.route("POST", "/api/v2/report", json!({})).unwrap();
+        assert_eq!(report["entries"][0]["summary"], "一条日志");
+
+        // 恢复进非空库：必须拒绝，而不是合并或覆盖
+        let again = dst.route("POST", "/api/v2/backup/restore", json!({"payload": dump}));
+        assert_eq!(again.unwrap_err().0, 409);
+    }
+
+    #[test]
+    fn a_corrupted_backup_is_refused_before_it_touches_the_store() {
+        let mut s = store();
+        let not_ours = json!({"format": "something-else", "schema_version": 1,
+                              "counts": {}, "tables": {}});
+        assert_eq!(
+            s.route("POST", "/api/v2/backup/restore", json!({"payload": not_ours}))
+                .unwrap_err()
+                .0,
+            400
+        );
+        let missing_tables = json!({"format": "task-center-v2", "schema_version": 1,
+                                    "counts": {}, "tables": {}});
+        assert_eq!(
+            s.route("POST", "/api/v2/backup/restore", json!({"payload": missing_tables}))
+                .unwrap_err()
+                .0,
+            400
+        );
+
+        let mut src = store();
+        let pid = project(&mut src, "B", &[]);
+        let _ = task(&mut src, &pid, "t");
+        let mut dump = src.route("GET", "/api/v2/backup", json!({})).unwrap();
+        dump["counts"]["t2_tasks"] = json!(99); // 声明的行数和实际不符
+        let err = s
+            .route("POST", "/api/v2/backup/restore", json!({"payload": dump}))
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(err.1.contains("declares"), "{err:?}");
     }
 
     #[test]
