@@ -468,9 +468,17 @@ function viewCorridor() {
     return;
   }
 
+  // 「在跑」为空不代表页面为空：下面还可能有"刚结束"和"没有记录"两组。
+  // 只有当三组都空时才说"没有符合条件的项目"；否则给一行提示，别用大空态盖掉真实内容。
+  const nothingToShow = !list.length && !closed.length && !dormant.length;
+  const narrowed = !!(q || f !== "all");
   html += `<div class="rows" id="rows">` + (list.length
     ? list.map((p, i) => rowHtml(p, i, f === "done")).join("")
-    : `<div class="empty" style="padding:26px"><h2>没有符合条件的项目</h2><p>换个筛选，或把搜索框清空。</p></div>`) + `</div>`;
+    : nothingToShow
+      ? `<div class="empty" style="padding:26px"><h2>没有符合条件的项目</h2><p>${narrowed ? "换个筛选，或把搜索框清空。" : "还没有项目。"}</p></div>`
+      : `<div style="padding:8px 2px 2px;color:var(--ink3);font-size:12.5px">${narrowed
+          ? "没有符合条件的在跑项目；下面是其他项目。"
+          : "现在没有在跑的项目；下面是还没有记录的项目。"}</div>`) + `</div>`;
 
   const collapsed = window.__collapsed || {};
   const groupLabel = (key, count, text) =>
