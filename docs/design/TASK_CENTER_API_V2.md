@@ -27,7 +27,17 @@
 | GET | `/api/v2/projects` | 项目 + 工作区 + 计数（total/open/blocked/done） |
 | POST | `/api/v2/projects` | `{name, workspaces:[{path, role}]}`；重名 409，文件夹被别的项目占用 409 |
 | POST | `/api/v2/projects/bind` | `{project_id, path, role}` 追加工作区 |
-| POST | `/api/v2/projects/adopt` | `{project_id, api_url, dry_run?}` → 把 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 落到每个工作区。**只追加不覆盖**；`.mcp.json` 已存在则只返回合并片段；`dry_run` 只报告不写盘 |
+| POST | `/api/v2/projects/import` | `{path, name?, dry_run?}` → `created` / `reused` / `would_create` / `needs_confirm`。同一目录导两次是同一个项目 |
+| POST | `/api/v2/projects/archive` · `/unarchive` | `{project_id}` → 改状态，记录一条不删；走廊默认不显示归档项目 |
+| POST | `/api/v2/projects/remove` | `{project_id, confirm:"DELETE"}` → 连任务/日志/会话一起删，不可撤销；没有 confirm 返回 400 |
+| POST | `/api/v2/projects/unadopt` | `{project_id, dry_run?}` → 追加过的恢复原文、新建的删除、**被改过的不碰** |
+| POST | `/api/v2/project/export` | `{project_id, dry_run?}` → 写 `<主工作区>/.task-center/status.md`；文件被手改过则只写 `.new` |
+| POST | `/api/v2/project/drift` | `{project_id}` → `clean` / `stale` / `edited` / `missing`，附说明 |
+| POST | `/api/v2/session/open` | `{session_id, host, cwd}` → 按目录认项目；认不出就明说 |
+| POST | `/api/v2/session/close` | `{session_id}` → 服务端核对"这次会话有没有日志 / 工作区有没有变动"，改了没写记一条缺口 |
+| GET | `/api/v2/activity` | 最近 200 个会话 + **仍然成立**的缺口 |
+| GET | `/api/v2/backup` | 导出整库 JSON（`format` / `schema_version` / 每表行数） |
+| POST | `/api/v2/backup/restore` | `{payload, dry_run?}` → 只允许恢复进空库；先验格式/版本/表/行数，再一个事务写入 || POST | `/api/v2/projects/adopt` | `{project_id, api_url, dry_run?}` → 把 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 落到每个工作区。**只追加不覆盖**；`.mcp.json` 已存在则只返回合并片段；`dry_run` 只报告不写盘 |
 | POST | `/api/v2/resolve` | `{cwd}` → 最长前缀匹配的工作区；匹配不到返回 `project_id:null` **并说明不猜** |
 | POST | `/api/v2/tasks` | 无 `task_id` = 新建；有 `task_id` + `expected_version` = 更新（版本不符 409） |
 | POST | `/api/v2/tasks/list` | `{project_id?, state?}`，阻塞优先排序 |

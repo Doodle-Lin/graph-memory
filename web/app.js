@@ -1339,9 +1339,42 @@ function showAdoptResult(p, res) {
       <div class="fhint">下一步：在宿主里重载 MCP，让它读一下项目里的 <code>AGENTS.md</code> / <code>CLAUDE.md</code>。</div>
     </div>
     <footer><div class="hint">幂等：再点一次只会把已写过的报成"已存在"。</div>
-      <div style="display:flex;gap:8px"><button class="btn" data-close>关闭</button></div></footer>`;
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>关闭</button>
+        <button class="btn" id="doUnadopt" title="把我们写进去的内容撤回：追加过的还原、新建的删除，被改过的一律不碰">撤销接入</button>
+      </div></footer>`;
   $("#modal").classList.add("on");
   document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  const un = $("#doUnadopt");
+  if (un) un.onclick = () => runUnadopt(p);
+}
+
+/* 撤销接入：界面里能写，就得能在界面里撤。规则与服务端一致——被改过的文件不碰。 */
+async function runUnadopt(p) {
+  const btn = $("#doUnadopt");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/v2/projects/unadopt", { project_id: p.id });
+    const acts = res.actions || [];
+    if (!acts.length) {
+      closeModal();
+      toast(res.note || "没有可撤销的接入记录");
+      return;
+    }
+    const label = { restored: "已还原", deleted: "已删除", skipped: "跳过（被改过）", gone: "已不在了", failed: "失败" };
+    $("#dialog").innerHTML = `
+      <header><b>撤销接入 · ${esc(p.name)}</b><button class="btn" data-close>Esc</button></header>
+      <div class="body">
+        ${acts.map(a => `<div class="kv2"><span class="k">${esc(a.file)}</span><span class="v">${esc(label[a.status] || a.status)}${a.reason ? " · " + esc(a.reason) : ""}</span></div>`).join("")}
+        <div class="fhint">接入之后被改过的文件不会被删或被覆盖——那已经是你的内容。</div>
+      </div>
+      <footer><div class="hint"></div><div><button class="btn" data-close>关闭</button></div></footer>`;
+    $("#modal").classList.add("on");
+    document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    toast("撤销失败：" + friendlyError(e.message));
+  }
 }
 
 function openNewProject() {
