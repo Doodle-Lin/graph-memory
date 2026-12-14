@@ -875,7 +875,9 @@ async function viewReport() {
   // 筛选只影响"显示哪些"，缺口仍按**全部**记录计算——否则筛选会让缺口凭空变多。
   const rq = (window.__reportQ || "").trim().toLowerCase();
   const shownGroups = rq ? groups.filter(g => g.p.name.toLowerCase().includes(rq)) : groups;
-  const seen = new Set(entries.map(l => dayKey(l.at)));
+  // 覆盖缺口 = 那天没有**记录**。会话缺口（有产出无记录）本身不是记录，
+  // 所以它不能把那天算成"有记录"——否则底下的缺口说明就成了假话。
+  const seen = new Set(entries.filter(e => !e.gap).map(l => dayKey(l.at)));
   // 缺口：先算完整日期，再把连续的日子压成区间（30 天里列 16 个日期没人读得下去）。
   const missingDays = [];
   for (let i = 0; i < total; i++) {
@@ -986,7 +988,7 @@ async function viewReport() {
 
   $("#view").innerHTML = `
     <div class="top">
-      <div><h1>报告</h1><div class="sub">从日志直接聚合，不调模型 · <b>${entries.length}</b> 条记录 / <b>${groups.length}</b> 个项目</div></div>
+      <div><h1>报告</h1><div class="sub">从日志直接聚合，不调模型 · <b>${entries.filter(e => !e.gap).length}</b> 条记录${entries.some(e => e.gap) ? ` · <b>${entries.filter(e => e.gap).length}</b> 个未写回的会话` : ""} / <b>${groups.length}</b> 个项目</div></div>
     </div>
     <div class="toolbar">
       <div class="seg" id="range">${ranges.map((r,i)=>`<button class="${i===idx?"on":""}" data-r="${i}">${r.label}</button>`).join("")}</div>
