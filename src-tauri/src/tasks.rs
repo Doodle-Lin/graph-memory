@@ -70,6 +70,17 @@ CREATE TABLE IF NOT EXISTS t2_workspace_files(
   written_at TEXT NOT NULL,
   removed_at TEXT,
   PRIMARY KEY(project_id, path, file));
+CREATE TABLE IF NOT EXISTS t2_sessions(
+  id TEXT PRIMARY KEY,
+  host TEXT NOT NULL DEFAULT '',
+  project_id TEXT,
+  workspace TEXT,
+  started_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  closed_at TEXT,
+  gap INTEGER NOT NULL DEFAULT 0,
+  gap_reason TEXT);
+CREATE INDEX IF NOT EXISTS t2_session_project ON t2_sessions(project_id, started_at);
 "#;
 
 fn now() -> String {
@@ -212,6 +223,66 @@ fn header_hash(header: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// 扫工作区最近一次文件改动。只下探两层、跳过重型目录——目的是"有没有动过"，
+/// 不是精确审计；深扫几十万个 node_modules 文件会让 close 变成一次慢查询。
+const HEAVY_DIRS: [&str; 10] = [
+    "node_modules", ".git", "target", "dist", "build", ".venv", "__pycache__", ".next", "vendor",
+    "artifacts",
+];
+
+fn scan_newest_mtime(root: &Path, depth: usize, newest: &mut Option<std::time::SystemTime>) {
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let ft = match entry.file_type() {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        if ft.is_dir() {
+            if depth == 0 {
+                continue;
+            }
+            let name = entry.file_name();
+            if HEAVY_DIRS.contains(&name.to_string_lossy().as_ref()) {
+                continue;
+            }
+            scan_newest_mtime(&entry.path(), depth - 1, newest);
+        } else if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if newest.map_or(true, |n| modified > n) {
+                        *newest = Some(modified);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 工作区"可不可观测、最近一次改动是什么时候"。取不到就明说取不到。
+fn workspace_state(workspace: &str) -> Value {
+    let native = if cfg!(windows) {
+        workspace.replace('/', "\\")
+    } else {
+        workspace.to_string()
+    };
+    let root = Path::new(&native);
+    if !root.is_dir() {
+        return json!({"available": false, "reason": "工作区目录不存在或不可读"});
+    }
+    let mut newest = None;
+    scan_newest_mtime(root, 2, &mut newest);
+    match newest {
+        Some(t) => {
+            let dt: chrono::DateTime<chrono::Utc> = t.into();
+            json!({"available": true, "newest_file_at": dt.to_rfc3339()})
+        }
+        None => json!({"available": true, "newest_file_at": null}),
+    }
+}
+
 /// 先写同目录临时文件、sync、再 rename 覆盖。中途失败最多留下一个 `.tmp`，
 /// 不会留下写了一半的文件让下一个读的人解析出错。
 fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
@@ -296,6 +367,8 @@ impl TaskStore {
             ("POST", "/api/v2/backup/restore") => self.backup_restore(body),
             ("POST", "/api/v2/project/export") => self.export_doc(body),
             ("POST", "/api/v2/project/drift") => self.doc_drift(body),
+            ("POST", "/api/v2/session/open") => self.session_open(body),
+            ("POST", "/api/v2/session/close") => self.session_close(body),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/projects/unadopt") => self.unadopt(body),
@@ -824,6 +897,150 @@ impl TaskStore {
             }
         }
         Ok(json!({ "project_id": project_id, "dry_run": dry, "actions": actions }))
+    }
+
+    // ---------- 会话观测：谁开了、干了没写、什么时候断的 ----------
+
+    /// 最长前缀匹配，和 `/resolve` 同一套规则。
+    fn project_for_path(&self, path: &str) -> TResult<Option<(String, String, String)>> {
+        let target = normalized_directory(path);
+        if target.is_empty() {
+            return Ok(None);
+        }
+        let mut st = self.db.prepare(
+            "SELECT w.project_id,w.path,p.name FROM t2_workspaces w
+             JOIN t2_projects p ON p.id=w.project_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut best: Option<(String, String, String)> = None;
+        for row in rows {
+            let (project_id, ws, name) = row?;
+            let inside = target == ws || target.starts_with(&format!("{ws}/"));
+            if inside && best.as_ref().map_or(true, |b| ws.len() > b.1.len()) {
+                best = Some((project_id, ws, name));
+            }
+        }
+        Ok(best)
+    }
+
+    /// 宿主开会话时调一次。**只记录，不判断**：判断留给 close。
+    fn session_open(&mut self, body: Value) -> TResult<Value> {
+        let session_id = required_text(&body, "session_id")?;
+        let host = text(&body, "host");
+        let cwd = text(&body, "cwd");
+        let resolved = self.project_for_path(&cwd)?;
+        let stamp = now();
+        let (pid, name, ws) = match &resolved {
+            Some((p, w, n)) => (Some(p.clone()), Some(n.clone()), Some(w.clone())),
+            None => (None, None, None),
+        };
+        self.db.execute(
+            "INSERT INTO t2_sessions(id,host,project_id,workspace,started_at,last_seen_at)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET last_seen_at=excluded.last_seen_at",
+            params![session_id, host, pid, ws, stamp, stamp],
+        )?;
+        Ok(json!({
+            "session_id": session_id,
+            "project_id": pid,
+            "name": name,
+            "workspace": ws,
+            "started_at": stamp,
+            "so": if resolved.is_some() {
+                "已记录会话所属项目"
+            } else {
+                "这个目录不属于任何项目；未匹配时不猜项目"
+            }
+        }))
+    }
+
+    /// 宿主结束会话时调一次。服务端自己核对两件事：
+    /// 这次会话期间该项目**有没有新日志**、工作区**有没有文件变化**。
+    /// 有变化却没有日志 → 记一条 `gap`，界面据此显示"有产出无记录"。
+    fn session_close(&mut self, body: Value) -> TResult<Value> {
+        let session_id = required_text(&body, "session_id")?;
+        let row = self
+            .db
+            .query_row(
+                "SELECT host,project_id,workspace,started_at,closed_at FROM t2_sessions WHERE id=?",
+                [&session_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (host, project_id, workspace, started_at, closed_at) = match row {
+            Some(r) => r,
+            None => {
+                return Ok(json!({
+                    "session_id": session_id, "status": "unknown",
+                    "so": "这个会话没有登记过（宿主没发 open，或服务换了库）；不替它编记录"
+                }))
+            }
+        };
+        if closed_at.is_some() {
+            return Ok(json!({
+                "session_id": session_id, "status": "already_closed",
+                "so": "这次会话已经结过账，不重复记"
+            }));
+        }
+
+        let pid = project_id.clone().unwrap_or_default();
+        let logs: i64 = if pid.is_empty() {
+            0
+        } else {
+            self.db.query_row(
+                "SELECT COUNT(*) FROM t2_logs WHERE project_id=? AND at>=?",
+                params![pid, started_at],
+                |r| r.get(0),
+            )?
+        };
+        let state = match workspace.as_deref() {
+            Some(ws) if !ws.is_empty() => workspace_state(ws),
+            _ => json!({"available": false, "reason": "这个会话没有绑定工作区"}),
+        };
+        let touched = state["newest_file_at"]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .zip(chrono::DateTime::parse_from_rfc3339(&started_at).ok())
+            .map(|(newest, start)| newest > start)
+            .unwrap_or(false);
+
+        let gap = touched && logs == 0;
+        let reason = if gap {
+            Some("这次会话改动了工作区，但没有写入任何记录")
+        } else if !state["available"].as_bool().unwrap_or(false) {
+            Some("工作区不可读，无法判断有没有产出")
+        } else {
+            None
+        };
+        self.db.execute(
+            "UPDATE t2_sessions SET closed_at=?, last_seen_at=?, gap=?, gap_reason=? WHERE id=?",
+            params![now(), now(), gap as i64, reason, session_id],
+        )?;
+        Ok(json!({
+            "session_id": session_id,
+            "status": "closed",
+            "host": host,
+            "project_id": project_id,
+            "logs_during_session": logs,
+            "workspace": state,
+            "touched": touched,
+            "gap": gap,
+            "so": match reason {
+                Some(r) => r,
+                None if logs > 0 => "这次会话有记录，不缺",
+                None => "没有产出也没有记录，不算缺口",
+            }
+        }))
     }
 
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
@@ -2512,6 +2729,65 @@ mod tests {
         // 再撤一次：没有可撤的了
         let again = s.route("POST", "/api/v2/projects/unadopt", json!({"project_id": pid})).unwrap();
         assert_eq!(again["actions"].as_array().unwrap().len(), 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_session_that_changed_files_without_a_log_is_recorded_as_a_gap() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-sess-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Sess", &[dir_s.as_str()]);
+
+        let open = s
+            .route("POST", "/api/v2/session/open", json!({"session_id": "s1", "host": "claude-code", "cwd": dir_s}))
+            .unwrap();
+        assert_eq!(open["project_id"], pid);
+
+        // 会话期间改了文件，却没有写日志
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("changed.txt"), "edited during the session").unwrap();
+        let closed = s.route("POST", "/api/v2/session/close", json!({"session_id": "s1"})).unwrap();
+        assert_eq!(closed["status"], "closed");
+        assert_eq!(closed["gap"], true, "有产出没记录必须是缺口：{closed}");
+        assert_eq!(closed["logs_during_session"], 0);
+        assert!(closed["so"].as_str().unwrap().contains("没有写入任何记录"));
+
+        // 重复 close 不重复记账
+        let again = s.route("POST", "/api/v2/session/close", json!({"session_id": "s1"})).unwrap();
+        assert_eq!(again["status"], "already_closed");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_session_that_wrote_a_log_is_not_a_gap_and_unknown_sessions_are_not_invented() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-sess2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Sess2", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "干点活");
+
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "s2", "host": "codex", "cwd": dir_s}))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("work.txt"), "did something").unwrap();
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "做了事并写了记录", "actor": "codex", "state": "doing"}),
+        )
+        .unwrap();
+        let closed = s.route("POST", "/api/v2/session/close", json!({"session_id": "s2"})).unwrap();
+        assert_eq!(closed["gap"], false, "有日志就不算缺口：{closed}");
+        assert_eq!(closed["logs_during_session"], 1);
+
+        let unknown = s.route("POST", "/api/v2/session/close", json!({"session_id": "never-opened"})).unwrap();
+        assert_eq!(unknown["status"], "unknown");
+        assert!(!unknown["so"].as_str().unwrap().is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
     }

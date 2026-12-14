@@ -93,6 +93,13 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
   task drift --project <id>
       文档和库对不对得上：clean / stale（库更新了）/ edited（被人改过）/ missing。
 
+  task session-open --session <id> [--cwd <dir>] [--host <name>]
+      宿主开会话时登记一次（hook 用）。解析不到项目就明说，不猜。
+
+  task session-close --session <id>
+      宿主结束会话时结账：服务端判断这次会话有没有产出、有没有记录，
+      有产出没记录就记一条缺口。
+
 Honesty rules enforced by the service (and therefore by this CLI):
   state=done     requires every completion criterion to be checked, else refused;
   state=blocked  requires at least one blocker, else refused.
@@ -832,6 +839,47 @@ fn task_drift(args: &[String]) -> Result<i32, (i32, String)> {
     Ok(if field(&res, "status") == "clean" { 0 } else { 1 })
 }
 
+/// 会话开关：给宿主 hook 用。open 只登记，close 由**服务端**判断"有产出没记录"。
+fn task_session(args: &[String], open: bool) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let session = flag(args, "--session")
+        .or_else(|| flag(args, "--id"))
+        .ok_or_else(|| (2, "需要 --session <id>".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    if open {
+        let cwd = flag(args, "--cwd")
+            .map(|s| s.to_string())
+            .or_else(|| std::env::current_dir().ok().map(|p| p.display().to_string()))
+            .unwrap_or_default();
+        let host = flag(args, "--host").unwrap_or_else(|| "unknown".to_string());
+        let res = post_v2(
+            &base,
+            "/api/v2/session/open",
+            json!({"session_id": session, "host": host, "cwd": cwd}),
+        )?;
+        match field(&res, "project_id") {
+            "" => println!("没有匹配的项目；不猜。"),
+            _ => println!("会话已登记：项目「{}」", field(&res, "name")),
+        }
+        return Ok(0);
+    }
+    let res = post_v2(&base, "/api/v2/session/close", json!({"session_id": session}))?;
+    let status = field(&res, "status");
+    if status != "closed" {
+        println!("{}：{}", status, field(&res, "so"));
+        return Ok(0);
+    }
+    if res["gap"].as_bool().unwrap_or(false) {
+        println!("记录了缺口：{}", field(&res, "so"));
+    } else {
+        println!("{}（本次会话日志 {} 条）", field(&res, "so"), res["logs_during_session"]);
+    }
+    Ok(0)
+}
+
 fn post_v2(base: &str, path: &str, body: Value) -> Result<Value, (i32, String)> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -875,6 +923,8 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "restore" => task_restore(&args[1..]),
         "export" => task_export(&args[1..]),
         "drift" => task_drift(&args[1..]),
+        "session-open" => task_session(&args[1..], true),
+        "session-close" => task_session(&args[1..], false),
         other => Err((
             2,
             format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),
