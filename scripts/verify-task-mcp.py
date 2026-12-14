@@ -17,6 +17,7 @@
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -26,8 +27,10 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SERVICE = REPO / "src-tauri" / "target" / "debug" / "graph-memory-service.exe"
-MCP = REPO / "src-tauri" / "target" / "debug" / "mcp_server.exe"
+# 正在被宿主会话占用时，可以用 GM_BUILD_DIR 指向另一份构建产物来跑验证。
+BUILD = Path(os.environ.get("GM_BUILD_DIR") or (REPO / "src-tauri" / "target" / "debug"))
+SERVICE = BUILD / "graph-memory-service.exe"
+MCP = BUILD / "mcp_server.exe"
 WEB = REPO / "web"
 
 results = []
@@ -159,8 +162,7 @@ def main():
             check(not is_err and "未匹配到项目" in text and "不要猜" in text,
                   "目录不在任何项目里时明确 no_match，不猜也不报错")
         finally:
-            import shutil as _sh
-            _sh.rmtree(stranger, ignore_errors=True)
+            shutil.rmtree(stranger, ignore_errors=True)
 
         text, is_err = text_of(out.get(4, {}))
         check(not is_err and "已记录" in text, "task_log 写入成功")
@@ -176,6 +178,27 @@ def main():
 
         text, is_err = text_of(out.get(8, {}))
         check(is_err and ("版本冲突" in text or "已被别处改过" in text), "版本冲突被解释成人话")
+
+        # 记录完整性：有会话改了文件却没写记录时，task_resolve 要先说这件事
+        gap_dir = Path(tempfile.mkdtemp(prefix="gm-verify-gap-"))
+        try:
+            gap_proj = post(base, "/api/v2/projects", {
+                "name": "verify-gap", "workspaces": [{"path": str(gap_dir), "role": "main"}]})
+            post(base, "/api/v2/tasks", {
+                "project_id": gap_proj["id"], "title": "有产出没写", "goal": "g",
+                "stage": "实现", "state": "doing", "next_step": "补记"})
+            post(base, "/api/v2/session/open", {
+                "session_id": "verify-gap", "host": "verify", "cwd": str(gap_dir)})
+            time.sleep(0.05)
+            (gap_dir / "changed.txt").write_text("work", encoding="utf-8")
+            post(base, "/api/v2/session/close", {"session_id": "verify-gap"})
+            gap_out = mcp_session(env, [call(1, "task_resolve", {"cwd": str(gap_dir)})])
+            text, is_err = text_of(gap_out[0])
+            check(not is_err and "没写记录" in text and "补一条 task_log" in text,
+                  "task_resolve 会提示未写回的会话")
+            check(text.index("没写记录") < text.index("干完一段用 task_log"), "提示放在动手建议之前")
+        finally:
+            shutil.rmtree(gap_dir, ignore_errors=True)
 
         # 独立核对：不信 MCP 的返回，直接问 HTTP
         rep = post(base, "/api/v2/report", {})
@@ -212,7 +235,6 @@ def main():
         except subprocess.TimeoutExpired:
             svc.kill()
         if not a.keep:
-            import shutil
             shutil.rmtree(data_dir, ignore_errors=True)
         else:
             print(f"数据留在：{data_dir}")

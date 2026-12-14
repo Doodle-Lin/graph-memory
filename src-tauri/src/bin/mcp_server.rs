@@ -434,6 +434,30 @@ fn task_tool_call(name: &str, args: &serde_json::Value) -> Result<Vec<serde_json
             if shown == 0 {
                 lines.push("\n（没有进行中的任务；要开会话就用 task_set，goal 必填）".into());
             }
+            // 记录是否完整，也是开工前该知道的事：有会话改了文件却没写记录，
+            // 说明这段历史有洞。补一条 task_log 就不再提示。
+            if let Ok(activity) = http_get("/api/v2/activity") {
+                let empty = vec![];
+                let gaps: Vec<&serde_json::Value> = activity
+                    .get("gaps")
+                    .and_then(|v| v.as_array())
+                    .unwrap_or(&empty)
+                    .iter()
+                    .filter(|g| g.get("project_id").and_then(|v| v.as_str()) == Some(pid.as_str()))
+                    .collect();
+                if let Some(last) = gaps.first() {
+                    lines.push(String::new());
+                    lines.push(format!(
+                        "注意：这个项目有 {} 次会话改了工作区却没写记录（最近一次 {}，{}）。",
+                        gaps.len(),
+                        last.get("host").and_then(|v| v.as_str()).unwrap_or("未知宿主"),
+                        last.get("at").and_then(|v| v.as_str()).unwrap_or("")
+                    ));
+                    lines.push(
+                        "  那不是「没进展」，是「没写」；补一条 task_log 之后它就不再出现。".into(),
+                    );
+                }
+            }
             lines.push("\n干完一段用 task_log 写回状态；要新建任务用 task_set。".into());
             Ok(text(lines.join("\n")))
         }
