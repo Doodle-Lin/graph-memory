@@ -73,6 +73,10 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
       把接入文件落到项目的每个工作区：AGENTS.md / CLAUDE.md 追加带标记的一段（已写过就跳过）、
       没有 .mcp.json 时新建（已存在则只打印需要手动合并的片段）。
 
+  task import --path <dir> [--name <name>] [--dry-run]
+      从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个。
+      重名、或该文件夹里已躺着别的项目时，只报告并让你决定，不替你做主。
+
 Honesty rules enforced by the service (and therefore by this CLI):
   state=done     requires every completion criterion to be checked, else refused;
   state=blocked  requires at least one blocker, else refused.
@@ -704,6 +708,7 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "log" => task_log(&args[1..]),
         "ls" | "list" => task_ls(&args[1..]),
         "adopt" => task_adopt(&args[1..]),
+        "import" => task_import(&args[1..]),
         other => Err((
             2,
             format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),
@@ -802,6 +807,49 @@ fn task_log(args: &[String]) -> Result<i32, (i32, String)> {
 
 /// 把接入文件（AGENTS.md / CLAUDE.md / .mcp.json）落到项目的工作区里。
 /// 只追加不覆盖，重复运行靠标记跳过，`--dry-run` 只报告。
+/// 从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个。
+fn task_import(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let path = flag(args, "--path").ok_or((2, "task import needs --path <dir>".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let mut body = json!({ "path": path });
+    if let Some(name) = flag(args, "--name") {
+        body["name"] = json!(name);
+    }
+    if has(args, "--dry-run") {
+        body["dry_run"] = json!(true);
+    }
+    let res = post_v2(&base, "/api/v2/projects/import", body)?;
+    match field(&res, "status") {
+        "created" => println!("已建项目「{}」→ {}", field(&res, "name"), field(&res, "path")),
+        "reused" => println!(
+            "这个文件夹已经属于项目「{}」（{}），没有重复创建",
+            field(&res, "name"),
+            field(&res, "project_id")
+        ),
+        "would_create" => println!(
+            "将建项目「{}」→ {}（dry-run，没有写入）",
+            field(&res, "name"),
+            field(&res, "path")
+        ),
+        "needs_confirm" => {
+            println!("需要你决定：{}", field(&res, "reason"));
+            if let Some(list) = res["overlapping"].as_array() {
+                for o in list {
+                    println!("   已被「{}」占用：{}", field(o, "project"), field(o, "path"));
+                }
+            }
+            println!("没有创建任何东西。换个名字（--name）或先处理上面那个项目。");
+            return Ok(1);
+        }
+        _ => println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default()),
+    }
+    Ok(0)
+}
+
 fn task_adopt(args: &[String]) -> Result<i32, (i32, String)> {
     if has(args, "--help") {
         print!("{TASK_HELP}");

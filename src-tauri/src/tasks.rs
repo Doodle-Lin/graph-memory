@@ -250,6 +250,7 @@ impl TaskStore {
         match (method, path) {
             ("GET", "/api/v2/projects") => self.projects(),
             ("POST", "/api/v2/projects") => self.create_project(body),
+            ("POST", "/api/v2/projects/import") => self.import_folder(body),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/resolve") => self.resolve(body),
@@ -312,6 +313,96 @@ impl TaskStore {
             }));
         }
         Ok(json!({ "projects": out }))
+    }
+
+    /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
+    /// 不会造出两个。`dry_run` 只回答"会发生什么"，不写任何东西。
+    ///
+    /// 三种非创建结果都是有意的：`reused`（这文件夹已经属于某项目）、
+    /// `needs_confirm`（重名，或这文件夹里已经躺着别的项目），让人决定而不是替人决定。
+    fn import_folder(&mut self, body: Value) -> TResult<Value> {
+        let raw = text(&body, "path");
+        if raw.trim().is_empty() {
+            return Err(ApiError(400, "path is required: which folder do you want to import?".into()));
+        }
+        let dry = body["dry_run"].as_bool().unwrap_or(false);
+        let native = if cfg!(windows) { raw.replace('/', "\\") } else { raw.clone() };
+        let dir = std::path::PathBuf::from(&native);
+        if !dir.is_dir() {
+            return Err(ApiError(400, format!("not a folder: {raw}")));
+        }
+        let path = normalized_directory(&raw);
+
+        // 1) 已经是某个项目的工作区 → 复用，不新建
+        if let Some((pid, pname)) = self
+            .db
+            .query_row(
+                "SELECT w.project_id,p.name FROM t2_workspaces w
+                 JOIN t2_projects p ON p.id=w.project_id WHERE w.path=?",
+                [&path],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+        {
+            return Ok(json!({"status":"reused","project_id":pid,"name":pname,"path":path,"dry_run":dry}));
+        }
+
+        // 2) 名字：默认取目录名
+        let name = {
+            let given = text(&body, "name");
+            if !given.trim().is_empty() {
+                given.trim().to_string()
+            } else {
+                dir.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("untitled")
+                    .to_string()
+            }
+        };
+        if let Some(existing) = self
+            .db
+            .query_row("SELECT id FROM t2_projects WHERE name=?", [&name], |r| r.get::<_, String>(0))
+            .optional()?
+        {
+            return Ok(json!({
+                "status":"needs_confirm", "dry_run":dry, "path":path, "name":name,
+                "reason": format!("已经有一个叫「{name}」的项目"),
+                "conflicting_project_id": existing
+            }));
+        }
+
+        // 3) 重叠：这个文件夹底下的目录已经被别的项目占着，导进去会形成包含关系
+        let prefix = format!("{path}/");
+        let overlapping: Vec<Value> = {
+            let mut st = self.db.prepare(
+                "SELECT w.path,p.name FROM t2_workspaces w JOIN t2_projects p ON p.id=w.project_id
+                 WHERE w.path LIKE ? ESCAPE '\\'",
+            )?;
+            let like = format!("{}%", prefix.replace('%', "\\%").replace('_', "\\_"));
+            let rows = st.query_map([like], |r| {
+                Ok(json!({"path": r.get::<_, String>(0)?, "project": r.get::<_, String>(1)?}))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if !overlapping.is_empty() {
+            return Ok(json!({
+                "status":"needs_confirm", "dry_run":dry, "path":path, "name":name,
+                "reason":"这个文件夹里已经有别的项目的工作区",
+                "overlapping": overlapping
+            }));
+        }
+
+        if dry {
+            return Ok(json!({"status":"would_create","dry_run":true,"path":path,"name":name}));
+        }
+        let project = self.create_project(json!({
+            "name": name,
+            "workspaces": [{"path": path, "role": "main"}]
+        }))?;
+        Ok(json!({
+            "status":"created", "dry_run":false,
+            "project_id": project["id"], "name": project["name"], "path": path
+        }))
     }
 
     fn create_project(&mut self, body: Value) -> TResult<Value> {
@@ -1621,5 +1712,75 @@ mod tests {
         assert_eq!(listed["tasks"][0]["title"], "A 改的");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn importing_the_same_folder_twice_reuses_the_project_instead_of_forking() {
+        let mut s = store();
+        let base = std::env::temp_dir().join(format!("gm-imp-{}", uuid::Uuid::new_v4()));
+        let repo = base.join("my-app");
+        let other = base.join("other");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let repo_s = repo.to_str().unwrap().to_string();
+
+        // dry_run 只回答会发生什么
+        let dry = s
+            .route("POST", "/api/v2/projects/import", json!({"path": repo_s, "dry_run": true}))
+            .unwrap();
+        assert_eq!(dry["status"], "would_create");
+        assert_eq!(dry["name"], "my-app");
+        let after_dry = s.route("GET", "/api/v2/projects", json!({})).unwrap();
+        assert_eq!(after_dry["projects"].as_array().unwrap().len(), 0, "dry_run 不能建项目");
+
+        let created = s.route("POST", "/api/v2/projects/import", json!({"path": repo_s})).unwrap();
+        assert_eq!(created["status"], "created");
+        assert_eq!(created["name"], "my-app");
+
+        // 同一个文件夹再来一次：复用，不新建
+        let again = s.route("POST", "/api/v2/projects/import", json!({"path": repo_s})).unwrap();
+        assert_eq!(again["status"], "reused");
+        assert_eq!(again["project_id"], created["project_id"]);
+        assert_eq!(
+            s.route("GET", "/api/v2/projects", json!({})).unwrap()["projects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 重名：让人决定，不替人改名
+        let conflict = s
+            .route(
+                "POST",
+                "/api/v2/projects/import",
+                json!({"path": other.to_str().unwrap(), "name": "my-app"}),
+            )
+            .unwrap();
+        assert_eq!(conflict["status"], "needs_confirm");
+
+        // 把父目录导进来会包住已有项目：同样要确认
+        let overlap = s
+            .route("POST", "/api/v2/projects/import", json!({"path": base.to_str().unwrap()}))
+            .unwrap();
+        assert_eq!(overlap["status"], "needs_confirm", "父目录包含已有工作区时必须确认：{overlap}");
+        assert_eq!(overlap["overlapping"].as_array().unwrap().len(), 1);
+
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn importing_a_missing_folder_is_refused_and_creates_nothing() {
+        let mut s = store();
+        let missing = std::env::temp_dir().join(format!("gm-nope-{}", uuid::Uuid::new_v4()));
+        let err = s
+            .route(
+                "POST",
+                "/api/v2/projects/import",
+                json!({"path": missing.to_str().unwrap()}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(err.1.contains("not a folder"), "{err:?}");
     }
 }
