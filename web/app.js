@@ -912,11 +912,31 @@ function renderTask(p, t) {
 async function viewReport() {
   const idx = window.__range || 0;
   const mode = window.__reportMode || "project";
-  const ranges = [{label:"今天", days:1},{label:"近 7 天", days:7},{label:"近 30 天", days:30}];
-  const total = ranges[idx].days;
-  const end = new Date(T0.getFullYear(), T0.getMonth(), T0.getDate(), 23, 59, 59, 999);
-  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - (total - 1));
   const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  // 「本周 / 上周」按自然周（周一起算）：周报要的是一周，不是"最近 7 天"。
+  const today = new Date(T0.getFullYear(), T0.getMonth(), T0.getDate());
+  const endOfToday = new Date(T0.getFullYear(), T0.getMonth(), T0.getDate(), 23, 59, 59, 999);
+  const mondayOf = (d) => {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+    return x;
+  };
+  const thisMonday = mondayOf(today);
+  const lastMonday = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - 7);
+  const lastSundayEnd = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate(), 0, 0, 0, -1);
+  const shift = (d, days) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+  const ranges = [
+    { label: "今天", start: today, end: endOfToday },
+    { label: "本周", start: thisMonday, end: endOfToday },
+    { label: "上周", start: lastMonday, end: lastSundayEnd },
+    { label: "近 7 天", start: shift(today, -6), end: endOfToday },
+    { label: "近 30 天", start: shift(today, -29), end: endOfToday }
+  ];
+  const pick = ranges[Math.min(Math.max(idx, 0), ranges.length - 1)];
+  const start = pick.start;
+  const end = pick.end;
+  const total = Math.round((new Date(end.getFullYear(), end.getMonth(), end.getDate())
+    - new Date(start.getFullYear(), start.getMonth(), start.getDate())) / 86400000) + 1;
   const rangeLabel = `${dayKey(start)} → ${dayKey(end)}`;
   const inRange = (d) => d >= start && d <= end;
 
@@ -988,7 +1008,8 @@ async function viewReport() {
     ? `<div class="rline gap" title="${esc(e.reason)}"><span class="s">⚠ 有产出无记录</span><span class="rw">${esc(HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor)}</span></div>`
     : `<div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}"><span class="s">${esc(e.summary)}</span><span class="rw">${esc(HOSTS[e.actor].label)}</span></div>${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}`;
 
-  let md = `# 工作报告 · ${rangeLabel}\n\n`;
+  // 复制出去的文本看不出"这是哪一周"，所以绝对区间 + 范围名都写上。
+  let md = `# 工作报告 · ${pick.label}（${rangeLabel}）\n\n`;
   // 缺口在 markdown 里也要出现，否则复制出去的周报会把它吞掉。
   const mdLine = (e) => e.gap
     ? `- ⚠ **有产出无记录**（${HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor}）${e.reason ? "：" + e.reason : ""}\n`
@@ -1068,7 +1089,7 @@ async function viewReport() {
       <div><h1>报告</h1><div class="sub">从日志直接聚合，不调模型 · <b>${entries.filter(e => !e.gap).length}</b> 条记录${entries.some(e => e.gap) ? ` · <b>${entries.filter(e => e.gap).length}</b> 个未写回的会话` : ""} / <b>${groups.length}</b> 个项目</div></div>
     </div>
     <div class="toolbar">
-      <div class="seg" id="range">${ranges.map((r,i)=>`<button class="${i===idx?"on":""}" data-r="${i}">${r.label}</button>`).join("")}</div>
+      <div class="seg" id="range">${ranges.map((r,i)=>`<button class="${r===pick?"on":""}" data-r="${i}">${r.label}</button>`).join("")}</div>
       <div class="seg" id="rmode">
         <button class="${mode==="project"?"on":""}" data-m="project">按项目</button>
         <button class="${mode==="day"?"on":""}" data-m="day">按天</button>
