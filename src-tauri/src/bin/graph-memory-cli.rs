@@ -704,134 +704,54 @@ fn split_list(values: &[String]) -> Vec<String> {
 
 /// 一次体检：把"这套东西在我机器上装对没有"逐项说清楚。
 /// 只读，不改任何东西；每项都给出"不通过时怎么办"。
+/// 体检：把服务端那套判断原样打印出来。判断只有一份，别在 CLI 里再写一遍。
 fn task_doctor(args: &[String]) -> Result<i32, (i32, String)> {
     if has(args, "--help") {
         print!("{TASK_HELP}");
         return Ok(0);
     }
-    let mut failures = 0;
-    println!("任务中心体检\n");
-
     let base = match managed_api_base() {
         Ok(b) => b,
         Err(e) => {
+            println!("任务中心体检\n");
             println!("✗ 服务        连不上：{e}");
             println!("              → 先跑 .\\start-task-center.cmd，或 graph-memory-service --data-dir <目录>");
             return Ok(1);
         }
     };
-    let info = match get_v2(&base, "/api/service") {
+    let doc = match get_v2(&base, "/api/v2/doctor") {
         Ok(v) => v,
         Err((_, e)) => {
+            println!("任务中心体检\n");
             println!("✗ 服务        访问 {base} 失败：{e}");
             println!("              → 先跑 .\\start-task-center.cmd，或 graph-memory-service --data-dir <目录>");
             return Ok(1);
         }
     };
-    // 数据目录带 \\?\ 扩展前缀时给人看的版本要剥掉
-    let data_dir = field(&info, "data_dir").trim_start_matches("\\\\?\\").to_string();
-    println!(
-        "✓ 服务        {}（pid {}，数据 {}）",
-        field(&info, "api_url"),
-        info["pid"],
-        data_dir
-    );
-
-    match get_v2(&base, "/api/v2/projects") {
-        Ok(v) => {
-            let n = v["projects"].as_array().map(|a| a.len()).unwrap_or(0);
-            let tasks = post_v2(&base, "/api/v2/tasks/list", json!({})).map(|t| t["tasks"].as_array().map(|a| a.len()).unwrap_or(0)).unwrap_or(0);
-            println!("✓ 任务库      {n} 个项目 / {tasks} 个任务");
-        }
-        Err((_, e)) => {
-            println!("✗ 任务库      v2 接口不可用：{e}");
-            failures += 1;
-        }
-    }
-
-    // hook 脚本在不在
-    let hook = field(&info, "hook_script");
-    if hook.is_empty() {
-        println!("！ hook 脚本   服务报不出路径（可能不是从仓库运行的）");
-    } else if std::path::Path::new(hook).is_file() {
-        println!("✓ hook 脚本   {hook}");
-    } else {
-        println!("✗ hook 脚本   路径不存在：{hook}");
-        failures += 1;
-    }
-
-    // hook 配没配（只读检查宿主配置）
-    let settings = std::env::var("GM_CLAUDE_SETTINGS")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("USERPROFILE")
-                .ok()
-                .map(|h| std::path::PathBuf::from(h).join(".claude").join("settings.json"))
-        });
-    match settings.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
-        Some(text) if text.contains("host-hook.ps1") => println!("✓ hook 已配置 宿主配置里引用了 host-hook.ps1"),
-        Some(_) => {
-            println!("！ hook 未配置 宿主配置里没有 host-hook.ps1 —— 界面无法判断「有产出没记录」");
-            println!("              → 界面设置页点「复制 hook 配置」，合并进 hooks");
-        }
-        None => {
-            println!("！ hook 未配置 读不到 ~/.claude/settings.json（没有这个宿主就不用管）");
-        }
-    }
-
-    // 会话观测有没有在报
-    match get_v2(&base, "/api/v2/activity") {
-        Ok(act) => {
-            let n = act["sessions"].as_array().map(|a| a.len()).unwrap_or(0);
-            let gaps = act["gaps"].as_array().map(|a| a.len()).unwrap_or(0);
-            if n == 0 {
-                println!("！ 会话观测   还没有登记过任何会话（hook 没接过）");
-            } else if gaps > 0 {
-                println!("！ 会话观测   登记过 {n} 次会话，其中 {gaps} 个缺口仍然成立");
-            } else {
-                println!("✓ 会话观测   登记过 {n} 次会话，没有仍然成立的缺口");
+    println!("任务中心体检（{base}）\n");
+    if let Some(list) = doc["checks"].as_array() {
+        for c in list {
+            let mark = match c["level"].as_str().unwrap_or("") {
+                "ok" => "✓",
+                "warn" => "！",
+                _ => "✗",
+            };
+            println!("{mark} {:<12}{}", field(c, "label"), field(c, "detail"));
+            let fix = field(c, "fix");
+            if !fix.is_empty() {
+                println!("              → {fix}");
             }
         }
-        Err(_) => println!("！ 会话观测   这个构建没有 /api/v2/activity"),
     }
-
-    // 项目接入情况
-    if let Ok(v) = get_v2(&base, "/api/v2/projects") {
-        let projects = v["projects"].as_array().cloned().unwrap_or_default();
-        let with_ws: Vec<&Value> = projects
-            .iter()
-            .filter(|p| p["workspaces"].as_array().map(|w| !w.is_empty()).unwrap_or(false))
-            .collect();
-        let mut adopted = 0;
-        for p in with_ws.iter().take(30) {
-            let body = json!({ "project_id": p["id"] });
-            if let Ok(a) = post_v2(&base, "/api/v2/projects/adoption", body) {
-                if a["adopted"] == json!(true) {
-                    adopted += 1;
-                }
-            }
-        }
-        if with_ws.is_empty() {
-            println!("！ 项目接入   还没有绑定工作区的项目");
-        } else if adopted == 0 {
-            println!("！ 项目接入   {} 个有工作区的项目，没有一个接入过（AI 不会主动写回）", with_ws.len());
-            println!("              → 项目页点「接入」，先看预览再确认");
-        } else {
-            println!("✓ 项目接入   {} 个项目里 {adopted} 个已接入", with_ws.len());
-        }
-    }
-
     println!();
-    if failures == 0 {
+    if doc["ok"].as_bool().unwrap_or(false) {
         println!("没有致命问题。带「！」的项不影响能用，只影响可观测性。");
         Ok(0)
     } else {
-        println!("有 {failures} 项必须修。");
+        println!("有必须修的问题（✗）。");
         Ok(1)
     }
 }
-
 fn get_v2(base: &str, path: &str) -> Result<Value, (i32, String)> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))

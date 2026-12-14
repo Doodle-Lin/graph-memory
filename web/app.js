@@ -1131,6 +1131,11 @@ async function viewSettings() {
       watch.last = list.length ? list[0].last_seen_at || list[0].started_at : null;
     } catch (e) { watch.error = e.message; }
   }
+  // 体检：判断只有一份（服务端 /api/v2/doctor），界面原样展示，不在前端再写一遍规则。
+  let doctor = null;
+  if (LIVE.on) {
+    try { doctor = await api("/api/v2/doctor"); } catch (e) { doctor = null; }
+  }
   if (location.hash !== hashAtStart) return;
 
   const cli = `graph-memory-cli task log --id <task-id> --summary "做了什么" --actor claude-code --state doing --next "下一步"`;
@@ -1203,6 +1208,16 @@ async function viewSettings() {
       }, null, 2) : null
     },
     {
+      title: doctor && doctor.ok === false ? "体检 · 有必须修的问题" : "体检",
+      lines: doctor
+        ? (doctor.checks || []).map(c => {
+            const mark = c.level === "ok" ? "✓" : c.level === "warn" ? "！" : "✗";
+            return [`${mark} ${c.label || ""}`, (c.detail || "") + (c.fix ? `　→ ${c.fix}` : "")];
+          })
+        : [["状态", "读不到体检结果"]],
+      doctor: true
+    },
+    {
       title: "备份",
       lines: [
         ["导出", "项目 / 工作区 / 任务 / 日志 / 事件，一份 JSON，带格式与版本号"],
@@ -1230,6 +1245,8 @@ async function viewSettings() {
               <button class="btn" id="btnBackup">${esc(c.backup.label)}</button></div>` : ""}
             ${c.copy ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
               <button class="btn" data-copy="${esc(c.copy)}">复制 hook 配置</button></div>` : ""}
+            ${c.doctor ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+              <button class="btn" id="btnDoctor">重新体检</button></div>` : ""}
           </div>
         </article>`).join("")}
     </div>`;
@@ -1242,6 +1259,8 @@ async function viewSettings() {
   });
   const bk = $("#btnBackup");
   if (bk) bk.onclick = exportBackup;
+  const doc2 = $("#btnDoctor");
+  if (doc2) doc2.onclick = () => render();
 }
 
 /* ----------------------------------------------------------- record flow */

@@ -373,6 +373,7 @@ impl TaskStore {
             ("POST", "/api/v2/session/open") => self.session_open(body),
             ("POST", "/api/v2/session/close") => self.session_close(body),
             ("GET", "/api/v2/activity") => self.activity(),
+            ("GET", "/api/v2/doctor") => self.doctor(),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/projects/unadopt") => self.unadopt(body),
@@ -1213,6 +1214,148 @@ impl TaskStore {
         tx.execute("DELETE FROM t2_projects WHERE id=?", [&project_id])?;
         tx.commit()?;
         Ok(json!({ "project_id": project_id, "status": "removed", "removed": removed }))
+    }
+
+    /// 体检：一套判断，CLI 与界面共用。`level` 只有三档：ok / warn / fail，
+    /// 只有 fail 会让人用不成；warn 影响的是"看不看得见"，不是能不能用。
+    fn doctor(&self) -> TResult<Value> {
+        let mut checks: Vec<Value> = Vec::new();
+
+        // 任务库
+        let projects: i64 = self.db.query_row("SELECT COUNT(*) FROM t2_projects", [], |r| r.get(0))?;
+        let tasks: i64 = self.db.query_row("SELECT COUNT(*) FROM t2_tasks", [], |r| r.get(0))?;
+        let logs: i64 = self.db.query_row("SELECT COUNT(*) FROM t2_logs", [], |r| r.get(0))?;
+        checks.push(json!({
+            "key": "store", "level": "ok", "label": "任务库",
+            "detail": format!("{projects} 个项目 / {tasks} 个任务 / {logs} 条记录"),
+            "fix": Value::Null
+        }));
+
+        // hook 脚本
+        let hook_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.parent()
+                    .and_then(|d| d.parent())
+                    .and_then(|d| d.parent())
+                    .and_then(|d| d.parent())
+                    .map(|root| root.join("scripts").join("host-hook.ps1"))
+            });
+        match &hook_path {
+            Some(p) if p.is_file() => checks.push(json!({
+                "key": "hook_script", "level": "ok", "label": "hook 脚本",
+                "detail": p.display().to_string(), "fix": Value::Null
+            })),
+            Some(p) => checks.push(json!({
+                "key": "hook_script", "level": "fail", "label": "hook 脚本",
+                "detail": format!("路径不存在：{}", p.display()),
+                "fix": "从仓库根目录运行服务，或把 scripts/host-hook.ps1 放回去"
+            })),
+            None => checks.push(json!({
+                "key": "hook_script", "level": "warn", "label": "hook 脚本",
+                "detail": "推不出脚本位置（不是从仓库运行的构建）",
+                "fix": "从仓库的 target/debug 运行服务，或用界面里给出的命令手工配置"
+            })),
+        }
+
+        // 宿主配置里有没有引用它（只读）
+        let settings = std::env::var("GM_CLAUDE_SETTINGS")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var("USERPROFILE")
+                    .ok()
+                    .map(|h| std::path::PathBuf::from(h).join(".claude").join("settings.json"))
+            });
+        match settings.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+            Some(text) if text.contains("host-hook.ps1") => checks.push(json!({
+                "key": "hook_config", "level": "ok", "label": "hook 已配置",
+                "detail": "宿主配置里引用了 host-hook.ps1", "fix": Value::Null
+            })),
+            Some(_) => checks.push(json!({
+                "key": "hook_config", "level": "warn", "label": "hook 未配置",
+                "detail": "宿主配置里没有 host-hook.ps1 —— 界面无法判断「有产出没记录」",
+                "fix": "设置页点「复制 hook 配置」，合并进 ~/.claude/settings.json 的 hooks"
+            })),
+            None => checks.push(json!({
+                "key": "hook_config", "level": "warn", "label": "hook 未配置",
+                "detail": "读不到 ~/.claude/settings.json（没有这个宿主就不用管）",
+                "fix": "设置页点「复制 hook 配置」；其它宿主见 docs/design/TASK_CENTER_HOSTS.md"
+            })),
+        }
+
+        // 会话观测
+        let sessions: i64 = self.db.query_row("SELECT COUNT(*) FROM t2_sessions", [], |r| r.get(0))?;
+        let gaps = self.all_standing_gaps()?;
+        checks.push(if sessions == 0 {
+            json!({
+                "key": "observation", "level": "warn", "label": "会话观测",
+                "detail": "还没有登记过任何会话（hook 没接过）",
+                "fix": "接上 hook 之后，改了工作区却没记录的会话会被标出来"
+            })
+        } else if gaps > 0 {
+            json!({
+                "key": "observation", "level": "warn", "label": "会话观测",
+                "detail": format!("登记过 {sessions} 次会话，其中 {gaps} 个缺口仍然成立"),
+                "fix": "补一条 task_log 缺口就不再成立"
+            })
+        } else {
+            json!({
+                "key": "observation", "level": "ok", "label": "会话观测",
+                "detail": format!("登记过 {sessions} 次会话，没有仍然成立的缺口"),
+                "fix": Value::Null
+            })
+        });
+
+        // 项目接入
+        let mut st = self
+            .db
+            .prepare("SELECT DISTINCT project_id FROM t2_workspaces LIMIT 30")?;
+        let with_ws: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        let mut adopted = 0;
+        for pid in &with_ws {
+            let body = json!({ "project_id": pid });
+            if let Ok(a) = self.adoption_status(body) {
+                if a["adopted"] == json!(true) {
+                    adopted += 1;
+                }
+            }
+        }
+        checks.push(if with_ws.is_empty() {
+            json!({
+                "key": "adoption", "level": "warn", "label": "项目接入",
+                "detail": "还没有绑定工作区的项目",
+                "fix": "＋项目 → 从文件夹导入"
+            })
+        } else if adopted == 0 {
+            json!({
+                "key": "adoption", "level": "warn", "label": "项目接入",
+                "detail": format!("{} 个有工作区的项目，没有一个接入过（AI 不会主动写回）", with_ws.len()),
+                "fix": "项目页点「接入」，先看预览再确认"
+            })
+        } else {
+            json!({
+                "key": "adoption", "level": "ok", "label": "项目接入",
+                "detail": format!("{} 个项目里 {adopted} 个已接入", with_ws.len()),
+                "fix": Value::Null
+            })
+        });
+
+        let failed = checks.iter().filter(|c| c["level"] == json!("fail")).count();
+        Ok(json!({ "ok": failed == 0, "checks": checks }))
+    }
+
+    fn all_standing_gaps(&self) -> TResult<i64> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) FROM t2_sessions s
+             WHERE s.gap=1 AND s.closed_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM t2_logs l
+                               WHERE l.project_id=s.project_id AND l.at>s.closed_at)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
