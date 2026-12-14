@@ -703,6 +703,33 @@ impl TaskStore {
             body.push('\n');
         }
 
+        // 还没被写回的会话：改了工作区却没留记录。补一条日志它就不再出现——
+        // 所以这份文档不会拿"历史缺口"去吓后来读它的 AI。
+        let open_gaps: Vec<(String, String, String)> = {
+            let mut st = self.db.prepare(
+                "SELECT s.closed_at, s.host, COALESCE(s.gap_reason, '') FROM t2_sessions s
+                 WHERE s.project_id=? AND s.gap=1 AND s.closed_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM t2_logs l
+                                   WHERE l.project_id=s.project_id AND l.at>s.closed_at)
+                 ORDER BY s.closed_at DESC LIMIT 10",
+            )?;
+            let rows = st.query_map([project_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if !open_gaps.is_empty() {
+            body.push_str(&format!("## 未写回的会话（{}）\n\n", open_gaps.len()));
+            body.push_str("_这些会话改了工作区却没有记录。补一条 `task_log` 之后就自动从这份文档里消失。_\n\n");
+            for (at, host, reason) in &open_gaps {
+                body.push_str(&format!(
+                    "- `{at}` **{host}**：{}\n",
+                    if reason.is_empty() { "改了工作区，没有写入任何记录" } else { reason }
+                ));
+            }
+            body.push('\n');
+        }
+
         body.push_str("## 最近记录\n\n");
         if logs.is_empty() {
             body.push_str("_还没有任何记录。_\n");
@@ -3116,6 +3143,44 @@ mod tests {
         assert!(text.contains("## 已放弃（1）"), "要有单独的已放弃段：{text}");
         assert!(text.contains("这些没有做完，是不做了"), "已放弃段要说清它不算完成");
         assert!(!text.contains("## 已结束"), "旧的混在一起的说法不该再出现");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_status_document_names_the_sessions_that_left_nothing_behind() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-doc3-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Doc3", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "有产出");
+
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "d3", "host": "codex", "cwd": dir_s}))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("x.txt"), "work").unwrap();
+        s.route("POST", "/api/v2/session/close", json!({"session_id": "d3"})).unwrap();
+
+        s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap();
+        let doc = dir.join(".task-center").join("status.md");
+        let text = std::fs::read_to_string(&doc).unwrap();
+        assert!(text.contains("## 未写回的会话（1）"), "要列出没写回的会话：{text}");
+        assert!(text.contains("codex"), "要写清是哪个宿主");
+        assert!(text.contains("补一条 `task_log` 之后就自动"), "要说明怎么消掉：{text}");
+
+        // 补记之后，这一段就该消失
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "补记了刚才那次会话", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+        s.route("POST", "/api/v2/project/export", json!({"project_id": pid})).unwrap();
+        let after = std::fs::read_to_string(&doc).unwrap();
+        assert!(!after.contains("## 未写回的会话"), "补记后不该再列：{after}");
+        assert!(after.contains("补记了刚才那次会话"));
 
         std::fs::remove_dir_all(&dir).ok();
     }
