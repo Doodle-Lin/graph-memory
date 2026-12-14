@@ -1149,7 +1149,13 @@ fn handle(mut stream: TcpStream, root: Option<&Path>, state: &ModelState, eng: O
     }
     if is_api_path(clean) {
         if let Some(store) = &state.memory_store {
-            match store.lock().unwrap().route(method, clean, parse_json_body(&req.body)) {
+            // 一次路由里的 panic 不该让之后所有请求都失败：中毒的锁仍然能取出数据，
+            // 记一笔再继续。否则一个边界输入就能把整个服务变成"连不上"。
+            let mut guard = store.lock().unwrap_or_else(|poisoned| {
+                log::error!("store lock was poisoned by an earlier panic; recovering");
+                poisoned.into_inner()
+            });
+            match guard.route(method, clean, parse_json_body(&req.body)) {
                 Ok(value) => send_json(&mut stream, value),
                 Err(error) => send_err(&mut stream, error.0, &error.1),
             }

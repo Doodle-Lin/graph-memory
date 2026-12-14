@@ -171,6 +171,26 @@ Codex 用户：MCP 要写在 `~/.codex/config.toml` 的 `[mcp_servers.taskcenter
 `env.GM_API_URL` 指向本机服务地址（命令行覆盖不可靠，见 docs/design/TASK_CENTER_HOSTS.md）。
 "#;
 
+/// 先写同目录临时文件、sync、再 rename 覆盖。中途失败最多留下一个 `.tmp`，
+/// 不会留下写了一半的文件让下一个读的人解析出错。
+fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+    }
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
 fn mcp_config(api_url: &str, exe: &str) -> Value {
     json!({
         "mcpServers": {
@@ -391,7 +411,16 @@ impl TaskStore {
                         Some(text) => format!("{}\n\n{}", text.trim_end(), block),
                         None => block,
                     };
-                    if let Err(e) = std::fs::write(&path, next) {
+                    // 写之前再读一次：万一这一瞬间有人改了文件，就不覆盖，报 changed 让人重跑。
+                    // 真正的并发保护在 P1 的写者租约里；这里先把"静默吞掉别人的编辑"堵住。
+                    if std::fs::read_to_string(&path).ok() != existing {
+                        actions.push(json!({
+                            "workspace": ws, "file": name, "status": "changed",
+                            "reason": "文件在读取与写入之间被改动过，未覆盖；请重跑一次"
+                        }));
+                        continue;
+                    }
+                    if let Err(e) = write_atomic(&path, &next) {
                         actions.push(json!({"workspace": ws, "file": name, "status": "failed", "reason": e.to_string()}));
                         continue;
                     }
@@ -416,7 +445,7 @@ impl TaskStore {
                     Some(exe) => {
                         if !dry_run {
                             let content = serde_json::to_string_pretty(&mcp_config(api_url.as_str(), exe))?;
-                            if let Err(e) = std::fs::write(&mcp_file, content) {
+                            if let Err(e) = write_atomic(&mcp_file, &content) {
                                 actions.push(json!({"workspace": ws, "file": ".mcp.json", "status": "failed", "reason": e.to_string()}));
                                 continue;
                             }
@@ -628,9 +657,12 @@ impl TaskStore {
             criteria_from(&body["done_criteria"])?
         };
         check_state(&state, &blockers, &criteria)?;
-        self.db.execute(
+        // 真 CAS：版本判据必须落在 UPDATE 的 WHERE 里。上面那次 load 只用来补默认值
+        // （未提供的列保持原样），不承担并发判断——否则两个写者都能读到 v1、都通过检查、
+        // 各自把 version 改成 2，409 永远不会触发，这就是丢更新。
+        let changed = self.db.execute(
             "UPDATE t2_tasks SET title=?,goal=?,state=?,stage=?,next_step=?,blockers=?,
-             done_criteria=?,version=version+1,updated_at=? WHERE id=?",
+             done_criteria=?,version=version+1,updated_at=? WHERE id=? AND version=?",
             params![
                 merged("title"),
                 merged("goal"),
@@ -640,9 +672,20 @@ impl TaskStore {
                 blockers.to_string(),
                 criteria.to_string(),
                 now(),
-                task_id
+                task_id,
+                expected
             ],
         )?;
+        if changed == 0 {
+            let latest = self.load_task(&task_id)?;
+            return Err(ApiError(
+                409,
+                format!(
+                    "version conflict on {task_id}: expected {expected}, current {}",
+                    latest["version"]
+                ),
+            ));
+        }
         self.load_task(&task_id)
     }
 
@@ -691,35 +734,36 @@ impl TaskStore {
     ///
     /// `event_id` makes retries safe: the stored response is returned instead of a second row.
     fn append_log(&mut self, body: Value) -> TResult<Value> {
-        if let Some(event_id) = body["event_id"].as_str().filter(|v| !v.trim().is_empty()) {
-            if let Some(stored) = self
-                .db
-                .query_row("SELECT response FROM t2_events WHERE event_id=?", [event_id], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?
-            {
-                return Ok(serde_json::from_str(&stored)?);
-            }
-        }
         let task_id = required_text(&body, "task_id")?;
         let summary = required_text(&body, "summary")?;
         let actor = required_text(&body, "actor")?;
-        let mut task = self.load_task(&task_id)?;
+        let event_id = body["event_id"]
+            .as_str()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
 
+        // 事件去重也要在事务里做：先查后写的话，两个重试请求会同时查空、同时插入。
+        if let Some(ref event_id) = event_id {
+            if let Some(stored) = self.event_response(event_id)? {
+                return Ok(stored);
+            }
+        }
+
+        let task = self.load_task(&task_id)?;
+        let expected_version = task["version"].as_i64().unwrap_or(0);
         let state = text(&body, "state");
-        if !state.is_empty() && state != task["state"].as_str().unwrap_or("") {
-            task["state"] = Value::String(state.clone());
-        }
         let next_step = text(&body, "next_step");
-        if !next_step.is_empty() {
-            task["next_step"] = Value::String(next_step.clone());
-        }
-        if !body["blockers"].is_null() {
-            task["blockers"] = blockers_from(&body["blockers"])?;
-        }
-        let state_now = task["state"].as_str().unwrap_or("todo").to_string();
-        check_state(&state_now, &task["blockers"], &task["done_criteria"])?;
+        let blockers = if body["blockers"].is_null() {
+            task["blockers"].clone()
+        } else {
+            blockers_from(&body["blockers"])?
+        };
+        let state_now = if state.is_empty() {
+            task["state"].as_str().unwrap_or("todo").to_string()
+        } else {
+            state.clone()
+        };
+        check_state(&state_now, &blockers, &task["done_criteria"])?;
 
         let evidence = if body["evidence"].is_null() {
             json!([])
@@ -731,7 +775,33 @@ impl TaskStore {
         let log_id = short_id("l");
         let stamp = now();
         let project_id = task["project_id"].as_str().unwrap_or("").to_string();
-        self.db.execute(
+        // 只写 body 明确给了的列：没给的列保持原值，绝不把读到的旧快照整行写回去。
+        let next_after = if next_step.is_empty() {
+            task["next_step"].as_str().unwrap_or("").to_string()
+        } else {
+            next_step.clone()
+        };
+
+        // 一条日志 = 一个事务：占位 → 写日志 → 推进任务（带版本判据）→ 回填响应。
+        // 任何一步失败都整体回滚，不会留下"有日志、任务版本没动"的半截状态。
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(ref event_id) = event_id {
+            let claimed = tx.execute(
+                "INSERT INTO t2_events(event_id,response) VALUES(?,'') ON CONFLICT DO NOTHING",
+                [event_id],
+            )?;
+            if claimed == 0 {
+                // 另一个请求先占了同一个 event_id：回滚，返回它写下的结果。
+                drop(tx);
+                if let Some(stored) = self.event_response(event_id)? {
+                    return Ok(stored);
+                }
+                return Err(ApiError(409, format!("event {event_id} is already being written")));
+            }
+        }
+        tx.execute(
             "INSERT INTO t2_logs(id,task_id,project_id,at,actor,summary,state_after,next_after,evidence)
              VALUES(?,?,?,?,?,?,?,?,?)",
             params![
@@ -746,29 +816,57 @@ impl TaskStore {
                 evidence.to_string()
             ],
         )?;
-        self.db.execute(
+        let moved = tx.execute(
             "UPDATE t2_tasks SET state=?,next_step=?,blockers=?,version=version+1,updated_at=?
-             WHERE id=?",
+             WHERE id=? AND version=?",
             params![
                 state_now,
-                task["next_step"].as_str().unwrap_or(""),
-                task["blockers"].to_string(),
+                next_after,
+                blockers.to_string(),
                 stamp,
-                task_id
+                task_id,
+                expected_version
             ],
         )?;
+        if moved == 0 {
+            drop(tx); // 回滚：日志和事件占位都不留
+            let latest = self.load_task(&task_id)?;
+            return Err(ApiError(
+                409,
+                format!(
+                    "version conflict on {task_id}: expected {expected_version}, current {}",
+                    latest["version"]
+                ),
+            ));
+        }
         let response = json!({
             "log_id": log_id, "task_id": task_id, "project_id": project_id, "at": stamp,
-            "actor": actor, "state": state_now,
-            "task": self.load_task(&task_id)?
+            "actor": actor, "state": state_now
         });
-        if let Some(event_id) = body["event_id"].as_str().filter(|v| !v.trim().is_empty()) {
-            self.db.execute(
-                "INSERT OR REPLACE INTO t2_events(event_id,response) VALUES(?,?)",
-                params![event_id, response.to_string()],
+        if let Some(ref event_id) = event_id {
+            tx.execute(
+                "UPDATE t2_events SET response=? WHERE event_id=?",
+                params![response.to_string(), event_id],
             )?;
         }
-        Ok(response)
+        tx.commit()?;
+
+        let mut full = response.clone();
+        full["task"] = self.load_task(&task_id)?;
+        Ok(full)
+    }
+
+    fn event_response(&self, event_id: &str) -> TResult<Option<Value>> {
+        let stored = self
+            .db
+            .query_row("SELECT response FROM t2_events WHERE event_id=?", [event_id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?;
+        match stored {
+            Some(text) if !text.trim().is_empty() => Ok(serde_json::from_str(&text).ok()),
+            _ => Ok(None),
+        }
     }
 
     /// Everything a fresh session needs to continue: goal, next step, blockers, recent logs and
@@ -1431,5 +1529,97 @@ mod tests {
         .unwrap();
         let listed = s.route("POST", "/api/v2/tasks/list", json!({"project_id": pid})).unwrap();
         assert_eq!(listed["tasks"][0]["id"], b.as_str());
+    }
+
+    /// 两条连接 = 两个写者，同一个库。要保证的是三件事：
+    /// 1) 两个写者都落库、版本严格递增、谁也没覆盖谁（不是丢更新）；
+    /// 2) 被状态机拒绝的写入一条日志都不留（事务全有或全无）；
+    /// 3) 同一个 event_id 跨连接重试只写一条。
+    #[test]
+    fn two_writers_append_in_order_and_a_refused_write_leaves_no_log_row() {
+        let dir = std::env::temp_dir().join(format!("gm-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tasks-v2.db");
+        let mut a = TaskStore::open(&db).unwrap();
+        let pid = project(&mut a, "Race", &[]);
+        let tid = task(&mut a, &pid, "同一个任务");
+        let mut b = TaskStore::open(&db).unwrap();
+
+        b.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "B 写的", "actor": "codex",
+                   "state": "doing", "next_step": "B 的下一步"}),
+        )
+        .unwrap();
+        a.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "A 写的", "actor": "claude-code",
+                   "state": "doing", "next_step": "A 的下一步"}),
+        )
+        .unwrap();
+
+        let after = a.route("POST", "/api/v2/tasks/list", json!({"project_id": pid})).unwrap();
+        assert_eq!(after["tasks"][0]["version"], 3, "两条写入 → 版本从 1 推到 3");
+        assert_eq!(after["tasks"][0]["next_step"], "A 的下一步", "后写的赢，且没有 halfway 状态");
+        let report = a.route("POST", "/api/v2/report", json!({})).unwrap();
+        assert_eq!(report["entries"].as_array().unwrap().len(), 2, "两条日志都在：{report}");
+
+        // 被状态机拒绝：blocked 没有 blocker。日志一行都不该留，版本也不该动。
+        let err = b
+            .route(
+                "POST",
+                "/api/v2/log",
+                json!({"task_id": tid, "summary": "假装卡住", "actor": "codex", "state": "blocked"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 400);
+        let report2 = a.route("POST", "/api/v2/report", json!({})).unwrap();
+        assert_eq!(report2["entries"].as_array().unwrap().len(), 2, "被拒的写入不能留日志");
+        let again = a.route("POST", "/api/v2/tasks/list", json!({"project_id": pid})).unwrap();
+        assert_eq!(again["tasks"][0]["version"], 3, "被拒的写入不能推进版本");
+
+        // 同一个 event_id 由两个连接各写一次：只落一条，第二次拿到第一次的结果。
+        let one = json!({"task_id": tid, "summary": "重试的一次", "actor": "dsh",
+                         "state": "doing", "event_id": "race:evt"});
+        let r1 = a.route("POST", "/api/v2/log", one.clone()).unwrap();
+        let r2 = b.route("POST", "/api/v2/log", one).unwrap();
+        assert_eq!(r1["log_id"], r2["log_id"], "同 event_id 必须返回同一份结果");
+        let report3 = a.route("POST", "/api/v2/report", json!({})).unwrap();
+        assert_eq!(report3["entries"].as_array().unwrap().len(), 3, "重试不新增日志");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 同样的证伪实验，针对 task_set：两个写者都拿着 v1，只有一个能成功。
+    #[test]
+    fn the_second_task_update_with_the_same_version_is_refused() {
+        let dir = std::env::temp_dir().join(format!("gm-race2-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("tasks-v2.db");
+        let mut a = TaskStore::open(&db).unwrap();
+        let pid = project(&mut a, "Race2", &[]);
+        let tid = task(&mut a, &pid, "同一个任务");
+
+        a.route(
+            "POST",
+            "/api/v2/tasks",
+            json!({"task_id": tid, "expected_version": 1, "title": "A 改的"}),
+        )
+        .unwrap();
+        let mut b = TaskStore::open(&db).unwrap();
+        let err = b
+            .route(
+                "POST",
+                "/api/v2/tasks",
+                json!({"task_id": tid, "expected_version": 1, "title": "B 改的"}),
+            )
+            .unwrap_err();
+        assert_eq!(err.0, 409, "同一个版本只能写一次：{err:?}");
+        let listed = a.route("POST", "/api/v2/tasks/list", json!({"project_id": pid})).unwrap();
+        assert_eq!(listed["tasks"][0]["title"], "A 改的");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

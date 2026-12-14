@@ -339,7 +339,7 @@ function render() {
     if (l.actor !== "human" && (!lastWrite[l.actor] || l.at > lastWrite[l.actor])) lastWrite[l.actor] = l.at;
   })));
   $("#hosts").innerHTML = Object.entries(HOSTS).filter(([k]) => k !== "human" && k !== "我")
-    .map(([k,v]) => `<div class="host"><span class="dot" style="background:${v.color}"></span><span>${v.label}</span><span class="hl">${lastWrite[k] ? fmt(lastWrite[k]) : "未接入"}</span></div>`).join("");
+    .map(([k,v]) => `<div class="host"><span class="dot" style="background:${v.color}"></span><span>${v.label}</span><span class="hl">${lastWrite[k] ? fmt(lastWrite[k]) : "没有记录"}</span></div>`).join("");
   const src = $("#srcLine");
   const srcTop = $("#srcLineTop");
   const dot = (color) => `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:5px"></span>`;
@@ -377,7 +377,7 @@ function rowHtml(p, i, closed) {
   const staleNow = isStale(p) && staleDays >= 1;
   const chips = lean
     ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · ${staleDays} 天未更新` : ""}</span>`
-    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${isStale(p) ? `<span class="chip stale">上次声明进行中，未确认</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "未接入"}</span>`;
+    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
   const nextLine = closed ? "" :
     `<div class="pline"><span class="k accent">下一步</span><span class="v ${nx?"":"muted"}" title="${nx ? esc(nx.text) : ""}">${nx ? esc(nx.text) : "未记录下一步"}</span></div>`;
   return `
