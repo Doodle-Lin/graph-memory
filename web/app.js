@@ -972,6 +972,15 @@ async function viewReport() {
   // 筛选只影响"显示哪些"，缺口仍按**全部**记录计算——否则筛选会让缺口凭空变多。
   const rq = (window.__reportQ || "").trim().toLowerCase();
   const shownGroups = rq ? groups.filter(g => g.p.name.toLowerCase().includes(rq)) : groups;
+  // 这段时间里完全没有记录的项目。周报里最该被看见的就是这一行——
+  // 并且要分清"根本没有任务"和"有任务却没记录"，两者要采取的动作完全不同。
+  const silent = PROJECTS.filter(p => p.status !== "archived")
+    .map(p => {
+      const n = p.tasks.flatMap(t => t.logs).filter(l => inRange(l.at)).length;
+      return { p, n, openN: openTasks(p).length, allN: p.tasks.length };
+    })
+    .filter(x => x.n === 0)
+    .sort((a, b) => (b.openN - a.openN) || a.p.name.localeCompare(b.p.name));
   // 覆盖缺口 = 那天没有**记录**。会话缺口（有产出无记录）本身不是记录，
   // 所以它不能把那天算成"有记录"——否则底下的缺口说明就成了假话。
   const seen = new Set(entries.filter(e => !e.gap).map(l => dayKey(l.at)));
@@ -1044,6 +1053,13 @@ async function viewReport() {
   md += hasGap
     ? `> 覆盖缺口：${missingLabel} 没有任何记录（不等于那几天没工作）。\n`
     : `> 这个区间每天都有记录。\n`;
+  if (silent.length) {
+    md += `\n> ${pick.label}完全没有记录的项目：` +
+      silent.map(x => x.openN ? `${x.p.name}（有 ${x.openN} 项在跑但没记录）`
+        : x.allN ? `${x.p.name}（任务都结束了）`
+        : `${x.p.name}（还没有任务）`).join("、") +
+      "\n";
+  }
 
   const projectView = shownGroups.map(g => `
     <div class="byproj">
@@ -1100,6 +1116,14 @@ async function viewReport() {
     <div class="repgrid">
       <section class="panel ${mode==="day" ? "byday" : ""}">
         ${hasGap && entries.length ? `<div class="gap">${missingLabel} 没有记录。空白不是"没工作"，是"没写"——报表面板不会替你说谎。</div>` : ""}
+        ${silent.length ? `<div class="silentbox">
+          <div class="sbhead">${esc(pick.label)}完全没有记录的项目 · ${silent.length}</div>
+          ${silent.slice(0, 10).map(x => `<div class="sbrow" data-goto2="${x.p.id}">
+            <span class="n">${esc(x.p.name)}</span>
+            <span class="w">${x.openN ? `有 ${x.openN} 项在跑，但没记录` : x.allN ? "任务都结束了" : "还没有任务"}</span>
+          </div>`).join("")}
+          ${silent.length > 10 ? `<div class="sbmore">还有 ${silent.length - 10} 个…</div>` : ""}
+        </div>` : ""}
         ${entries.length
           ? ((rq && shownGroups.length === 0 && mode === "project")
               ? `<div style="padding:26px 20px;text-align:center;color:var(--ink3);font-size:13px">没有项目名匹配「${esc(rq)}」。</div>`
@@ -1126,6 +1150,7 @@ async function viewReport() {
   }
   document.querySelectorAll("#rmode button").forEach(b => b.onclick = () => { window.__reportMode = b.dataset.m; render(); });
   document.querySelectorAll("[data-goto]").forEach(el => el.onclick = () => { location.hash = el.dataset.goto; });
+  document.querySelectorAll("[data-goto2]").forEach(el => el.onclick = () => { location.hash = `#/p/${el.dataset.goto2}`; });
   $("#btnCopy").onclick = () => navigator.clipboard?.writeText(md)
     .then(() => toast("已复制 markdown"), () => toast("复制失败：请在右侧手动选择"));
 }

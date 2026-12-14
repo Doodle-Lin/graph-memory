@@ -317,3 +317,11 @@ body.compact .grouplbl{margin:14px 0 6px}
 }
 .gsec span { font-weight: 400; letter-spacing: 0; opacity: .85; }
 .whenhint { font-size: 12px; color: var(--ink3); margin-left: 10px; }
+
+/* 报告里"这段时间完全没记录的项目"：周报最该被看见的一行。 */
+.silentbox { margin: 12px 0 4px; border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; background: var(--surface2, #fafbfa); }
+.sbhead { font-size: 12px; color: var(--ink3); margin-bottom: 6px; }
+.sbrow { display: flex; justify-content: space-between; gap: 12px; padding: 4px 6px; font-size: 12.5px; border-radius: 6px; cursor: pointer; }
+.sbrow:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.sbrow .w { color: var(--ink3); }
+.sbmore { font-size: 12px; color: var(--ink3); padding: 4px 6px 0; }
