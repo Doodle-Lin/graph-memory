@@ -309,3 +309,11 @@ body.compact .grouplbl{margin:14px 0 6px}
 .hbanner span { flex: 1; }
 .hbanner a { color: var(--accent); text-decoration: none; }
 .hbanner a:hover { text-decoration: underline; }
+
+/* 设置页分组标题：一句话说明这一组解决什么问题。 */
+.gsec {
+  margin: 6px 0 2px; font-size: 12px; font-weight: 600; letter-spacing: .04em;
+  color: var(--ink3); display: flex; align-items: baseline; gap: 10px;
+}
+.gsec span { font-weight: 400; letter-spacing: 0; opacity: .85; }
+.whenhint { font-size: 12px; color: var(--ink3); margin-left: 10px; }

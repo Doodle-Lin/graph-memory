@@ -1165,18 +1165,18 @@ async function viewSettings() {
   const tidy = (v) => String(v || "").replace(/^\\\\\?\\/, "");
   const cards = [
     {
-      title: "服务",
+      title: "服务", group: "data", when: "连不上、或想确认数据在哪个目录时",
       lines: LIVE.on
         ? [
             ["地址", info?.api_url || location.origin],
             ["数据目录", info?.data_dir || err || "接口没有返回"],
-            ["实例", info?.instance_id ? info.instance_id.slice(0, 8) + "…" : "—"],
-            ["模式", info?.mode || "—"]
+            ["实例 ID", info?.instance_id ? info.instance_id.slice(0, 8) + "…（报问题时带上它）" : "—"],
+            ["检索", info?.mode === "keyword-only" ? "关键词（本地，不调用外部模型）" : (info?.mode || "—")]
           ]
-        : [["状态", "演示数据。用 --web-root web 启动服务，再从 http://127.0.0.1:端口/ 打开"]]
+        : [["状态", "现在看到的是演示数据。用 start-task-center.cmd 起服务，再打开它打印的地址就是真实数据"]]
     },
     {
-      title: "让 AI 工具写状态",
+      title: "让 AI 工具写状态", group: "ai", when: "第一次把某个工具接进来时",
       lines: [
         ["命令", cliShort],
         ["说明", "人和 AI 走同一个 task_log：一句事实 + 一个状态 + 一句下一步。不写批量、不改历史。"]
@@ -1184,20 +1184,20 @@ async function viewSettings() {
       action: { label: "复制完整命令", value: cli }
     },
     {
-      title: "显示密度",
+      title: "显示密度", group: "pref", when: "项目多到一屏放不下时",
       lines: [["说明", "紧凑适合项目多、只想扫下一步；舒适适合慢慢读。设置只存本机浏览器"]],
       seg: { options: [["comfortable", "舒适"], ["compact", "紧凑"]], value: DENSITY }
     },
     {
-      title: "数据边界",
+      title: "数据边界", group: "data", when: "想知道数据会不会外传时",
       lines: [
-        ["监听", "只监听 127.0.0.1；带 Origin 的跨源请求会被拒绝"],
-        ["任务库", "tasks-v2.db，与 v1 记忆库并列，互不影响"],
-        ["备份", "GET /api/v2/backup 导出整库 JSON；恢复到空库用 graph-memory-cli task restore"]
+        ["监听", "只在本机（127.0.0.1），并拒绝跨源请求——别处读不到它"],
+        ["任务库", "数据目录里的 tasks-v2.db；与旧的记忆库并列，互不影响"],
+        ["带走", "导出与恢复在下面「备份」那张卡里"]
       ]
     },
     {
-      title: "会话观测",
+      title: "会话观测", group: "ai", when: "怀疑有改动没被记录时",
       lines: watch.error
         ? [["状态", "读不到：" + watch.error]]
         : watch.count === 0
@@ -1213,7 +1213,7 @@ async function viewSettings() {
             ]
     },
     {
-      title: "让 AI 自动感知会话（可选）",
+      title: "让 AI 自动感知会话（可选）", group: "ai", when: "想让界面能发现「有产出无记录」时",
       lines: info && info.hook_script
         ? [["脚本", info.hook_script],
            ["作用", "会话开始/结束时告诉服务端；有改动没记录时，走廊会标「有产出无记录」"],
@@ -1228,7 +1228,7 @@ async function viewSettings() {
       }, null, 2) : null
     },
     {
-      title: doctor && doctor.ok === false ? "体检 · 有必须修的问题" : "体检",
+      title: doctor && doctor.ok === false ? "体检 · 有必须修的问题" : "体检", group: "ai", when: "装完、换机器、或哪里不对劲时",
       lines: doctor
         ? (doctor.checks || []).map(c => {
             const mark = c.level === "ok" ? "✓" : c.level === "warn" ? "！" : "✗";
@@ -1238,7 +1238,7 @@ async function viewSettings() {
       doctor: true
     },
     {
-      title: "备份",
+      title: "备份", group: "data", when: "换机器或要清理之前",
       lines: [
         ["导出", "项目 / 工作区 / 任务 / 日志 / 事件，一份 JSON，带格式与版本号"],
         ["恢复", "只允许恢复到空库；格式、版本、每表行数全部核对通过才写入"]
@@ -1247,28 +1247,40 @@ async function viewSettings() {
     }
   ];
 
+  // 按用途分组：这张页原本是长出来的，先分组再谈"简洁"。
+  const GROUPS = [
+    { key: "data", title: "服务与数据", hint: "它在哪、数据在哪、怎么带走" },
+    { key: "ai", title: "AI 接入与观测", hint: "让 AI 写回来，并且看得出它没写" },
+    { key: "pref", title: "偏好", hint: "只影响你自己怎么看" }
+  ];
+  const cardHtml = (c) => `
+    <article class="prow settings" style="cursor:default">
+      <div class="spine"></div>
+      <div class="pbody">
+        <div class="ptop"><span class="pname">${esc(c.title)}</span>${c.when ? `<span class="whenhint">${esc(c.when)}</span>` : ""}</div>
+        ${c.lines.map(([k, v]) => `
+          <div class="kv2"><span class="k">${esc(k)}</span><span class="v">${esc(tidy(v))}</span></div>`).join("")}
+        ${c.action ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+          <button class="btn" data-copy="${esc(c.action.value)}">${esc(c.action.label)}</button></div>` : ""}
+        ${c.seg ? `<div class="seg" style="margin-top:10px">${c.seg.options.map(([v, label]) =>
+          `<button data-den="${v}" class="${c.seg.value === v ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
+        ${c.backup ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+          <button class="btn" id="btnBackup">${esc(c.backup.label)}</button></div>` : ""}
+        ${c.copy ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+          <button class="btn" data-copy="${esc(c.copy)}">复制 hook 配置</button></div>` : ""}
+        ${c.doctor ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+          <button class="btn" id="btnDoctor">重新体检</button></div>` : ""}
+      </div>
+    </article>`;
+
   $("#view").innerHTML = `
     <div class="top"><div><h1>设置</h1><div class="sub">只放会影响"状态可不可信"的信息</div></div></div>
     <div class="rows">
-      ${cards.map(c => `
-        <article class="prow settings" style="cursor:default">
-          <div class="spine"></div>
-          <div class="pbody">
-            <div class="ptop"><span class="pname">${esc(c.title)}</span></div>
-            ${c.lines.map(([k, v]) => `
-              <div class="kv2"><span class="k">${esc(k)}</span><span class="v">${esc(tidy(v))}</span></div>`).join("")}
-            ${c.action ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
-              <button class="btn" data-copy="${esc(c.action.value)}">${esc(c.action.label)}</button></div>` : ""}
-            ${c.seg ? `<div class="seg" style="margin-top:10px">${c.seg.options.map(([v, label]) =>
-              `<button data-den="${v}" class="${c.seg.value === v ? "on" : ""}">${label}</button>`).join("")}</div>` : ""}
-            ${c.backup ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
-              <button class="btn" id="btnBackup">${esc(c.backup.label)}</button></div>` : ""}
-            ${c.copy ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
-              <button class="btn" data-copy="${esc(c.copy)}">复制 hook 配置</button></div>` : ""}
-            ${c.doctor ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
-              <button class="btn" id="btnDoctor">重新体检</button></div>` : ""}
-          </div>
-        </article>`).join("")}
+      ${GROUPS.map(g => {
+        const list = cards.filter(c => c.group === g.key);
+        if (!list.length) return "";
+        return `<h2 class="gsec">${g.title}<span>${g.hint}</span></h2>` + list.map(cardHtml).join("");
+      }).join("")}
     </div>`;
   document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () =>
     navigator.clipboard.writeText(b.dataset.copy)
