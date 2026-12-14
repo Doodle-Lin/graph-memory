@@ -379,11 +379,12 @@ function render() {
   viewCorridor();
 }
 
-function rowHtml(p, i, closed) {
+function rowHtml(p, i, closed, droppedRow) {
   const l = latestLog(p);
   const nx = nextOf(p);
   const bl = blockers(p);
-  const state = closed ? "done" : bl.length ? "blocked" : "doing";
+  // 全被放弃的项目不给"完成"的灰色条：它没有做完任何事，只是不做了。
+  const state = droppedRow ? "" : closed ? "done" : bl.length ? "blocked" : "doing";
   const lean = window.__density !== "full";
   const sel = (window.__cursorActive && i === cursor) ? "sel" : "";
   const metaInline = `<span class="ptop-right"><button class="rowact" data-handoff="${p.id}" title="复制续接摘要并打开工作区">接力</button><span class="pmeta-inline">${l ? fmt(l.at) : "无记录"}</span></span>`;
@@ -394,8 +395,8 @@ function rowHtml(p, i, closed) {
     ? `<span class="chip danger" title="${esc((p.gap.reason || "") + " · 来源 " + (HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : p.gap.host || "未知") + " · " + fmt(new Date(p.gap.at)))}">有产出无记录</span>`
     : "";
   const chips = lean
-    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · 最后记录 ${staleDays} 天前` : ""}</span>${gapChip}`
-    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${gapChip}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
+    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · 最后记录 ${staleDays} 天前` : ""}</span>${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}`
+    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
   const nextLine = closed ? "" :
     `<div class="pline"><span class="k accent">下一步</span><span class="v ${nx?"":"muted"}" title="${nx ? esc(nx.text) : ""}">${nx ? esc(nx.text) : "未记录下一步"}</span></div>`;
   return `
@@ -429,7 +430,12 @@ function viewCorridor() {
   const q = (window.__q || "").trim().toLowerCase();
   const keep = (p) => !q || haystack(p).includes(q);
   const running = all.filter(p => openTasks(p).length && keep(p));
-  const closed = all.filter(p => !openTasks(p).length && keep(p));
+  // 「没有在跑的任务」有两种完全不同的意思，别混在一起说：
+  // 有一项真做完了 → 刚结束；一条完成的都没有、全被放弃 → 已放弃（不是"做完了"）。
+  const closedAll = all.filter(p => !openTasks(p).length && keep(p));
+  const finished = closedAll.filter(p => p.tasks.some(t => t.state === "done"));
+  const dropped = closedAll.filter(p => !p.tasks.some(t => t.state === "done"));
+  const closed = finished;
   const dormant = dormantAll.filter(keep);
   const nBlocked = all.filter(p => blockers(p).length).length;
   const f = window.__filter || "all";
@@ -445,12 +451,13 @@ function viewCorridor() {
   });
   const list = f === "blocked" ? running.filter(p => blockers(p).length)
     : f === "done" ? closed
+    : f === "dropped" ? dropped
     : f === "archived" ? archived.filter(keep)
     : running;
   const emptyState = demoEmpty || (LIVE.on && PROJECTS.length === 0);
   const subLine = emptyState
     ? "先建一个项目——它决定 AI 该把状态写到哪里"
-    : `<b>${running.length}</b> 个项目在跑 · <b>${nBlocked}</b> 个有阻塞 · <b>${closed.length}</b> 个刚结束 · 最近活动 ${all.filter(lastAt).length ? fmt(new Date(Math.max(...all.filter(lastAt).map(lastAt)))) : "—"}`;
+    : `<b>${running.length}</b> 个项目在跑 · <b>${nBlocked}</b> 个有阻塞 · <b>${closed.length}</b> 个刚结束${dropped.length ? ` · <b>${dropped.length}</b> 个已放弃` : ""} · 最近活动 ${all.filter(lastAt).length ? fmt(new Date(Math.max(...all.filter(lastAt).map(lastAt)))) : "—"}`;
   let html = `${offlineBanner()}
     <div class="top">
       <div>
@@ -463,6 +470,7 @@ function viewCorridor() {
         <button class="${f==="all"?"on":""}" data-f="all">全部</button>
         <button class="${f==="blocked"?"on":""}" data-f="blocked">有阻塞</button>
         <button class="${f==="done"?"on":""}" data-f="done">刚结束</button>
+        ${dropped.length ? `<button class="${f==="dropped"?"on":""}" data-f="dropped">已放弃 ${dropped.length}</button>` : ""}
         ${archived.length ? `<button class="${f==="archived"?"on":""}" data-f="archived">已归档 ${archived.length}</button>` : ""}
       </div>
       <button class="btn primary" id="btnRecord">＋ 记录状态</button>
@@ -495,10 +503,10 @@ function viewCorridor() {
 
   // 「在跑」为空不代表页面为空：下面还可能有"刚结束"和"没有记录"两组。
   // 只有当三组都空时才说"没有符合条件的项目"；否则给一行提示，别用大空态盖掉真实内容。
-  const nothingToShow = !list.length && !closed.length && !dormant.length;
+  const nothingToShow = !list.length && !closed.length && !dropped.length && !dormant.length;
   const narrowed = !!(q || f !== "all");
   html += `<div class="rows" id="rows">` + (list.length
-    ? list.map((p, i) => rowHtml(p, i, f === "done")).join("")
+    ? list.map((p, i) => rowHtml(p, i, f === "done" || f === "dropped", f === "dropped")).join("")
     : nothingToShow
       ? `<div class="empty" style="padding:26px"><h2>没有符合条件的项目</h2><p>${narrowed ? "换个筛选，或把搜索框清空。" : "还没有项目。"}</p></div>`
       : `<div style="padding:8px 2px 2px;color:var(--ink3);font-size:12.5px">${narrowed
@@ -517,6 +525,13 @@ function viewCorridor() {
     html += groupLabel("closed", closed.length, "刚结束");
     if (!collapsed.closed) {
       html += `<div class="rows">` + closed.map((p, i) => rowHtml(p, 100 + i, true)).join("") + `</div>`;
+    }
+  }
+  // "全部放弃"和"做完了"是两件事：前者项目里一项完成的都没有。
+  if (f === "all" && dropped.length) {
+    html += groupLabel("dropped", dropped.length, "已放弃");
+    if (!collapsedView.dropped) {
+      html += `<div class="rows">` + dropped.map((p, i) => rowHtml(p, 200 + i, true, true)).join("") + `</div>`;
     }
   }
   if (f === "all" && dormant.length) {
