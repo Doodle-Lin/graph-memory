@@ -31,6 +31,14 @@ python scripts/verify-task-mcp.py     # 真起服务 + 真走 stdio，18 项断�
 
 各宿主的接入方式与实测现状见 [宿主接入](docs/design/TASK_CENTER_HOSTS.md)（Claude Code 已实测跑通：模型自己调 `task_resolve` + `task_log`，日志落库、版本推进）。
 
+装完不确定对不对，跑一次体检：
+
+```powershell
+graph-memory-cli task doctor
+# ✓ 服务 / ✓ 任务库 / ✓ hook 脚本 / ✓ hook 已配置 / ✓ 会话观测 / ✓ 项目接入
+# 不通过的项会直接告诉你怎么办
+```
+
 ### 桌面端（1.0.0 已发布）
 
 从仓库根目录运行以下命令（已有源码 checkout）。
