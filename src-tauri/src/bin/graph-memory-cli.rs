@@ -74,8 +74,11 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
       没有 .mcp.json 时新建（已存在则只打印需要手动合并的片段）。
 
   task import --path <dir> [--name <name>] [--dry-run]
-      从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个。
-      重名、或该文件夹里已躺着别的项目时，只报告并让你决定，不替你做主。
+      从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个；
+      重名、或该文件夹里已躺着别的项目时只报告，不替你做主。
+
+  task unadopt --project <id> [--dry-run]
+      撤销接入：追加过的文件恢复原样、我们新建的删掉；接入后被改过的文件一律不碰。
 
   task backup --out <file.json>
       导出整库（项目/工作区/任务/日志/事件）为一份带 format 与 schema_version 的 JSON。
@@ -751,6 +754,38 @@ fn task_restore(args: &[String]) -> Result<i32, (i32, String)> {
     Ok(0)
 }
 
+/// 撤销接入：把追加过的文件恢复原样、删掉我们新建的文件。
+/// 接入之后被人改过的文件一律不碰。
+fn task_unadopt(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let project = flag(args, "--project").ok_or((2, "task unadopt needs --project".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let mut body = json!({ "project_id": project });
+    if has(args, "--dry-run") {
+        body["dry_run"] = json!(true);
+    }
+    let res = post_v2(&base, "/api/v2/projects/unadopt", body)?;
+    let actions = res["actions"].as_array().cloned().unwrap_or_default();
+    if actions.is_empty() {
+        println!("{}", field(&res, "note"));
+        return Ok(0);
+    }
+    for a in &actions {
+        println!("{:<9} {:<11} {}", field(a, "status"), field(a, "file"), field(a, "workspace"));
+        let reason = field(a, "reason");
+        if !reason.is_empty() {
+            println!("          {reason}");
+        }
+    }
+    if res["dry_run"].as_bool().unwrap_or(false) {
+        println!("\n（dry-run：没有动任何文件）");
+    }
+    Ok(0)
+}
+
 /// 把项目状态写成工作区里的 `.task-center/status.md`（库 → 文件，单向）。
 fn task_export(args: &[String]) -> Result<i32, (i32, String)> {
     if has(args, "--help") {
@@ -834,6 +869,7 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "log" => task_log(&args[1..]),
         "ls" | "list" => task_ls(&args[1..]),
         "adopt" => task_adopt(&args[1..]),
+        "unadopt" => task_unadopt(&args[1..]),
         "import" => task_import(&args[1..]),
         "backup" => task_backup(&args[1..]),
         "restore" => task_restore(&args[1..]),

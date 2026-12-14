@@ -60,6 +60,16 @@ CREATE INDEX IF NOT EXISTS t2_log_task ON t2_logs(task_id, at);
 CREATE TABLE IF NOT EXISTS t2_events(
   event_id TEXT PRIMARY KEY,
   response TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS t2_workspace_files(
+  project_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  file TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  previous_content TEXT,
+  written_at TEXT NOT NULL,
+  removed_at TEXT,
+  PRIMARY KEY(project_id, path, file));
 "#;
 
 fn now() -> String {
@@ -288,6 +298,7 @@ impl TaskStore {
             ("POST", "/api/v2/project/drift") => self.doc_drift(body),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
+            ("POST", "/api/v2/projects/unadopt") => self.unadopt(body),
             ("POST", "/api/v2/resolve") => self.resolve(body),
             ("POST", "/api/v2/tasks") => self.upsert_task(body),
             ("POST", "/api/v2/tasks/list") => self.list_tasks(body),
@@ -713,6 +724,108 @@ impl TaskStore {
         }))
     }
 
+    /// 记一笔"我们往这个工作区写了什么"。撤销时要靠它判断文件后来有没有被人改过。
+    fn record_workspace_file(
+        &self,
+        project_id: &str,
+        workspace: &str,
+        file: &str,
+        mode: &str,
+        sha256: &str,
+        previous: Option<&str>,
+    ) -> TResult<()> {
+        self.db.execute(
+            "INSERT INTO t2_workspace_files(project_id,path,file,mode,sha256,previous_content,written_at,removed_at)
+             VALUES(?,?,?,?,?,?,?,NULL)
+             ON CONFLICT(project_id,path,file) DO UPDATE SET
+               mode=excluded.mode, sha256=excluded.sha256,
+               previous_content=excluded.previous_content,
+               written_at=excluded.written_at, removed_at=NULL",
+            params![project_id, workspace, file, mode, sha256, previous, now()],
+        )?;
+        Ok(())
+    }
+
+    /// 撤销 `adopt` 写过的东西。**指纹变了就不动**：文件在被接入之后被人改过，
+    /// 那它现在是人的内容，不该被工具删掉。
+    fn unadopt(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let dry = body["dry_run"].as_bool().unwrap_or(false);
+        let rows: Vec<(String, String, String, String, Option<String>)> = {
+            let mut st = self.db.prepare(
+                "SELECT path,file,mode,sha256,previous_content FROM t2_workspace_files
+                 WHERE project_id=? AND removed_at IS NULL ORDER BY path,file",
+            )?;
+            let it = st.query_map([&project_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            it.collect::<Result<Vec<_>, _>>()?
+        };
+        if rows.is_empty() {
+            return Ok(json!({
+                "project_id": project_id, "dry_run": dry, "actions": [],
+                "note": "这个项目没有可撤销的接入记录"
+            }));
+        }
+
+        let mut actions = Vec::new();
+        for (ws, file, mode, recorded, previous) in rows {
+            let native = if cfg!(windows) { ws.replace('/', "\\") } else { ws.clone() };
+            let path = std::path::Path::new(&native).join(&file);
+            let current = std::fs::read_to_string(&path).ok();
+            match current {
+                None => actions.push(json!({
+                    "workspace": ws, "file": file, "status": "gone",
+                    "reason": "文件已经不在了，没什么可撤的"
+                })),
+                Some(text) if sha256_hex(&text) != recorded => {
+                    // 记一笔"已了结"：这个文件现在是人的内容，以后撤销都不再碰它，
+                    // 否则同一份文件每点一次都要重复解释一遍。
+                    if !dry {
+                        self.db.execute(
+                            "UPDATE t2_workspace_files SET removed_at=? WHERE project_id=? AND path=? AND file=?",
+                            params![now(), project_id, ws, file],
+                        )?;
+                    }
+                    actions.push(json!({
+                        "workspace": ws, "file": file, "status": "skipped",
+                        "reason": "接入之后这个文件被改过，现在是你的内容；不替你删"
+                    }))
+                }
+                Some(_) => {
+                    if !dry {
+                        let result = if mode == "appended" {
+                            match previous {
+                                Some(ref prev) => write_atomic(&path, prev),
+                                None => std::fs::remove_file(&path),
+                            }
+                        } else {
+                            std::fs::remove_file(&path)
+                        };
+                        if let Err(e) = result {
+                            actions.push(json!({
+                                "workspace": ws, "file": file, "status": "failed",
+                                "reason": e.to_string()
+                            }));
+                            continue;
+                        }
+                        self.db.execute(
+                            "UPDATE t2_workspace_files SET removed_at=? WHERE project_id=? AND path=? AND file=?",
+                            params![now(), project_id, ws, file],
+                        )?;
+                    }
+                    actions.push(json!({
+                        "workspace": ws, "file": file,
+                        "status": if mode == "appended" { "restored" } else { "deleted" },
+                        "reason": if mode == "appended" { "已恢复接入前的内容" } else { "已删除我们新建的文件" }
+                    }));
+                }
+            }
+        }
+        Ok(json!({ "project_id": project_id, "dry_run": dry, "actions": actions }))
+    }
+
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
     /// 不会造出两个。`dry_run` 只回答"会发生什么"，不写任何东西。
     ///
@@ -913,6 +1026,15 @@ impl TaskStore {
                         actions.push(json!({"workspace": ws, "file": name, "status": "failed", "reason": e.to_string()}));
                         continue;
                     }
+                    // 记下"我们写了什么"，撤销时靠它判断文件后来有没有被人动过。
+                    self.record_workspace_file(
+                        &project_id,
+                        &ws,
+                        name,
+                        if existing.is_some() { "appended" } else { "created" },
+                        &sha256_hex(&next),
+                        existing.as_deref(),
+                    )?;
                 }
                 actions.push(json!({"workspace": ws, "file": name, "status": status, "reason": why}));
             }
@@ -938,6 +1060,14 @@ impl TaskStore {
                                 actions.push(json!({"workspace": ws, "file": ".mcp.json", "status": "failed", "reason": e.to_string()}));
                                 continue;
                             }
+                            self.record_workspace_file(
+                                &project_id,
+                                &ws,
+                                ".mcp.json",
+                                "created",
+                                &sha256_hex(&content),
+                                None,
+                            )?;
                         }
                         actions.push(json!({"workspace": ws, "file": ".mcp.json", "status": "created", "reason": "新建"}));
                     }
@@ -2334,6 +2464,56 @@ mod tests {
                 .0,
             400
         );
+    }
+
+    #[test]
+    fn unadopt_restores_what_adopt_wrote_and_leaves_edited_files_alone() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-undo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Undo", &[dir_s.as_str()]);
+        std::fs::write(dir.join("AGENTS.md"), "原有内容\n").unwrap();
+
+        let body = json!({"project_id": pid, "api_url": "http://127.0.0.1:9999"});
+        s.route("POST", "/api/v2/projects/adopt", body).unwrap();
+        assert!(std::fs::read_to_string(dir.join("AGENTS.md"))
+            .unwrap()
+            .contains("task-center:begin"));
+        assert!(dir.join("CLAUDE.md").exists());
+
+        // 接入之后人又改了 CLAUDE.md：撤销时不能碰它
+        let edited = std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap() + "\n我自己加的\n";
+        std::fs::write(dir.join("CLAUDE.md"), &edited).unwrap();
+
+        let dry = s
+            .route("POST", "/api/v2/projects/unadopt", json!({"project_id": pid, "dry_run": true}))
+            .unwrap();
+        assert_eq!(dry["dry_run"], true);
+        assert!(
+            std::fs::read_to_string(dir.join("AGENTS.md")).unwrap().contains("task-center:begin"),
+            "dry_run 不能动任何文件"
+        );
+
+        let res = s.route("POST", "/api/v2/projects/unadopt", json!({"project_id": pid})).unwrap();
+        let acts = res["actions"].as_array().unwrap().to_vec();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("AGENTS.md")).unwrap().trim(),
+            "原有内容",
+            "追加过的文件要恢复成原来的样子"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+            edited,
+            "被改过的文件不能被删或被覆盖"
+        );
+        assert!(acts.iter().any(|a| a["file"] == "CLAUDE.md" && a["status"] == "skipped"));
+
+        // 再撤一次：没有可撤的了
+        let again = s.route("POST", "/api/v2/projects/unadopt", json!({"project_id": pid})).unwrap();
+        assert_eq!(again["actions"].as_array().unwrap().len(), 0);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
