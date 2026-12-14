@@ -1078,7 +1078,11 @@ impl TaskStore {
         let mut sessions: Vec<Value> = Vec::new();
         {
             let mut st = self.db.prepare(
-                "SELECT id,host,project_id,workspace,started_at,last_seen_at,closed_at,gap,gap_reason
+                "SELECT id,host,project_id,workspace,started_at,last_seen_at,closed_at,gap,gap_reason,
+                        CASE WHEN closed_at IS NULL THEN NULL
+                             ELSE (SELECT COUNT(*) FROM t2_logs l
+                                   WHERE l.project_id=t2_sessions.project_id AND l.at>t2_sessions.closed_at)
+                        END AS logs_after
                  FROM t2_sessions ORDER BY started_at DESC LIMIT 200",
             )?;
             let rows = st.query_map([], |r| {
@@ -1092,6 +1096,9 @@ impl TaskStore {
                     "closed_at": r.get::<_, Option<String>>(6)?,
                     "gap": r.get::<_, i64>(7)? != 0,
                     "gap_reason": r.get::<_, Option<String>>(8)?,
+                    // 之后的日志条数。**不是"这次会话被写回了"**——日志没有会话 id，
+                    // 无法归因；只能如实说"之后这个项目又有了几条记录"。
+                    "logs_after": r.get::<_, Option<i64>>(9)?,
                 }))
             })?;
             for row in rows {
@@ -3236,6 +3243,48 @@ mod tests {
         let clean = s.route("POST", "/api/v2/handoff", json!({"project_id": pid})).unwrap();
         assert!(!clean["markdown"].as_str().unwrap().contains("没写记录"), "补记后不再提醒");
         assert_eq!(clean["gaps"], 0);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn activity_says_how_many_records_came_after_each_session_not_who_wrote_them() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-wb-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "WB", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "活");
+
+        // 会话一：改了文件、没写
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "wb1", "host": "codex", "cwd": dir_s}))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        s.route("POST", "/api/v2/session/close", json!({"session_id": "wb1"})).unwrap();
+
+        let act = s.route("GET", "/api/v2/activity", json!({})).unwrap();
+        let wb1 = act["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "wb1").cloned().unwrap();
+        assert_eq!(wb1["gap"], true);
+        assert_eq!(wb1["logs_after"], 0, "还没有任何后续记录");
+
+        // 会话二期间写了一条记录：只影响"之后有几条"，不声称归因
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "wb2", "host": "codex", "cwd": dir_s}))
+            .unwrap();
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "写了记录", "actor": "codex", "state": "doing"}),
+        )
+        .unwrap();
+        s.route("POST", "/api/v2/session/close", json!({"session_id": "wb2"})).unwrap();
+
+        let act2 = s.route("GET", "/api/v2/activity", json!({})).unwrap();
+        let list = act2["sessions"].as_array().unwrap();
+        let wb1b = list.iter().find(|s| s["id"] == "wb1").unwrap();
+        assert_eq!(wb1b["logs_after"], 1, "之后这个项目多了一条记录");
+        assert!(act2["gaps"].as_array().unwrap().is_empty(), "按既有规则缺口不再成立");
 
         std::fs::remove_dir_all(&dir).ok();
     }

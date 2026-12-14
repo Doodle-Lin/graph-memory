@@ -207,12 +207,23 @@ async function loadLive() {
   const gapByProject = {};
   (activity.gaps || []).forEach(g => { gapByProject[g.project_id] = g; });
   const lastSessionByProject = {};
+  const sessionsByProject = {};
   (activity.sessions || []).forEach(s => {
-    if (!s.project_id || !s.closed_at) return;
+    if (!s.project_id) return;
+    (sessionsByProject[s.project_id] ||= []).push({
+      at: s.closed_at || s.started_at,
+      host: s.host || "unknown",
+      gap: !!s.gap,
+      logsAfter: typeof s.logs_after === "number" ? s.logs_after : null,
+      open: !s.closed_at
+    });
+    if (!s.closed_at) return;
     if (!lastSessionByProject[s.project_id] || s.closed_at > lastSessionByProject[s.project_id]) {
       lastSessionByProject[s.project_id] = s.closed_at;
     }
   });
+  Object.values(sessionsByProject).forEach(list =>
+    list.sort((a, b) => (a.at < b.at ? 1 : -1)));
   return projects.map(p => {
     const mine = tasks.filter(t => t.project_id === p.id);
     const mapped = mine.map(t => ({
@@ -243,6 +254,7 @@ async function loadLive() {
       hosts, tasks: mapped,
       gap: gapByProject[p.id] || null,
       lastSessionAt: lastSessionByProject[p.id] || null,
+      sessions: (sessionsByProject[p.id] || []).slice(0, 6),
       dormant: mapped.length === 0
     };
   });
@@ -647,11 +659,29 @@ function viewProject(pid, tid) {
               ? `<div class="kv"><span>最近一次会话</span><b>${fmt(new Date(p.lastSessionAt))}</b></div>`
               : `<div style="font-size:12px;color:var(--ink3)">还没有登记过会话。宿主没接 hook 时，界面无法判断"有产出没记录"——不是没进展，是看不见。</div>`}
             ${p.gap
-              ? `<div class="kv"><span>未写回</span><b style="color:var(--danger,#b3261e)">有产出无记录</b></div>
+              ? `<div class="kv"><span>仍然成立的缺口</span><b style="color:var(--danger,#b3261e)">有产出无记录</b></div>
                  <div style="font-size:12px;color:var(--ink3);margin-top:4px;line-height:1.6">${esc(p.gap.reason || "")}<br>${esc(HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : (p.gap.host || "未知"))} · ${fmt(new Date(p.gap.at))}</div>`
               : p.lastSessionAt
-                ? `<div class="kv"><span>未写回</span><b>没有</b></div>`
+                ? `<div class="kv"><span>仍然成立的缺口</span><b>没有</b></div>`
                 : ""}
+            ${(p.sessions || []).length ? `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
+              <div style="font-size:12px;color:var(--ink3);margin-bottom:6px">最近 ${p.sessions.length} 次会话</div>
+              ${p.sessions.map(s => {
+                // 日志没有会话 id，归因做不到。只能说"这次会话改了没写"和"之后项目里又记了几条"。
+                const label = s.open ? "进行中"
+                  : !s.gap ? "有记录"
+                  : s.logsAfter ? `之后有 ${s.logsAfter} 条记录`
+                  : "未写回";
+                const bad = !s.open && s.gap && !s.logsAfter;
+                const tip = s.open ? "会话还没结束"
+                  : !s.gap ? "会话期间写过记录"
+                  : s.logsAfter ? "这次会话改了工作区没写；之后项目里另有记录，但不一定是补这一次"
+                  : "改了工作区，没有写任何记录";
+                return `<div class="kv" title="${esc(tip)}">
+                <span>${fmt(new Date(s.at))} · ${esc(HOSTS[s.host] ? HOSTS[s.host].label : s.host)}</span>
+                <b style="${bad ? "color:var(--danger,#b3261e)" : ""}">${esc(label)}</b>
+              </div>`; }).join("")}
+            </div>` : ""}
           </div>
         </div>
         <div class="panel">
