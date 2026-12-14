@@ -631,7 +631,18 @@ function viewProject(pid, tid) {
       </section>
 
       <section class="panel detail">
-        ${task ? renderTask(p, task) : `<div class="sbody"><div class="empty" style="padding:26px"><h2>还没有任务</h2><p>点左边的"新建任务"，或者让 AI 记录状态时顺带创建。</p></div></div>`}
+        ${task ? renderTask(p, task) : `<div class="sbody"><div class="empty" style="padding:22px 26px">
+          <h2>这个项目还是空的，三步就能让它活起来</h2>
+          <p>顺序不重要，但第 1 步决定 AI 会不会自己写回。</p>
+          <div class="steps">
+            <div class="step"><b>1 · 把接入文件放进目录</b><span>AGENTS.md / CLAUDE.md / .mcp.json。没有它，AI 不会主动记录状态——这是实测出来的。写完可以一键撤销。</span>
+              <div style="margin-top:8px"><button class="btn" id="firstAdopt">接入</button></div></div>
+            <div class="step"><b>2 · 建第一项在跑的工作</b><span>目标 + 完成条件。没有目标的任务只是一条笔记。</span>
+              <div style="margin-top:8px"><button class="btn" id="firstTask">＋ 新建任务</button></div></div>
+            <div class="step"><b>3 · 生成状态文档（可选）</b><span>让目录里有一份人也能读的进度。手改它不会被覆盖。</span>
+              <div style="margin-top:8px"><button class="btn" id="firstDoc">生成文档</button></div></div>
+          </div>
+        </div></div>`}
       </section>
 
       <aside class="side">
@@ -784,6 +795,13 @@ function viewProject(pid, tid) {
       }
     });
   };
+  // 空项目页的三步引导：按钮直接接现有动作，不发明第二套流程。
+  const fa = $("#firstAdopt");
+  if (fa) fa.onclick = () => openAdopt(p);
+  const ft = $("#firstTask");
+  if (ft) ft.onclick = () => { if (nt) nt.click(); };
+  const fd = $("#firstDoc");
+  if (fd) fd.onclick = () => openProjectDoc(p);
   document.querySelectorAll(".titem").forEach(el => el.onclick = () => location.hash = `#/p/${p.id}/t/${el.dataset.t}`);
   // 任务多时，点了深处的任务后列表会重渲染回顶部——把当前选中的那条滚回视野。
   const active = document.querySelector(".titem.on");
