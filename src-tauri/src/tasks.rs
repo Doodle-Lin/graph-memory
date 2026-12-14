@@ -2051,7 +2051,7 @@ impl TaskStore {
         let mut args: Vec<String> = Vec::new();
         if !project_id.is_empty() {
             sql.push_str(" AND l.project_id=?");
-            args.push(project_id);
+            args.push(project_id.clone());
         }
         if !from.is_empty() {
             sql.push_str(" AND substr(l.at,1,10)>=?");
@@ -2077,8 +2077,46 @@ impl TaskStore {
             }))
         })?;
         let entries = rows.collect::<Result<Vec<_>, _>>()?;
+
+        // 缺口也是这段区间里发生过的事：会话改了工作区、却没写任何记录。
+        // 之后补了日志的缺口不算——那件事已经被记录了。
+        let mut gap_sql = String::from(
+            "SELECT s.project_id,p.name,s.host,s.closed_at,s.gap_reason
+             FROM t2_sessions s JOIN t2_projects p ON p.id=s.project_id
+             WHERE s.gap=1 AND s.closed_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM t2_logs l
+                               WHERE l.project_id=s.project_id AND l.at>s.closed_at)",
+        );
+        let mut gap_args: Vec<String> = Vec::new();
+        if !project_id.is_empty() {
+            gap_sql.push_str(" AND s.project_id=?");
+            gap_args.push(project_id);
+        }
+        if !from.is_empty() {
+            gap_sql.push_str(" AND substr(s.closed_at,1,10)>=?");
+            gap_args.push(from.clone());
+        }
+        if !to.is_empty() {
+            gap_sql.push_str(" AND substr(s.closed_at,1,10)<=?");
+            gap_args.push(to.clone());
+        }
+        gap_sql.push_str(" ORDER BY s.closed_at DESC");
+        let gaps: Vec<Value> = {
+            let mut gst = self.db.prepare(&gap_sql)?;
+            let grows = gst.query_map(rusqlite::params_from_iter(gap_args.iter()), |r| {
+                Ok(json!({
+                    "project_id": r.get::<_, String>(0)?,
+                    "project": r.get::<_, String>(1)?,
+                    "host": r.get::<_, String>(2)?,
+                    "at": r.get::<_, String>(3)?,
+                    "reason": r.get::<_, Option<String>>(4)?,
+                }))
+            })?;
+            grows.collect::<Result<Vec<_>, _>>()?
+        };
+
         Ok(json!({
-            "from": from, "to": to, "entries": entries,
+            "from": from, "to": to, "entries": entries, "gaps": gaps,
             "gaps_note": "days without entries are missing records, not missing work"
         }))
     }
@@ -3000,6 +3038,43 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn the_report_lists_a_gap_as_an_event_until_it_is_written_up() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-rgap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "RepGap", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "有产出");
+
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "rg1", "host": "codex", "cwd": dir_s}))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("f.txt"), "work").unwrap();
+        s.route("POST", "/api/v2/session/close", json!({"session_id": "rg1"})).unwrap();
+
+        let report = s.route("POST", "/api/v2/report", json!({})).unwrap();
+        let gaps = report["gaps"].as_array().unwrap();
+        assert_eq!(gaps.len(), 1, "缺口要出现在报告里：{report}");
+        assert_eq!(gaps[0]["host"], "codex");
+        assert!(gaps[0]["reason"].as_str().unwrap().contains("没有写入任何记录"));
+        assert!(report["entries"].as_array().unwrap().is_empty());
+
+        // 补一条日志后，缺口不再算事件
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "补记", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+        let after = s.route("POST", "/api/v2/report", json!({})).unwrap();
+        assert!(after["gaps"].as_array().unwrap().is_empty(), "补记之后不该再报缺口：{after}");
+        assert_eq!(after["entries"].as_array().unwrap().len(), 1);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

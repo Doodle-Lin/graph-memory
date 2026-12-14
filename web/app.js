@@ -798,7 +798,7 @@ function renderTask(p, t) {
     </div>`;
 }
 
-function viewReport() {
+async function viewReport() {
   const idx = window.__range || 0;
   const mode = window.__reportMode || "project";
   const ranges = [{label:"今天", days:1},{label:"近 7 天", days:7},{label:"近 30 天", days:30}];
@@ -809,11 +809,32 @@ function viewReport() {
   const rangeLabel = `${dayKey(start)} → ${dayKey(end)}`;
   const inRange = (d) => d >= start && d <= end;
 
+  // 会话缺口：改了工作区却没写记录。它是这段时间里发生过的事，
+  // 所以和日志一样进报告——否则"最该被看见的那种日子"在日报里完全隐形。
+  let repGaps = [];
+  if (LIVE.on) {
+    try {
+      const rep = await api("/api/v2/report", { from: dayKey(start), to: dayKey(end) });
+      repGaps = rep.gaps || [];
+    } catch (e) { repGaps = []; }
+  }
+  const gapEntries = repGaps.map(g => ({
+    gap: true,
+    at: new Date(g.at),
+    actor: g.host || "unknown",
+    summary: "有产出无记录：会话改了工作区，没写任何记录",
+    reason: g.reason || "",
+    proj: PROJECTS.find(p => p.id === g.project_id) || { id: "", name: g.project || "（未知项目）", tasks: [] },
+    task: null
+  })).filter(g => inRange(g.at));
+
   const groups = PROJECTS.filter(p => !p.dormant).map(p => ({
     p,
     logs: p.tasks.flatMap(t => t.logs.map(l => ({ ...l, task: t, proj: p })))
       .filter(l => inRange(l.at))
-      .sort((a, b) => b.at - a.at)
+      .concat(gapEntries.filter(g => g.proj.id === p.id))
+      .sort((a, b) => b.at - a.at),
+    gaps: gapEntries.filter(g => g.proj.id === p.id)
   })).filter(g => g.logs.length);
 
   const entries = groups.flatMap(g => g.logs);
@@ -850,16 +871,24 @@ function viewReport() {
   entries.forEach(e => { (dayBuckets[dayKey(e.at)] ||= []).push(e); });
   const dayOrder = Object.keys(dayBuckets).sort().reverse();
 
-  const lineHtml = (e) =>
-    `<div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}"><span class="s">${esc(e.summary)}</span><span class="rw">${esc(HOSTS[e.actor].label)}</span></div>${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}`;
+  const lineHtml = (e) => e.gap
+    ? `<div class="rline gap" title="${esc(e.reason)}"><span class="s">⚠ 有产出无记录</span><span class="rw">${esc(HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor)}</span></div>`
+    : `<div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}"><span class="s">${esc(e.summary)}</span><span class="rw">${esc(HOSTS[e.actor].label)}</span></div>${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}`;
 
   let md = `# 工作报告 · ${rangeLabel}\n\n`;
+  // 缺口在 markdown 里也要出现，否则复制出去的周报会把它吞掉。
+  const mdLine = (e) => e.gap
+    ? `- ⚠ **有产出无记录**（${HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor}）${e.reason ? "：" + e.reason : ""}\n`
+    : `- **${e.proj.name}** [${HOSTS[e.actor].label}] ${e.summary}\n`;
+  const mdLineProject = (e) => e.gap
+    ? `- ⚠ 有产出无记录（${HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor}）${e.reason ? "：" + e.reason : ""}\n`
+    : `- [${HOSTS[e.actor].label}] ${e.summary}\n`;
   if (mode === "day") {
     dayOrder.forEach(d => {
       const kept = dayBuckets[d].filter(e => !rq || e.proj.name.toLowerCase().includes(rq));
       if (!kept.length) return;
       md += `## ${d}\n`;
-      kept.forEach(e => { md += `- **${e.proj.name}** [${HOSTS[e.actor].label}] ${e.summary}\n`; });
+      kept.forEach(e => { md += mdLine(e); });
       md += `\n`;
     });
   } else {
@@ -869,7 +898,7 @@ function viewReport() {
       g.logs.forEach(l => { (byDay[dayKey(l.at)] ||= []).push(l); });
       Object.keys(byDay).sort().reverse().forEach(d => {
         md += `### ${d.slice(5)}\n`;
-        byDay[d].forEach(l => { md += `- [${HOSTS[l.actor].label}] ${l.summary}\n`; });
+        byDay[d].forEach(l => { md += mdLineProject(l); });
       });
       const bl = blockers(g.p);
       if (bl.length) md += `- 未闭合阻塞：${bl[0]}\n`;
@@ -901,14 +930,21 @@ function viewReport() {
   dayOrder.forEach(d => {
     const kept = dayBuckets[d].filter(e => !rq || e.proj.name.toLowerCase().includes(rq));
     kept.forEach((e, i) => {
+      const host = HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor;
       dayRows.push(`
         <div class="rday"><div class="d">${i === 0 ? d.slice(5) : ""}</div><div class="c">
-          <div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}">
+          ${e.gap
+            ? `<div class="rline gap" title="${esc(e.reason)}">
+            <span class="pjn">${esc(e.proj.name)}</span>
+            <span class="s">⚠ 有产出无记录</span>
+            <span class="rw">${esc(host)}</span>
+          </div>`
+            : `<div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}">
             <span class="pjn">${esc(e.proj.name)}</span>
             <span class="s">${esc(e.summary)}</span>
-            <span class="rw">${esc(HOSTS[e.actor].label)}</span>
+            <span class="rw">${esc(host)}</span>
           </div>
-          ${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}
+          ${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}`}
         </div></div>`);
     });
   });

@@ -157,6 +157,9 @@ def main():
         check(closed["gap"] is True, "会话：改了文件没写日志 → 记缺口")
         gaps = src.call("/api/v2/activity")[1]["gaps"]
         check(len(gaps) == 1 and gaps[0]["project_id"] == pid, "会话：缺口出现在 activity 里")
+        rep = src.call("/api/v2/report", {})[1]
+        check(len(rep["gaps"]) == 1 and rep["gaps"][0]["host"] == "verify",
+              "报告：缺口也被当作这段时间里的事件列出来")
 
         time.sleep(0.05)
         src.call("/api/v2/log", {"task_id": tid, "summary": "补记刚才的改动", "actor": "human",

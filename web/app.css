@@ -293,3 +293,7 @@ body.compact .grouplbl{margin:14px 0 6px}
 .pick:hover { border-color: var(--accent); background: var(--surface2, #f7f8f7); }
 .pick small { display: block; margin-top: 5px; color: var(--ink3); font-size: 12.5px; line-height: 1.55; }
 .pick:last-child { margin-bottom: 0; }
+
+/* 报告里的会话缺口：和日志同列，但一眼能看出它不是一条记录。 */
+.rline.gap .s { color: var(--danger, #b3261e); }
+.rline.gap { background: color-mix(in srgb, var(--danger, #b3261e) 6%, transparent); border-radius: 6px; }
