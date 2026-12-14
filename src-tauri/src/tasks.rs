@@ -369,6 +369,7 @@ impl TaskStore {
             ("POST", "/api/v2/project/drift") => self.doc_drift(body),
             ("POST", "/api/v2/session/open") => self.session_open(body),
             ("POST", "/api/v2/session/close") => self.session_close(body),
+            ("GET", "/api/v2/activity") => self.activity(),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/projects/unadopt") => self.unadopt(body),
@@ -1041,6 +1042,64 @@ impl TaskStore {
                 None => "没有产出也没有记录，不算缺口",
             }
         }))
+    }
+
+    /// 界面用来判断"这个项目有产出却没记录"：最近 200 个会话，外加**仍然成立**的缺口
+    /// （会话记的缺口晚于该项目最后一条日志；之后补了日志就不再算缺口）。
+    fn activity(&self) -> TResult<Value> {
+        let mut sessions: Vec<Value> = Vec::new();
+        {
+            let mut st = self.db.prepare(
+                "SELECT id,host,project_id,workspace,started_at,last_seen_at,closed_at,gap,gap_reason
+                 FROM t2_sessions ORDER BY started_at DESC LIMIT 200",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "host": r.get::<_, String>(1)?,
+                    "project_id": r.get::<_, Option<String>>(2)?,
+                    "workspace": r.get::<_, Option<String>>(3)?,
+                    "started_at": r.get::<_, String>(4)?,
+                    "last_seen_at": r.get::<_, String>(5)?,
+                    "closed_at": r.get::<_, Option<String>>(6)?,
+                    "gap": r.get::<_, i64>(7)? != 0,
+                    "gap_reason": r.get::<_, Option<String>>(8)?,
+                }))
+            })?;
+            for row in rows {
+                sessions.push(row?);
+            }
+        }
+        let mut gaps: Vec<Value> = Vec::new();
+        for s in &sessions {
+            if !s["gap"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let pid = s["project_id"].as_str().unwrap_or("");
+            if pid.is_empty() {
+                continue;
+            }
+            let closed = s["closed_at"].as_str().unwrap_or("");
+            let last_log: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT MAX(at) FROM t2_logs WHERE project_id=?",
+                    [pid],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten();
+            // 之后补了日志，缺口就不成立了。
+            if last_log.as_deref().map_or(true, |l| closed > l) {
+                gaps.push(json!({
+                    "project_id": pid,
+                    "at": closed,
+                    "host": s["host"],
+                    "reason": s["gap_reason"]
+                }));
+            }
+        }
+        Ok(json!({ "sessions": sessions, "gaps": gaps }))
     }
 
     /// 从一个文件夹建项目：`路径 → 项目`，**幂等**。同一个文件夹导两次返回同一个项目，
@@ -2788,6 +2847,44 @@ mod tests {
         let unknown = s.route("POST", "/api/v2/session/close", json!({"session_id": "never-opened"})).unwrap();
         assert_eq!(unknown["status"], "unknown");
         assert!(!unknown["so"].as_str().unwrap().is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_gap_stops_counting_once_a_later_log_is_written() {
+        let mut s = store();
+        let dir = std::env::temp_dir().join(format!("gm-gap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let pid = project(&mut s, "Gap", &[dir_s.as_str()]);
+        let tid = task(&mut s, &pid, "有产出");
+
+        s.route("POST", "/api/v2/session/open", json!({"session_id": "g1", "host": "claude-code", "cwd": dir_s}))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("a.txt"), "work").unwrap();
+        s.route("POST", "/api/v2/session/close", json!({"session_id": "g1"})).unwrap();
+
+        let before = s.route("GET", "/api/v2/activity", json!({})).unwrap();
+        let gaps = before["gaps"].as_array().unwrap();
+        assert_eq!(gaps.len(), 1, "缺口应该出现在 activity 里：{before}");
+        assert_eq!(gaps[0]["project_id"], pid);
+
+        // 之后补一条日志：缺口不再成立
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "补记刚才干的事", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+        let after = s.route("GET", "/api/v2/activity", json!({})).unwrap();
+        assert!(
+            after["gaps"].as_array().unwrap().is_empty(),
+            "补了日志就不该再报缺口：{after}"
+        );
+        assert_eq!(after["sessions"].as_array().unwrap().len(), 1, "会话记录本身要保留");
 
         std::fs::remove_dir_all(&dir).ok();
     }

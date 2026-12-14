@@ -201,6 +201,18 @@ async function loadLive() {
   const projects = (await api("/api/v2/projects")).projects || [];
   const tasks = (await api("/api/v2/tasks/list", {})).tasks || [];
   const entries = (await api("/api/v2/report", {})).entries || [];
+  // 会话观测：只取一次，按项目挂到行上。取不到就当没有——不猜。
+  let activity = { gaps: [], sessions: [] };
+  try { activity = await api("/api/v2/activity"); } catch (e) { /* 老构建没有这个端点 */ }
+  const gapByProject = {};
+  (activity.gaps || []).forEach(g => { gapByProject[g.project_id] = g; });
+  const lastSessionByProject = {};
+  (activity.sessions || []).forEach(s => {
+    if (!s.project_id || !s.closed_at) return;
+    if (!lastSessionByProject[s.project_id] || s.closed_at > lastSessionByProject[s.project_id]) {
+      lastSessionByProject[s.project_id] = s.closed_at;
+    }
+  });
   return projects.map(p => {
     const mine = tasks.filter(t => t.project_id === p.id);
     const mapped = mine.map(t => ({
@@ -229,6 +241,8 @@ async function loadLive() {
       stage: newest ? newest.stage : "—",
       workspaces: p.workspaces || [],
       hosts, tasks: mapped,
+      gap: gapByProject[p.id] || null,
+      lastSessionAt: lastSessionByProject[p.id] || null,
       dormant: mapped.length === 0
     };
   });
@@ -375,9 +389,13 @@ function rowHtml(p, i, closed) {
   const metaInline = `<span class="ptop-right"><button class="rowact" data-handoff="${p.id}" title="复制续接摘要并打开工作区">接力</button><span class="pmeta-inline">${l ? fmt(l.at) : "无记录"}</span></span>`;
   const staleDays = l ? Math.floor((T0 - l.at) / 86400000) : 0;
   const staleNow = isStale(p) && staleDays >= 1;
+  // 两档密度都要显示：紧凑模式走的是 pstage 模板，别让同一个事实只在一种密度下可见。
+  const gapChip = p.gap
+    ? `<span class="chip danger" title="${esc((p.gap.reason || "") + " · 来源 " + (HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : p.gap.host || "未知") + " · " + fmt(new Date(p.gap.at)))}">有产出无记录</span>`
+    : "";
   const chips = lean
-    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · ${staleDays} 天未更新` : ""}</span>`
-    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
+    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · ${staleDays} 天未更新` : ""}</span>${gapChip}`
+    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${gapChip}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
   const nextLine = closed ? "" :
     `<div class="pline"><span class="k accent">下一步</span><span class="v ${nx?"":"muted"}" title="${nx ? esc(nx.text) : ""}">${nx ? esc(nx.text) : "未记录下一步"}</span></div>`;
   return `
