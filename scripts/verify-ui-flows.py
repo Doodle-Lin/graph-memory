@@ -328,6 +328,35 @@ CONTRAST2 = r"""
       ok(low.length === 0, "M8 检查了 " + seen + " 处，全部 ≥ 4.5:1" + (low.length ? "（不达标：" + low.join("；") + "）" : "") + (missing.length ? "（缺元素：" + missing.join("；") + "）" : ""));
 """
 
+COLORNOTONLY = r"""
+      var p1 = await post("/api/v2/projects", { name: "颜色演练", workspaces: [] });
+      var t1 = await post("/api/v2/tasks", { project_id: p1.id, title: "卡住的活", goal: "g", stage: "验证", state: "blocked", next_step: "等人", blockers: ["缺 nexus 账号"] });
+      await post("/api/v2/log", { task_id: t1.id, summary: "今天卡住了", actor: "human", state: "blocked", next_step: "等人", event_id: "cn:1" });
+      await refresh(); await wait(800);
+
+      // 设计原则：状态不只靠颜色。凡是靠颜色表达状态的元素，必须同时有可读的文字。
+      // 装饰性的时间线圆点（.node）不算——它的含义已在同一条记录的文字里。
+      var SEL = ".chip.danger, .chip.warn, .pstage.warn, .banner.danger, .pline .k.danger, .pline .v.danger, .blocker, .gap, .hbanner";
+      var seen = 0, bad = [], names = [];
+      var routes = [["#/", "走廊"], ["#/p/" + p1.id, "项目页"], ["#/report", "报告"]];
+      for (var r = 0; r < routes.length; r++) {
+        location.hash = routes[r][0]; await wait(1800);
+        var els = [].slice.call(document.querySelectorAll(SEL));
+        for (var i = 0; i < els.length; i++) {
+          seen++;
+          var txt = (els[i].innerText || "").trim();
+          var hasReadable = /[\u4e00-\u9fa5A-Za-z0-9]/.test(txt);
+          if (txt.length < 2 || !hasReadable) {
+            bad.push(routes[r][1] + " " + (els[i].className || els[i].tagName) + " → 「" + txt.slice(0, 12) + "」");
+          }
+          if (names.length < 5 && txt) names.push(txt.replace(/\s+/g, " ").slice(0, 10));
+        }
+      }
+      ok(seen >= 3, "N1 找到 " + seen + " 个靠颜色表达状态的元素（够多才有意义）");
+      ok(bad.length === 0, "N2 它们都带可读文字" + (bad.length ? "（有问题的：" + bad.join("；") + "）" : ""));
+      ok(names.length > 0, "N3 样例：" + names.join(" / "));
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -342,6 +371,7 @@ SCENARIOS = [
     ("K Tab 顺序", TABORDER, None),
     ("L 对比度", CONTRAST, None),
     ("M 对比度·其它页", CONTRAST2, ("__WS_A__",)),
+    ("N 颜色之外有文字", COLORNOTONLY, None),
 ]
 
 
