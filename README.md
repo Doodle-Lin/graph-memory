@@ -26,6 +26,12 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 **让 AI 工具自己写状态**：MCP server（`mcp_server.exe`，`GM_MEMORY_V1=1`）上带 5 个任务工具——`task_resolve` / `task_list` / `task_set` / `task_log` / `work_report`。干完一段活调 `task_log` 写一条（一句事实 + 一个状态 + 一句下一步），界面立刻反映。指令与好/坏示例见 [任务中心技能](skills/task-center/SKILL.md)；自检：
 
 ```powershell
+.\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
+```
+
+也可以单独跑：
+
+```powershell
 python scripts/verify-task-mcp.py     # 真起服务 + 真走 stdio，21 项断言
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径，49 项
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
