@@ -1,6 +1,7 @@
 ﻿param(
   [switch]$SkipRust,
   [switch]$SkipDocs,
+  [switch]$SkipUi,
   [string]$Python = "",
   [string]$BuildDir = ""
 )
@@ -56,6 +57,12 @@ Run-Step "verify-task-center" "三期能力 + 新用户路径（真起服务、�
 
 Run-Step "verify-task-mcp" "MCP 五个任务工具（真走 stdio）" {
   & $py (Join-Path $PSScriptRoot "verify-task-mcp.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+}
+
+if (-not $SkipUi) {
+  Run-Step "verify-first-run-ui" "新用户五步（真浏览器，界面点到底）" {
+    & $py (Join-Path $PSScriptRoot "verify-first-run-ui.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+  }
 }
 
 if ($BuildDir) { Remove-Item env:GM_BUILD_DIR -ErrorAction SilentlyContinue }
