@@ -265,7 +265,22 @@ async function loadLive() {
 }
 
 async function refresh() {
-  if (!LIVE.on) { render(); return; }
+  if (!LIVE.on) {
+    // 首次就没连上：重试必须真的重建连接，而不是立刻又画一遍演示数据。
+    try {
+      const fresh = await loadLive();
+      T0 = new Date();
+      PROJECTS.splice(0, PROJECTS.length, ...fresh);
+      LIVE.on = true;
+      LIVE.error = null;
+      LIVE.stale = false;
+      LIVE.updatedAt = new Date();
+    } catch (e) {
+      LIVE.error = e.message;
+    }
+    render();
+    return;
+  }
   try {
     const fresh = await loadLive();
     PROJECTS.splice(0, PROJECTS.length, ...fresh);
@@ -312,9 +327,25 @@ function scheduleStaleRetry() {
 }
 
 function offlineBanner() {
-  if (!LIVE.stale) return "";
-  return `<div class="banner"><span>连不上服务（${esc(LIVE.error || "未知原因")}），下面显示的是上次读到的数据。</span>
-    <button class="btn" id="btnRetry">重试</button></div>`;
+  if (LIVE.stale) {
+    return `<div class="banner"><span>连不上服务（${esc(LIVE.error || "未知原因")}），下面显示的是上次读到的数据。</span>
+      <button class="btn" id="btnRetry">重试</button></div>`;
+  }
+  // 首次就连不上：PROJECTS 里还是演示数据。必须说清楚，否则人会以为那 4 个项目是自己的。
+  if (!LIVE.on && (location.protocol === "http:" || location.protocol === "https:")) {
+    const raw = String(LIVE.error || "");
+    // 这里最常见的真实原因是"这个端口上没有服务，回的是别的页面"，原始报文留在悬停里就够。
+    const why = /不是 JSON|Unexpected token|DOCTYPE/i.test(raw)
+      ? "这个地址上没有任务中心服务"
+      : (raw || "未知原因");
+    return `<div class="banner danger" id="demoBanner" title="${esc(raw)}"><span>连不上服务（${esc(why)}）。下面是<b>演示数据</b>，不是你自己的项目。</span>
+      <button class="btn" id="btnRetry">重试</button></div>`;
+  }
+  // 直接双击打开了文件：这不是"坏了"，但也不是真实数据。
+  if (!LIVE.on && location.protocol === "file:") {
+    return `<div class="banner"><span>演示数据模式（直接打开了网页文件）。用 <code>start-task-center.cmd</code> 起服务，再打开它打印的地址，看到的才是你自己的数据。</span></div>`;
+  }
+  return "";
 }
 
 /* --------------------------------------------------------------- helpers */
