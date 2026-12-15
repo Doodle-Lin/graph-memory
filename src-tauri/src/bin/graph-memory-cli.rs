@@ -75,6 +75,10 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
       没有 .mcp.json 时新建（已存在则只打印需要手动合并的片段）。
       --all 一次处理所有有工作区的项目（库里导入了一堆项目时用这个），--dry-run 只预览不写。
 
+  task import-logs --from v1 --project <id> [--dry-run]
+      把 v1 的每日记录迁进 v2：挂到「v1 历史记录（迁移）」这个完成任务下，
+      日期保留、时刻不编（标〔v1·仅日期〕）。
+
   task import --path <dir> [--name <name>] [--dry-run]
       从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个；
       重名、或该文件夹里已躺着别的项目时只报告，不替你做主。
@@ -707,6 +711,59 @@ fn split_list(values: &[String]) -> Vec<String> {
 /// 一次体检：把"这套东西在我机器上装对没有"逐项说清楚。
 /// 只读，不改任何东西；每项都给出"不通过时怎么办"。
 /// 体检：把服务端那套判断原样打印出来。判断只有一份，别在 CLI 里再写一遍。
+/// 把 v1 的每日记录迁进 v2。判断都在服务端，这里只发命令和翻译结果。
+fn task_import_logs(args: &[String]) -> Result<i32, (i32, String)> {
+    if has(args, "--help") {
+        print!("{TASK_HELP}");
+        return Ok(0);
+    }
+    let from = flag(args, "--from").unwrap_or_else(|| "v1".to_string());
+    if from != "v1" {
+        return Err((2, format!("only --from v1 is supported, got {from}")));
+    }
+    let project = flag(args, "--project")
+        .ok_or((2, "task import-logs needs --project <id>".to_string()))?;
+    let base = managed_api_base().map_err(|e| (3, e))?;
+    let dry = has(args, "--dry-run");
+    let mut body = json!({ "project_id": project });
+    if dry {
+        body["dry_run"] = json!(true);
+    }
+    let res = post_v2(&base, "/api/v2/import/v1-logs", body)?;
+    if !res["matched"].as_bool().unwrap_or(false) {
+        println!("{}", field(&res, "reason"));
+        println!("没有导入任何东西。");
+        return Ok(0);
+    }
+    let total = res["total"].as_i64().unwrap_or(0);
+    let skipped = res["skipped"].as_i64().unwrap_or(0);
+    let already = res["already"].as_i64().unwrap_or(0);
+    let imported = res["imported"].as_i64().unwrap_or(0);
+    let memories = res["memories_not_migrated"].as_i64().unwrap_or(0);
+    let daily = res["daily_records"].as_i64().unwrap_or(0);
+    if daily == 0 {
+        println!("v1 里共 {total} 条记录，但**没有一条是每日记录**（带 date + outcome 的那种）。");
+        if memories > 0 {
+            println!("其中 {memories} 条是「记忆」（title + content）——它们留在 v1，不归这次迁移管：");
+            println!("「不拆产品，降层级」是当初的定案，v2 没有记忆这个物件，硬搬进来只会造一个说不清的容器。");
+        }
+        return Ok(0);
+    }
+    if dry {
+        println!("v1 里共 {total} 条记录：每日记录 {daily} 条，可导入 {imported}，此前已导入 {already}，跳过 {skipped}（缺日期或没有正文）。");
+        if memories > 0 {
+            println!("另有 {memories} 条「记忆」不在迁移范围（留在 v1）。");
+        }
+        println!("预览没有写入任何东西。确认后去掉 --dry-run。");
+    } else if imported == 0 {
+        println!("没有新记录可导入（每日记录 {daily} 条，此前已导入 {already}，跳过 {skipped}）。");
+    } else {
+        println!("已导入 {imported} 条（此前已导入 {already}，跳过 {skipped}）。");
+        println!("它们挂在「v1 历史记录（迁移）」这个任务下，状态是完成——那些记录代表已经发生的事，不该出现在「在跑」里。");
+    }
+    Ok(0)
+}
+
 fn task_doctor(args: &[String]) -> Result<i32, (i32, String)> {
     if has(args, "--help") {
         print!("{TASK_HELP}");
@@ -1026,6 +1083,7 @@ fn task_command(args: &[String]) -> Result<i32, (i32, String)> {
         "unarchive" => task_project_status(&args[1..], "unarchive"),
         "remove" => task_project_status(&args[1..], "remove"),
         "doctor" => task_doctor(&args[1..]),
+        "import-logs" => task_import_logs(&args[1..]),
         other => Err((
             2,
             format!("unknown task subcommand {other:?}; try `graph-memory-cli task --help`"),

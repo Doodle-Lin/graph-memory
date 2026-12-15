@@ -28,6 +28,7 @@
 | POST | `/api/v2/projects` | `{name, workspaces:[{path, role}]}`；重名 409，文件夹被别的项目占用 409 |
 | POST | `/api/v2/projects/bind` | `{project_id, path, role}` 追加工作区 |
 | POST | `/api/v2/workspaces/remove` | `{project_id, path}` → **只删绑定**：任务、日志、会话一条不动。删掉最后一个时返回 `remaining:0` 并说明"按目录认项目会失效" |
+| POST | `/api/v2/import/v1-logs` | `{project_id, dry_run?}` → 把 v1 的**每日记录**（body 里有 `date`+`outcome`）迁进 v2，挂在「v1 历史记录（迁移）」这个 `done` 任务下。`at` = 当天 12:00 + 记录自己的偏移，摘要前置 `〔v1·仅日期〕`，actor 固定 `v1-migration`，`event_id=v1:<id>` 保证幂等。v1 的**记忆**（`title`+`content`）不迁：返回 `memories_not_migrated` 计数 |
 | POST | `/api/v2/projects/import` | `{path, name?, dry_run?}` → `created` / `reused` / `would_create` / `needs_confirm`。同一目录导两次是同一个项目 |
 | POST | `/api/v2/projects/archive` · `/unarchive` | `{project_id}` → 改状态，记录一条不删；走廊默认不显示归档项目 |
 | POST | `/api/v2/projects/rename` | `{project_id, name}` → 改名。名字唯一，撞了返回 409（与新建项目同一句错误） |

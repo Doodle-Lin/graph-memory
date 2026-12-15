@@ -10,7 +10,7 @@ use crate::memory_store::{normalized_directory, ApiError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type TResult<T> = Result<T, ApiError>;
 
@@ -145,6 +145,14 @@ fn blockers_from(value: &Value) -> TResult<Value> {
 }
 fn parse_json_column(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!([]))
+}
+
+/// v1 的日期是严格的 `YYYY-MM-DD`。只做形状检查：迁移时不该因为日历争议拒收记录。
+fn looks_like_day(s: &str) -> bool {
+    s.len() == 10
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && s.bytes().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
 }
 
 /// Stored timestamps are UTC RFC3339; the handoff text is for a human, so show machine-local time.
@@ -336,6 +344,8 @@ fn mcp_snippet(api_url: &str, exe: Option<&str>) -> Value {
 
 pub struct TaskStore {
     db: Connection,
+    /// 自己的库文件位置。迁移类操作需要据此找到同目录下的 v1 库。
+    path: PathBuf,
 }
 
 impl TaskStore {
@@ -346,16 +356,16 @@ impl TaskStore {
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         db.execute_batch("PRAGMA journal_mode=WAL;")?;
-        Self::migrate(db)
+        Self::migrate(db, path.to_path_buf())
     }
 
     pub fn open_in_memory() -> TResult<Self> {
-        Self::migrate(Connection::open_in_memory()?)
+        Self::migrate(Connection::open_in_memory()?, PathBuf::new())
     }
 
-    fn migrate(db: Connection) -> TResult<Self> {
+    fn migrate(db: Connection, path: PathBuf) -> TResult<Self> {
         db.execute_batch(SCHEMA)?;
-        Ok(Self { db })
+        Ok(Self { db, path })
     }
 
     pub fn route(&mut self, method: &str, path: &str, body: Value) -> TResult<Value> {
@@ -367,6 +377,7 @@ impl TaskStore {
             ("POST", "/api/v2/projects/rename") => self.rename_project(body),
             ("POST", "/api/v2/projects/unarchive") => self.set_project_status(body, "active"),
             ("POST", "/api/v2/projects/remove") => self.remove_project(body),
+            ("POST", "/api/v2/import/v1-logs") => self.import_v1_logs(body),
             ("GET", "/api/v2/backup") => self.backup_export(),
             ("POST", "/api/v2/backup/restore") => self.backup_restore(body),
             ("POST", "/api/v2/project/export") => self.export_doc(body),
@@ -1667,6 +1678,167 @@ impl TaskStore {
 
     /// 解绑一个工作区。**只删绑定**：任务、日志、会话一条都不动——绑错了不该连记录一起丢。
     /// 删掉最后一个时照实说"按目录认项目会失效"，不阻止，因为那可能是他想要的结果。
+    /// 迁移 v1 的 `work_log`：一条记录 = 一天一段，**只有日期没有时刻**。
+    /// 所以 `at` 存当天 12:00（用记录自己的时区偏移），摘要前面标 `〔v1·仅日期〕`——
+    /// 与其编一个体面的时刻，不如说清"只知道是哪天"。
+    fn import_v1_logs(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        let dry = body["dry_run"].as_bool().unwrap_or(false);
+        self.project_exists(&project_id)?;
+        let name: String = self
+            .db
+            .query_row("SELECT name FROM t2_projects WHERE id=?", [&project_id], |r| r.get(0))?;
+
+        let v1_path = self.path.parent().map(|d| d.join("work-memory.db")).unwrap_or_default();
+        if !v1_path.is_file() {
+            return Err(ApiError(404, "找不到同目录下的 v1 库 work-memory.db".into()));
+        }
+        let v1 = Connection::open_with_flags(&v1_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut v1_ids: Vec<String> = Vec::new();
+        {
+            let mut st = v1.prepare("SELECT id FROM work_projects WHERE name=?")?;
+            let mut it = st.query_map([&name], |r| r.get::<_, String>(0))?;
+            while let Some(row) = it.next() {
+                v1_ids.push(row?);
+            }
+        }
+        if v1_ids.len() != 1 {
+            return Ok(json!({
+                "project_id": project_id, "matched": false, "imported": 0, "already": 0, "skipped": 0, "total": 0,
+                "reason": if v1_ids.is_empty() {
+                    format!("v1 里没有叫「{name}」的项目")
+                } else {
+                    format!("v1 里有 {} 个叫「{name}」的项目，不替你选", v1_ids.len())
+                }
+            }));
+        }
+
+        let mut rows: Vec<(String, String)> = Vec::new();
+        {
+            let mut st = v1.prepare("SELECT id, body FROM work_memories WHERE project_id=?")?;
+            let mut it = st.query_map([&v1_ids[0]], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            while let Some(row) = it.next() {
+                rows.push(row?);
+            }
+        }
+
+        let mut wanted: Vec<(String, String, String)> = Vec::new(); // (event_id, at, summary)
+        let mut skipped = 0;
+        let mut memories = 0;
+        for (id, raw) in &rows {
+            let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+            let date = v["date"].as_str().unwrap_or("").trim();
+            let offset = v["utc_offset"].as_str().unwrap_or("+00:00");
+            let outcome = v["outcome"].as_str().unwrap_or("").trim();
+            // v1 的库里混着两种东西：每日记录（有 date+outcome）与"记忆"（title+content）。
+            // 记忆不属于这次迁移——它们留在 v1，这里只如实计数，不假装迁了。
+            if date.is_empty() && v["title"].is_string() {
+                memories += 1;
+                continue;
+            }
+            if !looks_like_day(date) || outcome.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            wanted.push((
+                format!("v1:{id}"),
+                format!("{date}T12:00:00{offset}"),
+                format!("〔v1·仅日期〕{outcome}"),
+            ));
+        }
+
+        let mut already = 0;
+        let mut fresh: Vec<&(String, String, String)> = Vec::new();
+        for row in &wanted {
+            let seen: Option<i64> = self
+                .db
+                .query_row("SELECT 1 FROM t2_events WHERE event_id=?", [&row.0], |r| r.get(0))
+                .optional()?;
+            if seen.is_some() {
+                already += 1;
+            } else {
+                fresh.push(row);
+            }
+        }
+
+        let result = json!({
+            "project_id": project_id, "matched": true,
+            "total": rows.len(), "skipped": skipped, "already": already, "imported": fresh.len(),
+            "memories_not_migrated": memories, "daily_records": wanted.len()
+        });
+        if dry {
+            return Ok(result);
+        }
+        if fresh.is_empty() {
+            return Ok(result);
+        }
+
+        let task_id = self.v1_container_task(&project_id)?;
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        let written = (|| -> TResult<usize> {
+            let mut n = 0;
+            for (event, at, summary) in fresh {
+                self.db.execute(
+                    "INSERT INTO t2_logs(id,task_id,project_id,at,actor,summary,state_after,next_after,evidence)
+                     VALUES(?,?,?,?,?,?,?,?,?)",
+                    params![
+                        format!("l-{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                        task_id, project_id, at, "v1-migration", summary, "done", "", "[]"
+                    ],
+                )?;
+                self.db.execute(
+                    "INSERT INTO t2_events(event_id,response) VALUES(?,?)",
+                    params![event, "{\"imported_from\":\"v1\"}"],
+                )?;
+                n += 1;
+            }
+            Ok(n)
+        })();
+        match written {
+            Ok(n) => {
+                self.db.execute_batch("COMMIT")?;
+                Ok(json!({
+                    "project_id": project_id, "matched": true, "total": rows.len(),
+                    "skipped": skipped, "already": already, "imported": n, "task_id": task_id,
+                    "memories_not_migrated": memories, "daily_records": wanted.len()
+                }))
+            }
+            Err(e) => {
+                let _ = self.db.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    /// v1 记录挂在哪个任务下：建一个一次性的"历史容器"，状态直接是 done——
+    /// 那些记录代表已经发生的事，不该出现在"在跑"里。
+    fn v1_container_task(&mut self, project_id: &str) -> TResult<String> {
+        const TITLE: &str = "v1 历史记录（迁移）";
+        if let Some(id) = self
+            .db
+            .query_row(
+                "SELECT id FROM t2_tasks WHERE project_id=? AND title=?",
+                params![project_id, TITLE],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
+        let id = format!("t-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let at = now();
+        self.db.execute(
+            "INSERT INTO t2_tasks(id,project_id,title,goal,state,stage,next_step,blockers,done_criteria,version,created_at,updated_at)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                id, project_id, TITLE,
+                "v1 时期每天记下的结果，保留成可查的历史；不代表现在有工作在跑。",
+                "done", "历史", "", "[]", "[]", 1, at, at
+            ],
+        )?;
+        Ok(id)
+    }
+
     fn remove_workspace(&mut self, body: Value) -> TResult<Value> {
         let project_id = required_text(&body, "project_id")?;
         self.project_exists(&project_id)?;
@@ -3640,6 +3812,84 @@ mod tests {
             .route("POST", "/api/v2/projects/rename", json!({"project_id": a, "name": "   "}))
             .unwrap_err();
         assert_eq!(blank.0, 400);
+    }
+
+    #[test]
+    fn importing_v1_daily_records_keeps_the_date_and_leaves_memories_alone() {
+        let dir = std::env::temp_dir().join(format!("gm-v1imp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let v1 = Connection::open(dir.join("work-memory.db")).unwrap();
+            v1.execute_batch(
+                "CREATE TABLE work_projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,directory TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
+                 CREATE TABLE work_memories(id TEXT PRIMARY KEY,memory_scope TEXT NOT NULL,project_id TEXT,body TEXT NOT NULL);",
+            )
+            .unwrap();
+            v1.execute(
+                "INSERT INTO work_projects VALUES('vp1','远期项目','', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            for (id, body) in [
+                ("m1", json!({"date":"2026-03-04","utc_offset":"+08:00","status":"in_progress","outcome":"写完 DDL"}).to_string()),
+                ("m2", json!({"date":"2026-03-05","utc_offset":"+08:00","status":"blocked","outcome":"复现崩溃"}).to_string()),
+                ("m3", json!({"title":"一条记忆","content":"不是每日记录"}).to_string()),
+            ] {
+                v1.execute(
+                    "INSERT INTO work_memories VALUES(?,'project','vp1',?)",
+                    params![id, body],
+                )
+                .unwrap();
+            }
+        }
+
+        let mut s = TaskStore::open(&dir.join("tasks-v2.db")).unwrap();
+        let pid = project(&mut s, "远期项目", &[]);
+
+        let dry = s
+            .route("POST", "/api/v2/import/v1-logs", json!({"project_id": pid, "dry_run": true}))
+            .unwrap();
+        assert_eq!(dry["daily_records"], 2);
+        assert_eq!(dry["memories_not_migrated"], 1, "记忆不该被当成每日记录");
+        assert_eq!(dry["imported"], 2);
+        assert_eq!(
+            s.route("POST", "/api/v2/tasks/list", json!({})).unwrap()["tasks"].as_array().unwrap().len(),
+            0,
+            "预览不建任务、不写日志"
+        );
+
+        let real = s
+            .route("POST", "/api/v2/import/v1-logs", json!({"project_id": pid}))
+            .unwrap();
+        assert_eq!(real["imported"], 2);
+
+        let entries = s.route("POST", "/api/v2/report", json!({})).unwrap()["entries"].clone();
+        let ats: Vec<String> = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["at"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(ats.iter().any(|a| a == "2026-03-04T12:00:00+08:00"), "日期保留、时刻是当天中午：{ats:?}");
+        assert!(
+            entries
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["summary"].as_str().unwrap_or("").starts_with("〔v1·仅日期〕")),
+            "摘要必须标出精度"
+        );
+        assert!(
+            entries.as_array().unwrap().iter().all(|e| e["actor"] == "v1-migration"),
+            "来源必须写清楚"
+        );
+
+        let again = s
+            .route("POST", "/api/v2/import/v1-logs", json!({"project_id": pid}))
+            .unwrap();
+        assert_eq!(again["imported"], 0, "重复导入不该产生第二条");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
