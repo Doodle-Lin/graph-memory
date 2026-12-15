@@ -1,0 +1,154 @@
+"""其余界面行为的可重复回归：键盘 / 恢复被放弃的任务 / 解绑工作区 / 报告周区间 / 批量接入预览。
+
+每个场景单独起一次浏览器与应用（各自全新的临时库）。这样做的原因很实际：
+页面在 `--virtual-time-budget` 用尽后会彻底停摆，把多个场景塞进一次运行，
+后面的场景就会卡在"点了没反应"上——那不是产品的问题。
+"""
+import sys
+
+import _ui_driver as d
+
+KEYBOARD = r"""
+      var pa = await post("/api/v2/projects", { name: "AAA最早", workspaces: [] });
+      var pb = await post("/api/v2/projects", { name: "BBB阻塞", workspaces: [] });
+      var pc = await post("/api/v2/projects", { name: "CCC较新", workspaces: [] });
+      await post("/api/v2/tasks", { project_id: pa.id, title: "a", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await post("/api/v2/tasks", { project_id: pb.id, title: "b", goal: "g", stage: "实现", state: "blocked", next_step: "x", blockers: ["卡住"] });
+      await post("/api/v2/tasks", { project_id: pc.id, title: "c", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await refresh(); location.hash = "#/"; await wait(1600);
+      function key(k) { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })); }
+      function selName() { var r = q(".prow.sel"); return r ? r.querySelector(".pname").innerText : null; }
+      var order = await until(function () { return document.querySelectorAll(".prow").length === 3; }, 8000)
+        ? [].map.call(document.querySelectorAll(".prow"), function (r) { return r.querySelector(".pname").innerText; })
+        : [];
+      ok(order[0] === "BBB阻塞", "A1 走廊按阻塞优先排序（第一行 " + order[0] + "）");
+      key("j"); await wait(400);
+      ok(selName() === order[0], "A2 第一次按 J 落在第一行（原来会跳过）");
+      key("j"); await wait(300);
+      ok(selName() === order[1], "A3 再按 J 到第二行");
+      key("k"); await wait(300);
+      ok(selName() === order[0], "A4 K 回到上一行");
+      key("Enter"); await wait(900);
+      ok(location.hash === "#/p/" + pb.id, "A5 Enter 打开选中的项目");
+      key("Escape"); await wait(700);
+      key("1"); await wait(900);
+      ok(location.hash === "#/p/" + pb.id, "A6 按 1 打开看到的第一行（不是创建顺序）");
+      key("Escape"); await wait(700);
+      key("/"); await wait(700);
+      ok(document.activeElement && document.activeElement.id === "q", "A7 / 聚焦搜索框");
+"""
+
+REVIVE = r"""
+      var p1 = await post("/api/v2/projects", { name: "误放弃", workspaces: [] });
+      var t1 = await post("/api/v2/tasks", { project_id: p1.id, title: "误放弃的任务", goal: "g", stage: "实现", state: "doing", next_step: "y" });
+      await post("/api/v2/log", { task_id: t1.id, summary: "不做了", actor: "human", state: "abandoned", event_id: "rv:1" });
+      await refresh(); location.hash = "#/p/" + p1.id; await wait(1600);
+      ok(await until(function () { return !!q("#btnReviveTask"); }, 10000), "B1 已放弃的任务有「恢复这项任务」");
+      q("#btnReviveTask").click(); await wait(1200);
+      ok(await until(async function () {
+        var t = (await post("/api/v2/tasks/list", {})).tasks.filter(function (x) { return x.project_id === p1.id; });
+        return t.length && t[0].state === "todo";
+      }, 10000), "B2 恢复后状态回到 todo");
+      ok(await until(async function () {
+        var es = (await post("/api/v2/report", {})).entries;
+        return es.some(function (e) { return e.task_id === t1.id && e.summary.indexOf("恢复这项任务") >= 0; });
+      }, 10000), "B3 恢复本身留下一条记录");
+"""
+
+UNBIND = r"""
+      var p2 = await post("/api/v2/projects", { name: "两个工作区", workspaces: [{ path: "__WS_A__", role: "main" }] });
+      await post("/api/v2/projects/bind", { project_id: p2.id, path: "__WS_B__", role: "sub" });
+      await refresh(); location.hash = "#/p/" + p2.id; await wait(1600);
+      ok(await until(function () { return document.querySelectorAll("[data-unbind]").length === 2; }, 10000), "C1 两行工作区都有「解绑」");
+      document.querySelectorAll("[data-unbind]")[0].click(); await wait(600);
+      ok(q("#dialog").innerText.indexOf("解绑这个工作区") >= 0, "C2 先确认");
+      var firstPath = document.querySelectorAll("[data-unbind]")[0].dataset.unbind;
+      q("#dlgOk").click();
+      var after2 = null;
+      for (var k = 0; k < 50; k++) {
+        await wait(200);
+        var all = (await (await fetch("/api/v2/projects")).json()).projects.filter(function (p) { return p.id === p2.id; });
+        if (all.length && all[0].workspaces.length === 1) { after2 = all[0]; break; }
+      }
+      if (!after2) {
+        var diag = ((q("#dialog") || {}).innerText || "").replace(/\n/g, " ").slice(0, 70);
+        var direct = await post("/api/v2/workspaces/remove", { project_id: p2.id, path: firstPath });
+        ok(false, "C3 确认后只剩 1 个工作区（弹窗：" + diag + "；直接调用返回：" + JSON.stringify(direct).slice(0, 140) + "）");
+      } else {
+        ok(true, "C3 确认后只剩 1 个工作区");
+      }
+"""
+
+REPORT = r"""
+      var p3 = await post("/api/v2/projects", { name: "报告演练", workspaces: [] });
+      var t3 = await post("/api/v2/tasks", { project_id: p3.id, title: "活", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await post("/api/v2/log", { task_id: t3.id, summary: "今天的记录", actor: "human", state: "doing", event_id: "rp:1" });
+      await refresh(); location.hash = "#/report"; await wait(1700);
+      q('#range button[data-r="2"]').click(); await wait(1200);
+      var cap = "";
+      navigator.clipboard.writeText = function (s) { cap = s; return Promise.resolve(); };
+      q("#btnCopy").click(); await wait(600);
+      var m = cap.match(/上周（(\d{4}-\d{2}-\d{2}) → (\d{4}-\d{2}-\d{2})）/);
+      ok(!!m, "D1 markdown 头写明「上周」与绝对区间");
+      if (m) {
+        ok(new Date(m[1] + "T00:00:00").getDay() === 1, "D2 上周从周一开始");
+        ok(new Date(m[2] + "T00:00:00").getDay() === 0, "D3 上周到周日结束");
+      }
+      q('#range button[data-r="5"]').click(); await wait(900);
+      setVal(q("#cFrom"), "2026-12-30"); setVal(q("#cTo"), "2026-12-01");
+      q("#cApply").click(); await wait(900);
+      ok(q("#view").innerText.indexOf("区间不成立") >= 0 && !q("#btnCopy"), "D4 区间不成立时不给内容也不给 markdown");
+      ok(q("#cFrom").value === "2026-12-30", "D5 输入框保留用户刚输的值");
+"""
+
+BULK = r"""
+      var p4 = await post("/api/v2/projects", { name: "待接入", workspaces: [{ path: "__WS_A__", role: "main" }] });
+      await refresh(); location.hash = "#/settings"; await wait(1900);
+      ok(await until(function () { return !!q("#btnBulkAdopt"); }, 10000), "E1 体检卡里有「批量接入…」");
+      q("#btnBulkAdopt").click();
+      ok(await until(function () { return !!document.querySelector(".dlgrow"); }, 12000), "E2 预览逐项列出有工作区的项目");
+      await wait(400);
+      ok(q("#dialog").innerText.indexOf("还没有写入任何东西") >= 0, "E3 明说还没写");
+      q("#dialog [data-close]").click(); await wait(600);
+      ok((await post("/api/v2/projects/adoption", { project_id: p4.id })).adopted === false, "E4 取消后确实没有接入");
+"""
+
+SCENARIOS = [
+    ("A 键盘导航", KEYBOARD, None),
+    ("B 恢复被放弃的任务", REVIVE, None),
+    ("C 解绑工作区", UNBIND, ("__WS_A__", "__WS_B__")),
+    ("D 报告的上周与不成立区间", REPORT, None),
+    ("E 批量接入预览", BULK, ("__WS_A__",)),
+]
+
+
+def main() -> int:
+    all_lines, failures = [], 0
+    for name, js, needs in SCENARIOS:
+        if needs:
+            def builder(ctx, js=js):
+                out = js.replace("__WS_A__", ctx["ws"]).replace("__WS_B__", ctx["ws2"])
+                return out
+            body = builder
+        else:
+            body = js
+        lines, note = d.run(body, budget_ms=120000)
+        print(f"— {name}")
+        if note:
+            print("  FAIL  " + note)
+            failures += 1
+            continue
+        for line in lines:
+            print("  " + line)
+        all_lines.extend(lines)
+        failures += sum(1 for l in lines if l.startswith("FAIL"))
+    print()
+    if failures:
+        print(f"{len(all_lines) - failures}/{len(all_lines)} 通过，{failures} 项失败")
+        return 1
+    print(f"{len(all_lines)}/{len(all_lines)} 通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

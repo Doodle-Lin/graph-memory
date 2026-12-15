@@ -36,6 +36,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 python scripts/verify-task-mcp.py     # 真起服务 + 真走 stdio，21 项断言
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径，49 项
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底，12 项断言
+python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入，22 项
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
 ```
 

@@ -59,13 +59,18 @@ Run-Step "verify-task-mcp" "MCP 五个任务工具（真走 stdio）" {
   & $py (Join-Path $PSScriptRoot "verify-task-mcp.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
 }
 
+# 独立构建目录只服务 MCP 那一步：target\debug\mcp_server.exe 常被宿主会话占着。
+# 界面步骤必须回到 target\debug，否则会跑在一份可能过期的构建上（这里踩过一次）。
+if ($BuildDir) { Remove-Item env:GM_BUILD_DIR -ErrorAction SilentlyContinue }
+
 if (-not $SkipUi) {
   Run-Step "verify-first-run-ui" "新用户五步（真浏览器，界面点到底）" {
-    & $py (Join-Path $PSScriptRoot "verify-first-run-ui.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+    & $py (Join-Path $PSScriptRoot "verify-first-run-ui.py") 2>&1 | Select-Object -Last 30 | ForEach-Object { "  " + $_ }
+  }
+  Run-Step "verify-ui-flows" "其余界面行为：键盘 / 恢复 / 解绑 / 周报 / 批量接入" {
+    & $py (Join-Path $PSScriptRoot "verify-ui-flows.py") 2>&1 | Select-Object -Last 30 | ForEach-Object { "  " + $_ }
   }
 }
-
-if ($BuildDir) { Remove-Item env:GM_BUILD_DIR -ErrorAction SilentlyContinue }
 
 if (-not $SkipDocs) {
   Run-Step "check-docs" "文档表格 / 链接 / 围栏" {
