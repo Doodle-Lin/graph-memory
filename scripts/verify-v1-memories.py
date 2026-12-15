@@ -26,6 +26,16 @@ JS = r"""
       ok(q("#view").innerText.indexOf("另有 1 条在 v1 里已被撤回") >= 0, "E5 撤回的只报数量、不展示");
       ok(items[0].innerText.indexOf("v1 记忆") >= 0, "E6 每条标注来历");
       ok(q("#view").innerText.indexOf("只读") >= 0, "E7 明说只读");
+      ok(items[1].innerText.indexOf("适用条件：") >= 0, "E8 标出适用条件（什么时候不该用）");
+      // 关键词筛选：只留下含"白名单"的那条
+      var q1 = q("#v1q");
+      q1.value = "白名单"; q1.dispatchEvent(new Event("input", { bubbles: true })); await wait(300);
+      var visible = [].filter.call(document.querySelectorAll(".v1item"), function (e) { return e.style.display !== "none"; });
+      ok(visible.length === 1, "E9 筛关键词只留 1 条（实得 " + visible.length + "）");
+      ok((q("#v1count").innerText || "").indexOf("匹配 1 条") >= 0, "E10 显示匹配数");
+      q1.value = ""; q1.dispatchEvent(new Event("input", { bubbles: true })); await wait(300);
+      var back = [].filter.call(document.querySelectorAll(".v1item"), function (e) { return e.style.display !== "none"; });
+      ok(back.length === 2, "E11 清空后恢复 2 条");
 """
 
 
@@ -47,7 +57,7 @@ def seed(data, ws, ws2):
                 "created_at": "2026-11-02T03:08:51Z", "kind": "note"}),
         ("m2", {"title": "备份白名单必须同步改",
                 "content": "加表要同时改 snapshot 白名单，否则恢复到旧二进制会崩。",
-                "source": "回归记录", "conditions": "", "created_at": "2026-11-05T03:08:51Z", "kind": "note"}),
+                "source": "回归记录", "conditions": "改动 snapshot 白名单时才适用", "created_at": "2026-11-05T03:08:51Z", "kind": "note"}),
         ("m3", {"title": "这条被撤回了", "content": "不应出现",
                 "source": "", "conditions": "", "created_at": "2026-11-06T03:08:51Z",
                 "retracted_at": "2026-11-07T00:00:00Z", "retract_reason": "结论有误"}),

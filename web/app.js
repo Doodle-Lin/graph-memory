@@ -786,11 +786,16 @@ async function viewProject(pid, tid) {
           <h3>v1 时期的记忆 · ${V1M.items.length}</h3>
           <div class="sbody">
             <details class="v1m"><summary>展开看（只读，来自旧库 work-memory.db）</summary>
-              ${V1M.items.map(m => `<div class="v1item">
+              <input id="v1q" placeholder="筛关键词（标题 / 正文 / 适用条件）" style="width:100%;margin:8px 0;padding:5px 8px;border:1px solid var(--line);border-radius:7px;font:12px inherit">
+              <div id="v1count" class="v1meta"></div>
+              ${V1M.items.map(m => {
+                const hay = ((m.title || "") + " " + (m.content || "") + " " + (m.conditions || "")).toLowerCase();
+                return `<div class="v1item" data-v1="${esc(hay)}">
                 <b>${esc(m.title || "（无标题）")}</b>
                 <div class="v1body">${esc((m.content || "").slice(0, 500))}${(m.content || "").length > 500 ? "…" : ""}</div>
-                <div class="v1meta">${esc((m.created_at || "").slice(0, 10))} · v1 记忆${m.source ? " · 来源：" + esc(m.source.slice(0, 60)) : ""}</div>
-              </div>`).join("")}
+                ${m.conditions ? `<div class="v1cond">适用条件：${esc(m.conditions.slice(0, 200))}${m.conditions.length > 200 ? "…" : ""}</div>` : ""}
+                <div class="v1meta">${esc((m.created_at || "").slice(0, 10))} · v1 记忆${m.source ? " · 来源：" + esc(m.source.slice(0, 80)) : ""}</div>
+              </div>`; }).join("")}
               ${V1M.retracted ? `<div class="v1meta">另有 ${V1M.retracted} 条在 v1 里已被撤回，不展示</div>` : ""}
             </details>
           </div>
@@ -925,6 +930,22 @@ async function viewProject(pid, tid) {
     });
   };
   // 空项目页的三步引导：按钮直接接现有动作，不发明第二套流程。
+  // v1 记忆的关键词过滤：纯前端，不改数据。
+  const v1q = $("#v1q");
+  if (v1q) {
+    const applyV1Filter = () => {
+      const s = v1q.value.trim().toLowerCase();
+      let shown = 0;
+      document.querySelectorAll("#view .v1item").forEach(el => {
+        const hit = !s || (el.dataset.v1 || "").includes(s);
+        el.style.display = hit ? "" : "none";
+        if (hit) shown++;
+      });
+      const box = $("#v1count");
+      if (box) box.textContent = s ? `匹配 ${shown} 条` : "";
+    };
+    v1q.oninput = applyV1Filter;
+  }
   const fa = $("#firstAdopt");
   if (fa) fa.onclick = () => openAdopt(p);
   const ft = $("#firstTask");
