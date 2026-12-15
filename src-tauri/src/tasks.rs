@@ -364,6 +364,7 @@ impl TaskStore {
             ("POST", "/api/v2/projects") => self.create_project(body),
             ("POST", "/api/v2/projects/import") => self.import_folder(body),
             ("POST", "/api/v2/projects/archive") => self.set_project_status(body, "archived"),
+            ("POST", "/api/v2/projects/rename") => self.rename_project(body),
             ("POST", "/api/v2/projects/unarchive") => self.set_project_status(body, "active"),
             ("POST", "/api/v2/projects/remove") => self.remove_project(body),
             ("GET", "/api/v2/backup") => self.backup_export(),
@@ -1172,6 +1173,33 @@ impl TaskStore {
             }
         }
         Ok(json!({ "sessions": sessions, "gaps": gaps }))
+    }
+
+    /// 改项目名。名字是唯一键，撞了就 409——和新建项目用同一句话，界面用同一条规则翻译。
+    fn rename_project(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let name = text(&body, "name").trim().to_string();
+        if name.is_empty() {
+            return Err(ApiError(400, "name is required".into()));
+        }
+        if let Some(existing) = self
+            .db
+            .query_row(
+                "SELECT id FROM t2_projects WHERE name=? AND id<>?",
+                params![name, project_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Err(ApiError(
+                409,
+                format!("project name {name:?} already exists as {existing}"),
+            ));
+        }
+        self.db
+            .execute("UPDATE t2_projects SET name=? WHERE id=?", params![name, project_id])?;
+        Ok(json!({ "project_id": project_id, "name": name }))
     }
 
     /// 归档是**可逆**的收拾方式：不改任何记录，只是让它在走廊上默认不出现。
@@ -3580,6 +3608,38 @@ mod tests {
         assert_eq!(missing.0, 404);
 
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_project_can_be_renamed_but_not_onto_an_existing_name() {
+        let mut s = store();
+        let a = project(&mut s, "旧名字", &[]);
+        let _b = project(&mut s, "占着的名字", &[]);
+
+        let renamed = s
+            .route("POST", "/api/v2/projects/rename", json!({"project_id": a, "name": "新名字"}))
+            .unwrap();
+        assert_eq!(renamed["name"], "新名字");
+        let names: Vec<String> = s
+            .route("GET", "/api/v2/projects", json!({}))
+            .unwrap()["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(names.contains(&"新名字".to_string()));
+
+        let clash = s
+            .route("POST", "/api/v2/projects/rename", json!({"project_id": a, "name": "占着的名字"}))
+            .unwrap_err();
+        assert_eq!(clash.0, 409);
+        assert!(clash.1.contains("already exists"));
+
+        let blank = s
+            .route("POST", "/api/v2/projects/rename", json!({"project_id": a, "name": "   "}))
+            .unwrap_err();
+        assert_eq!(blank.0, 400);
     }
 
     #[test]

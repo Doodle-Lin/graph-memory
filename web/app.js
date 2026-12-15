@@ -630,7 +630,7 @@ async function viewProject(pid, tid) {
     <a class="back" href="#/">← 项目走廊</a>
     <div class="phead">
       <div>
-        <h1>${esc(p.name)} <span class="chip stage">${esc(p.stage)}</span>
+        <h1><span class="pnamelink" id="btnRenameProject" title="点一下改名">${esc(p.name)}</span> <span class="chip stage">${esc(p.stage)}</span>
           ${blockers(p).length ? `<span class="chip danger">阻塞 ${blockers(p).length}</span>` : ""}</h1>
         <div class="wsline">工作区 ${p.workspaces.map(w => `<code>${esc(w.path)}</code><span class="role">${w.role}</span>`).join('<span style="color:var(--line2)">·</span>')}</div>
       </div>
@@ -757,6 +757,8 @@ async function viewProject(pid, tid) {
   if (ad) ad.onclick = () => openAdopt(p);
   const doc = $("#btnDoc");
   if (doc) doc.onclick = () => openProjectDoc(p);
+  const rn = $("#btnRenameProject");
+  if (rn) rn.onclick = () => openRenameProject(p);
   const ar = $("#btnArchive");
   if (ar) ar.onclick = async () => {
     const leaving = p.status !== "archived";
@@ -1391,6 +1393,24 @@ function friendlyError(message) {
     if (hit) return build(hit);
   }
   return text;
+}
+
+/* 改名：入口在标题本身上，不再往顶栏塞按钮。 */
+function openRenameProject(p) {
+  if (!LIVE.on) { toast("演示模式：改名需要连上服务"); return; }
+  formDialog({
+    title: "改项目名",
+    hint: "名字只是标签：任务、日志、工作区都不受影响。",
+    fields: [{ name: "name", label: "项目名", required: true, value: p.name }],
+    submitLabel: "保存",
+    onSubmit: async (v) => {
+      const name = (v.name || "").trim();
+      if (name === p.name) { toast("名字没有变化"); return; }
+      await api("/api/v2/projects/rename", { project_id: p.id, name });
+      toast("已改名为：" + name);
+      await refresh();
+    }
+  });
 }
 
 /* 一个只说两句话的确认框：用于"会改动已有东西"的动作，避免误点，也不假装有撤销。 */

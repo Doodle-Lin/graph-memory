@@ -30,6 +30,7 @@
 | POST | `/api/v2/workspaces/remove` | `{project_id, path}` → **只删绑定**：任务、日志、会话一条不动。删掉最后一个时返回 `remaining:0` 并说明"按目录认项目会失效" |
 | POST | `/api/v2/projects/import` | `{path, name?, dry_run?}` → `created` / `reused` / `would_create` / `needs_confirm`。同一目录导两次是同一个项目 |
 | POST | `/api/v2/projects/archive` · `/unarchive` | `{project_id}` → 改状态，记录一条不删；走廊默认不显示归档项目 |
+| POST | `/api/v2/projects/rename` | `{project_id, name}` → 改名。名字唯一，撞了返回 409（与新建项目同一句错误） |
 | POST | `/api/v2/projects/remove` | `{project_id, confirm:"DELETE"}` → 连任务/日志/会话一起删，不可撤销；没有 confirm 返回 400 |
 | POST | `/api/v2/projects/unadopt` | `{project_id, dry_run?}` → 追加过的恢复原文、新建的删除、**被改过的不碰** |
 | POST | `/api/v2/projects/adoption` | `{project_id}` → 主工作区里 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 在不在、是不是我们写的（看标记段）；外加 `status.md` 是否存在。界面用它把已经做过的事标成"已完成" |
