@@ -1,0 +1,91 @@
+﻿param(
+  [switch]$SkipRust,
+  [switch]$SkipDocs,
+  [string]$Python = "",
+  [string]$BuildDir = ""
+)
+
+# 一条命令跑完全部验证：任何一项失败，整体就失败。
+# 这里只做编排，判断逻辑都在各自的脚本里——不要在编排层再写一套规则。
+
+$ErrorActionPreference = "Continue"
+$repo = Split-Path $PSScriptRoot -Parent
+$script:results = @()
+
+function Resolve-Python {
+  if ($Python) { return $Python }
+  foreach ($candidate in @("python", "py")) {
+    $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+  }
+  return $null
+}
+
+$py = Resolve-Python
+if (-not $py) {
+  Write-Host "找不到 python，无法跑 Python 侧验证（用 -Python <路径> 指定）" -ForegroundColor Red
+  exit 1
+}
+
+function Run-Step([string]$name, [string]$detail, [scriptblock]$body) {
+  Write-Host ""
+  Write-Host "== $name ==  $detail" -ForegroundColor Cyan
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  & $body
+  $code = $LASTEXITCODE
+  $sw.Stop()
+  $script:results += [pscustomobject]@{
+    Name = $name; Code = $code; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+  }
+}
+
+Push-Location $repo
+
+if (-not $SkipRust) {
+  Run-Step "cargo test" "库单元测试（状态机、并发、投影、备份…）" {
+    cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib 2>&1 |
+      Select-String -Pattern "^test result|FAILED|^error" | ForEach-Object { "  " + $_.Line.Trim() }
+  }
+}
+
+if ($BuildDir) { $env:GM_BUILD_DIR = $BuildDir }
+
+Run-Step "verify-task-center" "三期能力 + 新用户路径（真起服务、真写文件）" {
+  & $py (Join-Path $PSScriptRoot "verify-task-center.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+}
+
+Run-Step "verify-task-mcp" "MCP 五个任务工具（真走 stdio）" {
+  & $py (Join-Path $PSScriptRoot "verify-task-mcp.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+}
+
+if ($BuildDir) { Remove-Item env:GM_BUILD_DIR -ErrorAction SilentlyContinue }
+
+if (-not $SkipDocs) {
+  Run-Step "check-docs" "文档表格 / 链接 / 围栏" {
+    & $py (Join-Path $PSScriptRoot "check-docs.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
+  }
+}
+
+Pop-Location
+
+Write-Host ""
+Write-Host "== 汇总 ==" -ForegroundColor Cyan
+foreach ($r in $script:results) {
+  $mark = if ($r.Code -eq 0) { "[OK]" } else { "[!!]" }
+  $color = if ($r.Code -eq 0) { "Green" } else { "Red" }
+  Write-Host ("  {0} {1,-22} {2,6}s  exit={3}" -f $mark, $r.Name, $r.Seconds, $r.Code) -ForegroundColor $color
+}
+
+$failed = @($script:results | Where-Object { $_.Code -ne 0 })
+Write-Host ""
+if ($failed.Count -eq 0) {
+  Write-Host ("全部通过（{0} 项）。" -f $script:results.Count) -ForegroundColor Green
+  exit 0
+} else {
+  Write-Host ("{0} 项失败：{1}" -f $failed.Count, ($failed.Name -join ", ")) -ForegroundColor Red
+  if ($failed.Name -contains "verify-task-mcp" -and -not $BuildDir) {
+    Write-Host "  提示：verify-task-mcp 用的是 src-tauri\target\debug 里的二进制。" -ForegroundColor Yellow
+    Write-Host "        如果它们正被宿主会话占用而没更新，用 -BuildDir <另一份构建目录> 再跑。" -ForegroundColor Yellow
+  }
+  exit 1
+}

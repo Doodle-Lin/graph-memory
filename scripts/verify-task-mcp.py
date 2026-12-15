@@ -195,9 +195,14 @@ def main():
             post(base, "/api/v2/session/close", {"session_id": "verify-gap"})
             gap_out = mcp_session(env, [call(1, "task_resolve", {"cwd": str(gap_dir)})])
             text, is_err = text_of(gap_out[0])
-            check(not is_err and "没写记录" in text and "补一条 task_log" in text,
+            has_note = "没写记录" in text
+            has_advice = "干完一段用 task_log" in text
+            check(not is_err and has_note and "补一条 task_log" in text,
                   "task_resolve 会提示未写回的会话")
-            check(text.index("没写记录") < text.index("干完一段用 task_log"), "提示放在动手建议之前")
+            # 顺序也断言，但**先断言"存在"**：否则 substring 找不到会抛异常，
+            # 让整个脚本以一个 traceback 结束——而调用方只想知道是哪一项失败。
+            check(has_note and has_advice and text.index("没写记录") < text.index("干完一段用 task_log"),
+                  "提示放在动手建议之前")
         finally:
             shutil.rmtree(gap_dir, ignore_errors=True)
 
