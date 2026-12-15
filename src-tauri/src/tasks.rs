@@ -375,6 +375,7 @@ impl TaskStore {
             ("GET", "/api/v2/activity") => self.activity(),
             ("GET", "/api/v2/doctor") => self.doctor(),
             ("POST", "/api/v2/projects/bind") => self.bind_workspace(body),
+            ("POST", "/api/v2/workspaces/remove") => self.remove_workspace(body),
             ("POST", "/api/v2/projects/adopt") => self.adopt(body),
             ("POST", "/api/v2/projects/unadopt") => self.unadopt(body),
             ("POST", "/api/v2/projects/adoption") => self.adoption_status(body),
@@ -1634,6 +1635,43 @@ impl TaskStore {
             params![project_id, path, role],
         )?;
         Ok(())
+    }
+
+    /// 解绑一个工作区。**只删绑定**：任务、日志、会话一条都不动——绑错了不该连记录一起丢。
+    /// 删掉最后一个时照实说"按目录认项目会失效"，不阻止，因为那可能是他想要的结果。
+    fn remove_workspace(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let raw = text(&body, "path");
+        if raw.trim().is_empty() {
+            return Err(ApiError(400, "path is required".into()));
+        }
+        let path = normalized_directory(&raw);
+        let removed = self.db.execute(
+            "DELETE FROM t2_workspaces WHERE project_id=? AND path=?",
+            params![project_id, path],
+        )?;
+        if removed == 0 {
+            return Err(ApiError(
+                404,
+                format!("this project has no workspace {path}"),
+            ));
+        }
+        let remaining: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM t2_workspaces WHERE project_id=?",
+            [&project_id],
+            |r| r.get(0),
+        )?;
+        Ok(json!({
+            "project_id": project_id,
+            "path": path,
+            "remaining": remaining,
+            "so": if remaining == 0 {
+                "已解绑。这个项目现在没有工作区：按目录认项目会失效，但任务和记录都还在"
+            } else {
+                "已解绑。任务和记录不受影响"
+            }
+        }))
     }
 
     fn bind_workspace(&mut self, body: Value) -> TResult<Value> {
@@ -3500,6 +3538,48 @@ mod tests {
         assert_eq!(gone["adopted"], false, "撤销后不再显示已接入");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unbinding_a_workspace_keeps_every_task_and_says_when_none_are_left() {
+        let base = std::env::temp_dir().join(format!("gm-unbind-{}", uuid::Uuid::new_v4()));
+        let a = base.join("a");
+        let b = base.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let mut s = store();
+        let pid = project(&mut s, "Unbind", &[a.to_str().unwrap(), b.to_str().unwrap()]);
+        let tid = task(&mut s, &pid, "活");
+        s.route(
+            "POST",
+            "/api/v2/log",
+            json!({"task_id": tid, "summary": "有记录", "actor": "human", "state": "doing"}),
+        )
+        .unwrap();
+
+        let one = s
+            .route("POST", "/api/v2/workspaces/remove", json!({"project_id": pid, "path": a.to_str().unwrap()}))
+            .unwrap();
+        assert_eq!(one["remaining"], 1);
+        assert_eq!(s.route("POST", "/api/v2/tasks/list", json!({})).unwrap()["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            s.route("POST", "/api/v2/report", json!({})).unwrap()["entries"].as_array().unwrap().len(),
+            1,
+            "解绑不动任何记录"
+        );
+
+        let last = s
+            .route("POST", "/api/v2/workspaces/remove", json!({"project_id": pid, "path": b.to_str().unwrap()}))
+            .unwrap();
+        assert_eq!(last["remaining"], 0);
+        assert!(last["so"].as_str().unwrap().contains("按目录认项目会失效"));
+
+        let missing = s
+            .route("POST", "/api/v2/workspaces/remove", json!({"project_id": pid, "path": a.to_str().unwrap()}))
+            .unwrap_err();
+        assert_eq!(missing.0, 404);
+
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

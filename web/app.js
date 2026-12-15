@@ -678,7 +678,7 @@ async function viewProject(pid, tid) {
         <div class="panel">
           <h3>工作区 · ${p.workspaces.length}</h3>
           <div class="sbody">
-            ${p.workspaces.map(w => `<div class="witem" title="${esc(w.path)}"><code>${esc(w.path.split("\\").pop())}</code><span class="role">${w.role}</span></div>`).join("")}
+            ${p.workspaces.map(w => `<div class="witem" title="${esc(w.path)}"><code>${esc(w.path.split("\\").pop())}</code><span class="role">${w.role}</span><button class="rowact" data-unbind="${esc(w.path)}" title="解绑这个文件夹（任务和记录都会保留）">解绑</button></div>`).join("")}
             <button class="btn" style="width:100%;margin-top:9px" id="btnBindWs">＋ 绑定文件夹</button>
           </div>
         </div>
@@ -780,6 +780,21 @@ async function viewProject(pid, tid) {
     } catch (e) { toast("生成续接摘要失败：" + e.message); }
   };
   const nt = $("#btnNewTask");
+  document.querySelectorAll("[data-unbind]").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    const path = b.dataset.unbind;
+    confirmDialog({
+      title: "解绑这个工作区？",
+      body: `会从项目里移除 ${path}。任务、日志、会话记录都不受影响，之后可以再绑回来。`,
+      okLabel: "解绑",
+      danger: true,
+      onOk: async () => {
+        const res = await api("/api/v2/workspaces/remove", { project_id: p.id, path });
+        toast(res.so || "已解绑");
+        await refresh();
+      }
+    });
+  });
   const bw = $("#btnBindWs");
   if (bw) bw.onclick = () => {
     if (!LIVE.on) { toast("演示模式：绑定工作区需要连上服务"); return; }
@@ -824,8 +839,7 @@ async function viewProject(pid, tid) {
       }
     });
   };
-  // 空项目页的三步引导：按钮直接接现有动作，不发明第二套流程。
-  const fa = $("#firstAdopt");
+  // 空项目页的三步引导：按钮直接接现有动作，不发明第二套流程。  const fa = $("#firstAdopt");
   if (fa) fa.onclick = () => openAdopt(p);
   const ft = $("#firstTask");
   if (ft) ft.onclick = () => { if (nt) nt.click(); };
@@ -1377,6 +1391,26 @@ function friendlyError(message) {
     if (hit) return build(hit);
   }
   return text;
+}
+
+/* 一个只说两句话的确认框：用于"会改动已有东西"的动作，避免误点，也不假装有撤销。 */
+function confirmDialog({ title, body, okLabel = "确定", cancelLabel = "取消", danger = false, onOk }) {
+  $("#dialog").innerHTML = `
+    <header><b>${esc(title)}</b><button class="btn" data-close>Esc</button></header>
+    <div class="body"><div class="fhint">${esc(body)}</div></div>
+    <footer><div class="hint"></div>
+      <div style="display:flex;gap:8px">
+        <button class="btn" data-close>${esc(cancelLabel)}</button>
+        <button class="btn ${danger ? "dangerbtn" : "primary"}" id="dlgOk">${esc(okLabel)}</button>
+      </div></footer>`;
+  $("#modal").classList.add("on");
+  document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
+  const ok = $("#dlgOk");
+  ok.onclick = async () => {
+    ok.disabled = true;
+    try { await onOk(); closeModal(); }
+    catch (e) { ok.disabled = false; toast("失败：" + friendlyError(e.message)); }
+  };
 }
 
 function formDialog({ title, hint, fields, submitLabel = "保存", onSubmit }) {

@@ -27,6 +27,7 @@
 | GET | `/api/v2/projects` | 项目 + 工作区 + 计数（total/open/blocked/done） |
 | POST | `/api/v2/projects` | `{name, workspaces:[{path, role}]}`；重名 409，文件夹被别的项目占用 409 |
 | POST | `/api/v2/projects/bind` | `{project_id, path, role}` 追加工作区 |
+| POST | `/api/v2/workspaces/remove` | `{project_id, path}` → **只删绑定**：任务、日志、会话一条不动。删掉最后一个时返回 `remaining:0` 并说明"按目录认项目会失效" |
 | POST | `/api/v2/projects/import` | `{path, name?, dry_run?}` → `created` / `reused` / `would_create` / `needs_confirm`。同一目录导两次是同一个项目 |
 | POST | `/api/v2/projects/archive` · `/unarchive` | `{project_id}` → 改状态，记录一条不删；走廊默认不显示归档项目 |
 | POST | `/api/v2/projects/remove` | `{project_id, confirm:"DELETE"}` → 连任务/日志/会话一起删，不可撤销；没有 confirm 返回 400 |
