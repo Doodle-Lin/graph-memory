@@ -356,3 +356,14 @@ body.compact .grouplbl{margin:14px 0 6px}
 .btn { white-space: nowrap; }
 /* 项目页顶栏动作：放不下就整组换行，而不是把每个按钮压窄。 */
 .hacts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+/* 键盘焦点必须看得见：默认焦点环保留，统一成主题色。
+   搜索框自己关掉了 outline（`.search input{outline:0}`），用容器高亮补回来。 */
+:where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}

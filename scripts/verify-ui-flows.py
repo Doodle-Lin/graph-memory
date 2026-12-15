@@ -142,6 +142,48 @@ NARROW = r"""
          "F6 " + window.innerWidth + "px 下用的是" + (wantNarrow ? "顶栏" : "左侧栏") + "（rail=" + railShown + "，top=" + topShown + "）");
 """
 
+FOCUS = r"""
+      var p1 = await post("/api/v2/projects", { name: "焦点演练", workspaces: [] });
+      await post("/api/v2/tasks", { project_id: p1.id, title: "活", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await refresh(); location.hash = "#/"; await wait(1500);
+
+      // 1) 样式表里必须有明确的键盘焦点规则
+      function cssText() {
+        var out = "";
+        for (var i = 0; i < document.styleSheets.length; i++) {
+          try { var rs = document.styleSheets[i].cssRules; for (var j = 0; j < rs.length; j++) out += rs[j].cssText + "\n"; } catch (e) {}
+        }
+        return out;
+      }
+      var css = cssText();
+      ok(/:focus-visible\s*\{[^}]*outline:\s*2px/.test(css), "J1 样式表定义了 :focus-visible 焦点环");
+      ok(/\.search:focus-within/.test(css), "J2 搜索框关掉 outline 后有容器高亮兜底");
+
+      // 2) 行为验证：搜索框聚焦时，容器真的变了样（:focus-within 对程序化 focus 也生效）
+      var box = q(".search");
+      var before = getComputedStyle(box).borderColor + "|" + getComputedStyle(box).boxShadow;
+      q("#q").focus(); await wait(250);
+      var after = getComputedStyle(box).borderColor + "|" + getComputedStyle(box).boxShadow;
+      ok(before !== after, "J3 搜到焦点时容器有可见变化（" + before + " → " + after + "）");
+      q("#q").blur();
+
+      // 3) 不该有"只关不补"的地方：全表里把所有 outline:0 的选择器找出来，逐个看有没有 focus 规则
+      var killers = [];
+      (css.match(/[^{}]+\{[^{}]*outline:\s*0[^{}]*\}/g) || []).forEach(function (rule) {
+        var sel = rule.split("{")[0].trim();
+        if (/focus/.test(sel)) return;           // 规则本身就带 focus，不算"只关不补"
+        sel.split(",").forEach(function (part) { killers.push(part.trim()); });
+      });
+      var uncovered = killers.filter(function (part) {
+        var hasOwn = css.indexOf(part + ":focus") >= 0;
+        // 搜索框的特殊处理：输入框自己不画环，由外层容器 :focus-within 补
+        var hasWrapper = part.indexOf(".search input") === 0 && /\.search:focus-within/.test(css);
+        return !hasOwn && !hasWrapper;
+      });
+      ok(killers.length > 0 && uncovered.length === 0,
+         "J4 " + killers.length + " 处关掉 outline 的都有 focus 兜底" + (uncovered.length ? "（漏了：" + uncovered.join(" ; ") + "）" : ""));
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -152,6 +194,7 @@ SCENARIOS = [
     ("G 900px", NARROW.replace("__NARROW__", "true"), ("__WS_A__",), "900,1000"),
     ("H 1024px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1024,1000"),
     ("I 1180px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1180,1000"),
+    ("J 键盘焦点", FOCUS, None),
 ]
 
 
