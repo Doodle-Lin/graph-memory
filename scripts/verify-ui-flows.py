@@ -269,6 +269,58 @@ CONTRAST = r"""
       ok(low.length === 0, "L7 所有被检查的文字都 ≥ 4.5:1" + (low.length ? "（不达标：" + low.join("；") + "）" : ""));
 """
 
+CONTRAST2 = r"""
+      var p1 = await post("/api/v2/projects", { name: "对比度二", workspaces: [] });
+      var t1 = await post("/api/v2/tasks", { project_id: p1.id, title: "卡住的活", goal: "g", stage: "验证", state: "blocked", next_step: "等人", blockers: ["缺账号"] });
+      await post("/api/v2/log", { task_id: t1.id, summary: "今天记一条", actor: "human", state: "blocked", next_step: "等人", event_id: "ct2:1" });
+      await refresh(); await wait(800);
+
+      function pc(s) {
+        var m = String(s).match(/rgba?\(([^)]+)\)/);
+        if (!m) return null;
+        var p = m[1].split(",").map(Number);
+        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+      }
+      function lum(c) {
+        function f(v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+        return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+      }
+      function ratio(a, b) { var l1 = lum(a), l2 = lum(b); if (l1 < l2) { var t = l1; l1 = l2; l2 = t; } return (l1 + 0.05) / (l2 + 0.05); }
+      function bgOf(el) {
+        var n = el;
+        while (n && n !== document.documentElement) {
+          var c = pc(getComputedStyle(n).backgroundColor);
+          if (c && c.a > 0.9) return c;
+          n = n.parentElement;
+        }
+        var b = pc(getComputedStyle(document.body).backgroundColor);
+        return b && b.a > 0.9 ? b : { r: 255, g: 255, b: 255, a: 1 };
+      }
+      // 项目页的 id 只能在 JS 里拿到，不能用字面量（上一版就是这里写死了 PID，四条全跳过）
+      var proj = "#/p/" + p1.id;
+      var probes = [
+        ["#/", ".pline .k.danger", "走廊阻塞标签"],
+        ["#/", ".hbanner", "体检横幅文字"],
+        [proj, ".blocker", "阻塞行"],
+        [proj, ".chip.danger", "阻塞标记"],
+        ["#/report", ".md", "markdown 块"],
+        ["#/settings", ".gsec", "分组标题"],
+        ["#/settings", ".kv2 .k", "字段名"]
+      ];
+      var low = [], seen = 0;
+      for (var i = 0; i < probes.length; i++) {
+        location.hash = probes[i][0]; await wait(1700);
+        var el = q(probes[i][1]);
+        if (!el) { ok(true, "M" + (i + 1) + " " + probes[i][2] + "：这一页没有这个元素（跳过）"); continue; }
+        var fg = pc(getComputedStyle(el).color), bg = bgOf(el);
+        var r = ratio(fg, bg);
+        seen++;
+        if (r < 4.5) low.push(probes[i][2] + " " + r.toFixed(2));
+        ok(true, "M" + (i + 1) + " " + probes[i][2] + " 对比度 " + r.toFixed(2) + "（" + getComputedStyle(el).color + "）");
+      }
+      ok(low.length === 0, "M8 检查了 " + seen + " 处，全部 ≥ 4.5:1" + (low.length ? "（不达标：" + low.join("；") + "）" : ""));
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -282,6 +334,7 @@ SCENARIOS = [
     ("J 键盘焦点", FOCUS, None),
     ("K Tab 顺序", TABORDER, None),
     ("L 对比度", CONTRAST, None),
+    ("M 对比度·其它页", CONTRAST2, ("__WS_A__",)),
 ]
 
 
