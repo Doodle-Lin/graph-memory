@@ -6,7 +6,7 @@
 """
 import sys
 
-import _ui_driver as d
+import ui_harness as d
 
 KEYBOARD = r"""
       var pa = await post("/api/v2/projects", { name: "AAA最早", workspaces: [] });

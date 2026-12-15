@@ -62,6 +62,7 @@ graph-memory-cli task doctor
 ```powershell
 .\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
 .\scripts\rebuild.ps1                 # 重建三个二进制；被占用时它会告诉你谁占着
+.\scripts\clean-dev.ps1                # 列出可清理的临时目录与构建缓存，-Apply 才删
 ```
 
 单独跑：

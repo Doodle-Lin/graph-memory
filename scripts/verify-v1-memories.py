@@ -6,7 +6,7 @@ import json
 import sqlite3
 import sys
 
-import _ui_driver as d
+import ui_harness as d
 
 JS = r"""
       var p1 = await post("/api/v2/projects", { name: "远期项目", workspaces: [] });
