@@ -307,18 +307,25 @@ CONTRAST2 = r"""
         ["#/settings", ".gsec", "分组标题"],
         ["#/settings", ".kv2 .k", "字段名"]
       ];
-      var low = [], seen = 0;
+      var low = [], seen = 0, missing = [];
       for (var i = 0; i < probes.length; i++) {
         location.hash = probes[i][0]; await wait(1700);
         var el = q(probes[i][1]);
-        if (!el) { ok(true, "M" + (i + 1) + " " + probes[i][2] + "：这一页没有这个元素（跳过）"); continue; }
+        // 找不到元素默认算失败：元素被删或类名被改时，检查不该安静地继续绿。
+        // 真要允许缺失，必须在探针里显式标 optional。
+        if (!el) {
+          if (probes[i][3] === true) { ok(true, "M" + (i + 1) + " " + probes[i][2] + "（可选，缺失）"); continue; }
+          missing.push(probes[i][1] + " @ " + probes[i][0]);
+          ok(false, "M" + (i + 1) + " 找不到 " + probes[i][1] + "（" + probes[i][2] + "）");
+          continue;
+        }
         var fg = pc(getComputedStyle(el).color), bg = bgOf(el);
         var r = ratio(fg, bg);
         seen++;
         if (r < 4.5) low.push(probes[i][2] + " " + r.toFixed(2));
         ok(true, "M" + (i + 1) + " " + probes[i][2] + " 对比度 " + r.toFixed(2) + "（" + getComputedStyle(el).color + "）");
       }
-      ok(low.length === 0, "M8 检查了 " + seen + " 处，全部 ≥ 4.5:1" + (low.length ? "（不达标：" + low.join("；") + "）" : ""));
+      ok(low.length === 0, "M8 检查了 " + seen + " 处，全部 ≥ 4.5:1" + (low.length ? "（不达标：" + low.join("；") + "）" : "") + (missing.length ? "（缺元素：" + missing.join("；") + "）" : ""));
 """
 
 SCENARIOS = [
