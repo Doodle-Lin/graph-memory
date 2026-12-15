@@ -7,17 +7,34 @@
 
 干完一段有意义的工作，调 **`task_log`** 写一条：**一句事实 + 一个状态 + 一句下一步**。不要攒到最后一次写，也不要一次写一串。
 
-## 四个动作对应四个工具
+## 五个工具
 
 | 什么时候 | 调什么 | 关键参数 |
 | --- | --- | --- |
 | 开工前 | `task_resolve` | `cwd`（当前目录）；不填用进程 cwd |
+| 不知道该写哪条 | `task_list` | `project_id`；`include_done` 才返回已完成/已放弃 |
 | 干完一段 | `task_log` | `task_id`、`summary`、`state`、`next_step`（阻塞时 `blockers`） |
-| 发现新工作 | `task_set` | `project_id`、`title`、`goal`（必填） |
+| 发现新工作 | `task_set` | `project_id`、`title`、`goal`（必填）；改已有任务要带 `expected_version` |
 | 写日报/周报 | `work_report` | `from`、`to`（YYYY-MM-DD，含当天） |
 
 `task_resolve` 返回项目名、项目 id、工作区路径，以及**正在进行的任务**（含每条的下一步、阻塞、完成条件进度）。
-拿不到项目时会明确说 `no_match`——**不要猜 project_id，也不要自己造一个**。
+
+## 状态只有五个
+
+| state | 意思 |
+| --- | --- |
+| `todo` | 定了要做，还没开始 |
+| `doing` | 正在做（默认写这个） |
+| `blocked` | 卡住了，必须写 `blockers` |
+| `done` | 做完了，必须先把 `done_criteria` 全部勾上 |
+| `abandoned` | 不做了（可恢复；人可以在界面上点「恢复这项任务」） |
+
+没有 `in_progress`、`finished`、`paused` 这类词——写了会被服务端拒绝。
+
+## 工具会主动提醒你两件事
+
+1. **没匹配到项目**：`task_resolve` 会说 `no_match`，并给出两条把它变成项目的做法（界面导入 / `graph-memory-cli task import --path <目录>`）。**不要猜 project_id，也不要自己造一个**；要么按提示让用户建，要么停下。
+2. **历史有缺口**：它还会说"这个项目有 N 次会话改了工作区却没写记录"。那不是让你去解释历史，而是提示：**这次写回时把缺口补上**——写一条能说清那段时间做了什么 / 或明确"没有可写的进展"的日志，补过之后这条提醒就不再出现。
 
 ## 「记录项目状态」固定话术
 
