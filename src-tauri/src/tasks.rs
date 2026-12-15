@@ -1725,15 +1725,23 @@ impl TaskStore {
         let mut wanted: Vec<(String, String, String)> = Vec::new(); // (event_id, at, summary)
         let mut skipped = 0;
         let mut memories = 0;
+        let mut retracted = 0;
         for (id, raw) in &rows {
             let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
-            let date = v["date"].as_str().unwrap_or("").trim();
-            let offset = v["utc_offset"].as_str().unwrap_or("+00:00");
-            let outcome = v["outcome"].as_str().unwrap_or("").trim();
-            // v1 的库里混着两种东西：每日记录（有 date+outcome）与"记忆"（title+content）。
-            // 记忆不属于这次迁移——它们留在 v1，这里只如实计数，不假装迁了。
-            if date.is_empty() && v["title"].is_string() {
+            // v1 的每日记录**嵌在 body.work_log 里**（也有少数直接放在顶层）。
+            // 只看顶层会把 121 条每日记录误判成"记忆"——这一步曾经错过一次。
+            let wl = if v["work_log"].is_object() { v["work_log"].clone() } else { v.clone() };
+            let date = wl["date"].as_str().unwrap_or("").trim();
+            let offset = wl["utc_offset"].as_str().unwrap_or("+00:00");
+            let outcome = wl["outcome"].as_str().unwrap_or("").trim();
+
+            if date.is_empty() {
                 memories += 1;
+                continue;
+            }
+            // v1 自己标了撤回的记录不迁：把人家撤回的话搬进新库，等于替它继续主张。
+            if !v["retracted_at"].is_null() {
+                retracted += 1;
                 continue;
             }
             if !looks_like_day(date) || outcome.is_empty() {
@@ -1764,7 +1772,7 @@ impl TaskStore {
         let result = json!({
             "project_id": project_id, "matched": true,
             "total": rows.len(), "skipped": skipped, "already": already, "imported": fresh.len(),
-            "memories_not_migrated": memories, "daily_records": wanted.len()
+            "memories_not_migrated": memories, "retracted": retracted, "daily_records": wanted.len()
         });
         if dry {
             return Ok(result);
@@ -1800,7 +1808,7 @@ impl TaskStore {
                 Ok(json!({
                     "project_id": project_id, "matched": true, "total": rows.len(),
                     "skipped": skipped, "already": already, "imported": n, "task_id": task_id,
-                    "memories_not_migrated": memories, "daily_records": wanted.len()
+                    "memories_not_migrated": memories, "retracted": retracted, "daily_records": wanted.len()
                 }))
             }
             Err(e) => {
@@ -3831,9 +3839,13 @@ mod tests {
             )
             .unwrap();
             for (id, body) in [
-                ("m1", json!({"date":"2026-03-04","utc_offset":"+08:00","status":"in_progress","outcome":"写完 DDL"}).to_string()),
-                ("m2", json!({"date":"2026-03-05","utc_offset":"+08:00","status":"blocked","outcome":"复现崩溃"}).to_string()),
+                // 真实 v1 的形状：每日记录嵌在 work_log 里
+                ("m1", json!({"title":"t1","content":"c1","work_log":{"date":"2026-03-04","utc_offset":"+08:00","status":"in_progress","outcome":"写完 DDL"}}).to_string()),
+                ("m2", json!({"title":"t2","content":"c2","work_log":{"date":"2026-03-05","utc_offset":"+08:00","status":"blocked","outcome":"复现崩溃"}}).to_string()),
+                // 没有工作日志的记忆：不迁
                 ("m3", json!({"title":"一条记忆","content":"不是每日记录"}).to_string()),
+                // v1 自己标了撤回：不迁
+                ("m4", json!({"title":"t4","content":"c4","retracted_at":"2026-04-01T00:00:00Z","work_log":{"date":"2026-03-06","utc_offset":"+08:00","status":"completed","outcome":"这条被撤回了"}}).to_string()),
             ] {
                 v1.execute(
                     "INSERT INTO work_memories VALUES(?,'project','vp1',?)",
@@ -3851,6 +3863,7 @@ mod tests {
             .unwrap();
         assert_eq!(dry["daily_records"], 2);
         assert_eq!(dry["memories_not_migrated"], 1, "记忆不该被当成每日记录");
+        assert_eq!(dry["retracted"], 1, "v1 撤回的不迁");
         assert_eq!(dry["imported"], 2);
         assert_eq!(
             s.route("POST", "/api/v2/tasks/list", json!({})).unwrap()["tasks"].as_array().unwrap().len(),

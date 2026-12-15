@@ -740,6 +740,7 @@ fn task_import_logs(args: &[String]) -> Result<i32, (i32, String)> {
     let already = res["already"].as_i64().unwrap_or(0);
     let imported = res["imported"].as_i64().unwrap_or(0);
     let memories = res["memories_not_migrated"].as_i64().unwrap_or(0);
+    let retracted = res["retracted"].as_i64().unwrap_or(0);
     let daily = res["daily_records"].as_i64().unwrap_or(0);
     if daily == 0 {
         println!("v1 里共 {total} 条记录，但**没有一条是每日记录**（带 date + outcome 的那种）。");
@@ -750,15 +751,15 @@ fn task_import_logs(args: &[String]) -> Result<i32, (i32, String)> {
         return Ok(0);
     }
     if dry {
-        println!("v1 里共 {total} 条记录：每日记录 {daily} 条，可导入 {imported}，此前已导入 {already}，跳过 {skipped}（缺日期或没有正文）。");
+        println!("v1 里共 {total} 条记录：每日记录 {daily} 条，可导入 {imported}，此前已导入 {already}，跳过 {skipped}，v1 已撤回 {retracted}（不迁）。");
         if memories > 0 {
             println!("另有 {memories} 条「记忆」不在迁移范围（留在 v1）。");
         }
         println!("预览没有写入任何东西。确认后去掉 --dry-run。");
     } else if imported == 0 {
-        println!("没有新记录可导入（每日记录 {daily} 条，此前已导入 {already}，跳过 {skipped}）。");
+        println!("没有新记录可导入（每日记录 {daily} 条，此前已导入 {already}，跳过 {skipped}，撤回 {retracted}）。");
     } else {
-        println!("已导入 {imported} 条（此前已导入 {already}，跳过 {skipped}）。");
+        println!("已导入 {imported} 条（此前已导入 {already}，跳过 {skipped}，v1 已撤回 {retracted} 条没有迁）。");
         println!("它们挂在「v1 历史记录（迁移）」这个任务下，状态是完成——那些记录代表已经发生的事，不该出现在「在跑」里。");
     }
     Ok(0)
