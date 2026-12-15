@@ -223,6 +223,52 @@ TABORDER = r"""
       ok(true, "前 8 站：" + focusable.slice(0, 8).map(label).join(" → "));
 """
 
+CONTRAST = r"""
+      var p1 = await post("/api/v2/projects", { name: "对比度演练", workspaces: [] });
+      await post("/api/v2/tasks", { project_id: p1.id, title: "活", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await refresh(); location.hash = "#/"; await wait(1500);
+
+      function pc(s) {
+        var m = String(s).match(/rgba?\(([^)]+)\)/);
+        if (!m) return null;
+        var p = m[1].split(",").map(Number);
+        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+      }
+      function lum(c) {
+        function f(v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+        return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+      }
+      function ratio(a, b) {
+        var l1 = lum(a), l2 = lum(b);
+        if (l1 < l2) { var t = l1; l1 = l2; l2 = t; }
+        return (l1 + 0.05) / (l2 + 0.05);
+      }
+      function bgOf(el) {
+        var n = el;
+        while (n && n !== document.documentElement) {
+          var c = pc(getComputedStyle(n).backgroundColor);
+          if (c && c.a > 0.9) return c;
+          n = n.parentElement;
+        }
+        var b = pc(getComputedStyle(document.body).backgroundColor);
+        return b && b.a > 0.9 ? b : { r: 255, g: 255, b: 255, a: 1 };
+      }
+      // 正文小字按 WCAG AA 要求 4.5:1。次要说明也是 11px 小字，同样按 4.5 判。
+      var probes = [
+        [".pname", "项目名"], [".pline .v", "行内正文"], [".pline .k", "行内标签"],
+        [".pstage", "项目阶段"], [".nav a", "导航"], [".railfoot", "左下角提示"]
+      ];
+      var low = [];
+      for (var i = 0; i < probes.length; i++) {
+        var el = q(probes[i][0]);
+        if (!el) { ok(false, "L 找不到元素：" + probes[i][0]); continue; }
+        var r = ratio(pc(getComputedStyle(el).color), bgOf(el));
+        if (r < 4.5) low.push(probes[i][1] + " " + r.toFixed(2));
+        ok(true, "L" + (i + 1) + " " + probes[i][1] + " 对比度 " + r.toFixed(2));
+      }
+      ok(low.length === 0, "L7 所有被检查的文字都 ≥ 4.5:1" + (low.length ? "（不达标：" + low.join("；") + "）" : ""));
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -235,6 +281,7 @@ SCENARIOS = [
     ("I 1180px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1180,1000"),
     ("J 键盘焦点", FOCUS, None),
     ("K Tab 顺序", TABORDER, None),
+    ("L 对比度", CONTRAST, None),
 ]
 
 
