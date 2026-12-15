@@ -68,14 +68,16 @@ graph-memory-cli task doctor
 单独跑：
 
 ```powershell
-python scripts/verify-task-mcp.py     # MCP 五个工具（真走 stdio），21 项
-python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层），49 项
-python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底，12 项
-python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入，22 项
-python scripts/verify-v1-memories.py  # v1 记忆卡只读展示，13 项
+python scripts/verify-task-mcp.py     # MCP 五个工具（真走 stdio）
+python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
+python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
+python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
+python scripts/verify-v1-memories.py  # v1 记忆卡只读展示
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
 python scripts/check-repo.py          # 依赖都已入库 + 没有写死本机路径（防止"本地能跑、别人不能跑"）
 ```
+
+各脚本的断言条数每轮都会变，**以它自己打印的 `N/N 通过` 为准**——文档里不写死会漂的数字。
 
 `-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天。
 

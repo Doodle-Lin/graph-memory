@@ -112,7 +112,7 @@ GM_ACTOR = "codex"
 
 ## 6. 不依赖模型自觉的兜底
 
-**命令本身已验证**（`verify-task-mcp.py` 里有 3 项断言覆盖）：`graph-memory-cli task log` 能写入、`task ls` 读得回来、写入只落一条。
+**命令本身已验证**（`verify-task-mcp.py` 覆盖）：`graph-memory-cli task log` 能写入、`task ls` 读得回来、写入只落一条。
 
 兜底不是"替模型写日志"，而是**让"没写"这件事可被发现**：
 
@@ -175,7 +175,7 @@ GM_ACTOR = "codex"
 ## 7. 复验清单
 
 ```powershell
-python scripts/verify-task-mcp.py        # 协议层 + 落库：18 项断言
+python scripts/verify-task-mcp.py        # 协议层 + 落库
 ```
 
 宿主层（需要人工各跑一次）：
