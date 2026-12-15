@@ -147,6 +147,21 @@ fn parse_json_column(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!([]))
 }
 
+/// 给人看的路径：去掉 Windows 的 `\\?\` 扩展前缀。
+fn tidy_path(p: &Path) -> String {
+    p.to_string_lossy().trim_start_matches("\\\\?\\").to_string()
+}
+
+/// 两个路径是不是同一个目录：忽略大小写、`\\?\` 前缀和斜杠方向。
+/// Windows 上同一个目录有太多写法，直接比字符串会假报警。
+fn same_dir(a: &Path, b: &Path) -> bool {
+    fn norm(p: &Path) -> String {
+        let s = p.to_string_lossy().replace('/', "\\").to_lowercase();
+        s.trim_start_matches("\\\\?\\").trim_end_matches('\\').to_string()
+    }
+    norm(a) == norm(b)
+}
+
 /// v1 的日期是严格的 `YYYY-MM-DD`。只做形状检查：迁移时不该因为日历争议拒收记录。
 fn looks_like_day(s: &str) -> bool {
     s.len() == 10
@@ -1261,6 +1276,34 @@ impl TaskStore {
     /// 只有 fail 会让人用不成；warn 影响的是"看不看得见"，不是能不能用。
     fn doctor(&self) -> TResult<Value> {
         let mut checks: Vec<Value> = Vec::new();
+
+        // 数据目录：界面、MCP、CLI 必须是同一个库，否则界面看一个、AI 写另一个。
+        // 这条检查就是为那类"两边都对，但互相看不见"的问题准备的。
+        match crate::service_discovery::default_managed_dir() {
+            Some(def) => {
+                let mine = self.path.parent().map(|p| p.to_path_buf());
+                match mine {
+                    Some(mine) if same_dir(&mine, &def) => checks.push(json!({
+                        "key": "data_dir", "level": "ok", "label": "数据目录",
+                        "detail": format!("用的是默认库 {}", tidy_path(&def)),
+                        "fix": Value::Null
+                    })),
+                    Some(mine) => checks.push(json!({
+                        "key": "data_dir", "level": "warn", "label": "数据目录",
+                        "detail": format!("服务用的是 {}，启动器 / MCP 的默认是 {}", tidy_path(&mine), tidy_path(&def)),
+                        "fix": "用自定义目录时两边都要指过去：启动器加 -DataDir，MCP / CLI 设 GM_SERVICE_DIR；否则界面和 AI 会各写各的"
+                    })),
+                    None => checks.push(json!({
+                        "key": "data_dir", "level": "warn", "label": "数据目录",
+                        "detail": "这个库没有对应的目录，无法和默认值比较", "fix": Value::Null
+                    })),
+                }
+            }
+            None => checks.push(json!({
+                "key": "data_dir", "level": "warn", "label": "数据目录",
+                "detail": "取不到 LOCALAPPDATA，无法比较默认目录", "fix": Value::Null
+            })),
+        }
 
         // 任务库
         let projects: i64 = self.db.query_row("SELECT COUNT(*) FROM t2_projects", [], |r| r.get(0))?;
@@ -3895,6 +3938,32 @@ mod tests {
             .route("POST", "/api/v2/projects/rename", json!({"project_id": a, "name": "   "}))
             .unwrap_err();
         assert_eq!(blank.0, 400);
+    }
+
+    #[test]
+    fn same_dir_sees_through_windows_path_spellings() {
+        assert!(same_dir(Path::new(r"\\?\C:\Users\x\GraphMemory\workspace-v1"), Path::new("c:/users/x/graphmemory/workspace-v1/")));
+        assert!(!same_dir(Path::new(r"C:\a\one"), Path::new(r"C:\a\two")));
+    }
+
+    #[test]
+    fn the_doctor_flags_a_data_directory_that_is_not_the_default_one() {
+        let dir = std::env::temp_dir().join(format!("gm-datadir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = TaskStore::open(&dir.join("tasks-v2.db")).unwrap();
+        let doc = s.route("GET", "/api/v2/doctor", json!({})).unwrap();
+        let check = doc["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == "data_dir")
+            .cloned()
+            .expect("体检里要有一条数据目录检查");
+        assert_eq!(check["level"], "warn", "临时目录不是默认库，应当提醒");
+        let detail = check["detail"].as_str().unwrap_or("");
+        assert!(detail.contains("启动器"), "要说清两边分别是什么：{detail}");
+        assert!(check["fix"].as_str().unwrap_or("").contains("GM_SERVICE_DIR"), "要给出怎么对齐");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub fn api_base() -> String {
 }
 
 /// The managed library this machine installs by default.
-fn default_managed_dir() -> Option<std::path::PathBuf> {
+pub fn default_managed_dir() -> Option<std::path::PathBuf> {
     let local = std::env::var("LOCALAPPDATA").ok()?;
     Some(std::path::PathBuf::from(local).join("GraphMemory").join("workspace-v1"))
 }
