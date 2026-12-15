@@ -28,6 +28,7 @@
 | POST | `/api/v2/projects` | `{name, workspaces:[{path, role}]}`；重名 409，文件夹被别的项目占用 409 |
 | POST | `/api/v2/projects/bind` | `{project_id, path, role}` 追加工作区 |
 | POST | `/api/v2/workspaces/remove` | `{project_id, path}` → **只删绑定**：任务、日志、会话一条不动。删掉最后一个时返回 `remaining:0` 并说明"按目录认项目会失效" |
+| POST | `/api/v2/v1/memories` | `{project_id}` → **只读**列出 v1 里同名项目的记忆（title/content/source/conditions/created_at），按时间倒序；`retracted_at` 非空的**不返回**，只在 `retracted` 里计数。同名多个 v1 项目时 `matched:false` 并说明不替你选 |
 | POST | `/api/v2/import/v1-logs` | `{project_id, dry_run?}` → 把 v1 的**每日记录**迁进 v2，挂在「v1 历史记录（迁移）」这个 `done` 任务下。注意 v1 的每日记录**嵌在 `body.work_log` 里**（`date`/`utc_offset`/`outcome`），也有少数放在顶层——两种都认。`at` = 当天 12:00 + 记录自己的偏移，摘要前置 `〔v1·仅日期〕`，actor 固定 `v1-migration`，`event_id=v1:<id>` 保证幂等。**`retracted_at` 非空的记录不迁**，只计数；纯记忆（无 `work_log`）也不迁 |
 | POST | `/api/v2/projects/import` | `{path, name?, dry_run?}` → `created` / `reused` / `would_create` / `needs_confirm`。同一目录导两次是同一个项目 |
 | POST | `/api/v2/projects/archive` · `/unarchive` | `{project_id}` → 改状态，记录一条不删；走廊默认不显示归档项目 |

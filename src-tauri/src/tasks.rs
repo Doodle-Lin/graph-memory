@@ -378,6 +378,7 @@ impl TaskStore {
             ("POST", "/api/v2/projects/unarchive") => self.set_project_status(body, "active"),
             ("POST", "/api/v2/projects/remove") => self.remove_project(body),
             ("POST", "/api/v2/import/v1-logs") => self.import_v1_logs(body),
+            ("POST", "/api/v2/v1/memories") => self.v1_memories(body),
             ("GET", "/api/v2/backup") => self.backup_export(),
             ("POST", "/api/v2/backup/restore") => self.backup_restore(body),
             ("POST", "/api/v2/project/export") => self.export_doc(body),
@@ -1678,6 +1679,80 @@ impl TaskStore {
 
     /// 解绑一个工作区。**只删绑定**：任务、日志、会话一条都不动——绑错了不该连记录一起丢。
     /// 删掉最后一个时照实说"按目录认项目会失效"，不阻止，因为那可能是他想要的结果。
+    /// v1 里的「记忆」：只读展示，不搬进 v2、不可编辑。
+    /// 只按项目名匹配（和导入器同一套规则：同名多个就拒绝，不猜）。
+    fn v1_memories(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        self.project_exists(&project_id)?;
+        let name: String = self
+            .db
+            .query_row("SELECT name FROM t2_projects WHERE id=?", [&project_id], |r| r.get(0))?;
+        let v1_path = self.path.parent().map(|d| d.join("work-memory.db")).unwrap_or_default();
+        if !v1_path.is_file() {
+            return Ok(json!({"matched": false, "reason": "没有 v1 库", "items": [], "retracted": 0}));
+        }
+        let v1 = Connection::open_with_flags(&v1_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut v1_ids: Vec<String> = Vec::new();
+        {
+            let mut st = v1.prepare("SELECT id FROM work_projects WHERE name=?")?;
+            let mut it = st.query_map([&name], |r| r.get::<_, String>(0))?;
+            while let Some(row) = it.next() {
+                v1_ids.push(row?);
+            }
+        }
+        if v1_ids.len() != 1 {
+            return Ok(json!({
+                "matched": false,
+                "reason": if v1_ids.is_empty() {
+                    format!("v1 里没有叫「{name}」的项目")
+                } else {
+                    format!("v1 里有 {} 个叫「{name}」的项目，不替你选", v1_ids.len())
+                },
+                "items": [], "retracted": 0
+            }));
+        }
+
+        let mut rows: Vec<(String, String)> = Vec::new();
+        {
+            let mut st = v1.prepare("SELECT id, body FROM work_memories WHERE project_id=?")?;
+            let mut it = st.query_map([&v1_ids[0]], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            while let Some(row) = it.next() {
+                rows.push(row?);
+            }
+        }
+
+        let mut items: Vec<Value> = Vec::new();
+        let mut retracted = 0;
+        for (_, raw) in &rows {
+            let v: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+            let title = v["title"].as_str().unwrap_or("").trim();
+            let content = v["content"].as_str().unwrap_or("").trim();
+            if title.is_empty() && content.is_empty() {
+                continue;
+            }
+            let is_retracted = !v["retracted_at"].is_null();
+            if is_retracted {
+                retracted += 1;
+                continue; // 撤回的不摆出来，只报数量
+            }
+            items.push(json!({
+                "title": title,
+                "content": content,
+                "source": v["source"].as_str().unwrap_or(""),
+                "conditions": v["conditions"].as_str().unwrap_or(""),
+                "created_at": v["created_at"].as_str().unwrap_or(""),
+                "kind": v["kind"].as_str().unwrap_or(""),
+            }));
+        }
+        items.sort_by(|a, b| {
+            b["created_at"].as_str().unwrap_or("").cmp(a["created_at"].as_str().unwrap_or(""))
+        });
+        Ok(json!({
+            "matched": true, "items": items,
+            "total": items.len() + retracted, "retracted": retracted
+        }))
+    }
+
     /// 迁移 v1 的 `work_log`：一条记录 = 一天一段，**只有日期没有时刻**。
     /// 所以 `at` 存当天 12:00（用记录自己的时区偏移），摘要前面标 `〔v1·仅日期〕`——
     /// 与其编一个体面的时刻，不如说清"只知道是哪天"。

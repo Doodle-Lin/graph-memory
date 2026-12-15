@@ -663,8 +663,11 @@ async function viewProject(pid, tid) {
   if (!p) { location.hash = "#/"; return; }
   // 接入/文档是否已经做过：读磁盘现状，让引导卡别一直劝人做已经做过的事。
   let adoptState = null;
+  let V1M = null;
   if (LIVE.on) {
     try { adoptState = await api("/api/v2/projects/adoption", { project_id: p.id }); } catch (e) { adoptState = null; }
+    // v1 的记忆：只读展示，不搬进 v2。取不到就不显示这张卡。
+    try { V1M = await api("/api/v2/v1/memories", { project_id: p.id }); } catch (e) { V1M = null; }
   }
   const tasks = p.tasks;
   const task = tasks.find(t => t.id === tid) || tasks[0];
@@ -779,6 +782,19 @@ async function viewProject(pid, tid) {
           </div>
         </div>`;
         })()}
+        ${V1M && V1M.matched && (V1M.items || []).length ? `<div class="panel">
+          <h3>v1 时期的记忆 · ${V1M.items.length}</h3>
+          <div class="sbody">
+            <details class="v1m"><summary>展开看（只读，来自旧库 work-memory.db）</summary>
+              ${V1M.items.map(m => `<div class="v1item">
+                <b>${esc(m.title || "（无标题）")}</b>
+                <div class="v1body">${esc((m.content || "").slice(0, 500))}${(m.content || "").length > 500 ? "…" : ""}</div>
+                <div class="v1meta">${esc((m.created_at || "").slice(0, 10))} · v1 记忆${m.source ? " · 来源：" + esc(m.source.slice(0, 60)) : ""}</div>
+              </div>`).join("")}
+              ${V1M.retracted ? `<div class="v1meta">另有 ${V1M.retracted} 条在 v1 里已被撤回，不展示</div>` : ""}
+            </details>
+          </div>
+        </div>` : ""}
       </aside>
     </div>`;
   $("#view").innerHTML = html;
