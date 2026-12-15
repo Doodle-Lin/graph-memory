@@ -908,7 +908,8 @@ async function viewProject(pid, tid) {
       }
     });
   };
-  // 空项目页的三步引导：按钮直接接现有动作，不发明第二套流程。  const fa = $("#firstAdopt");
+  // 空项目页的三步引导：按钮直接接现有动作，不发明第二套流程。
+  const fa = $("#firstAdopt");
   if (fa) fa.onclick = () => openAdopt(p);
   const ft = $("#firstTask");
   if (ft) ft.onclick = () => { if (nt) nt.click(); };
@@ -1859,6 +1860,8 @@ function showAdoptPreview(p, res) {
     go.disabled = true;
     try {
       const written = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin });
+      // 先刷新背后的页面：不然关掉这个结果弹窗，卡片还在劝你「接入」。
+      await refresh();
       showAdoptResult(p, written);
     } catch (e) {
       go.disabled = false;
@@ -1905,6 +1908,8 @@ async function runUnadopt(p) {
   if (btn) btn.disabled = true;
   try {
     const res = await api("/api/v2/projects/unadopt", { project_id: p.id });
+    // 撤销之后同样要先刷新背后那页：卡片上的「已完成」标记必须跟着消失。
+    await refresh();
     const acts = res.actions || [];
     if (!acts.length) {
       closeModal();
