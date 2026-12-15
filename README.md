@@ -74,6 +74,7 @@ python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底�
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入，22 项
 python scripts/verify-v1-memories.py  # v1 记忆卡只读展示，13 项
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
+python scripts/check-repo.py          # 脚本依赖的本地模块都在版本库里（防止"本地能跑、别人不能跑"）
 ```
 
 `-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天。

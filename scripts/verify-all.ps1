@@ -121,6 +121,9 @@ if (-not $SkipDocs) {
   Run-Step "check-docs" "文档表格 / 链接 / 围栏" {
     & $py (Join-Path $PSScriptRoot "check-docs.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
   }
+  Run-Step "check-repo" "脚本依赖的本地模块都在版本库里" {
+    & $py (Join-Path $PSScriptRoot "check-repo.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
+  }
 }
 
 Pop-Location
