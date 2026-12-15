@@ -724,12 +724,18 @@ async function viewProject(pid, tid) {
             </div>` : ""}
           </div>
         </div>
-        <div class="panel">
+        ${(() => {
+          // 有经验才显示这张卡。v2 目前没有"经验"这个物件，NOTES 只在演示数据里有；
+          // 摆一张永远说"没有相关经验"的卡，比根本没有这张卡更糟。
+          const mine = NOTES.filter(n => n.project === p.id);
+          if (!mine.length) return "";
+          return `<div class="panel">
           <h3>相关记录 · 经验</h3>
           <div class="sbody">
-            ${NOTES.filter(n=>n.project===p.id).map(n=>`<div class="recall"><b>${esc(n.text)}</b><em>${fmt(n.at)} · 个人经验</em></div>`).join("") || `<div style="font-size:12px;color:var(--ink3)">没有相关经验。经验只在真的复用时才有用，不主动堆。</div>`}
+            ${mine.map(n => `<div class="recall"><b>${esc(n.text)}</b><em>${fmt(n.at)} · 个人经验</em></div>`).join("")}
           </div>
-        </div>
+        </div>`;
+        })()}
       </aside>
     </div>`;
   $("#view").innerHTML = html;
