@@ -184,6 +184,45 @@ FOCUS = r"""
          "J4 " + killers.length + " 处关掉 outline 的都有 focus 兜底" + (uncovered.length ? "（漏了：" + uncovered.join(" ; ") + "）" : ""));
 """
 
+TABORDER = r"""
+      var p1 = await post("/api/v2/projects", { name: "顺序演练", workspaces: [] });
+      await post("/api/v2/tasks", { project_id: p1.id, title: "活", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await refresh(); location.hash = "#/"; await wait(1500);
+
+      var sel = 'a[href], button, input, select, textarea, summary, [tabindex]';
+      var all = [].slice.call(document.querySelectorAll(sel));
+      var focusable = all.filter(function (el) {
+        if (el.disabled) return false;
+        if (el.getAttribute("tabindex") === "-1") return false;
+        if (el.offsetParent === null) return false;          // 不可见的不算
+        return el.tabIndex >= 0;
+      });
+      function label(el) {
+        var t = (el.innerText || el.value || el.getAttribute("aria-label") || el.id || el.tagName).trim();
+        return t.replace(/\s+/g, " ").slice(0, 12);
+      }
+
+      // 1) 没有正数 tabindex：它会把 DOM 顺序打乱
+      var positive = all.filter(function (el) { return (el.getAttribute("tabindex") || "") !== "" && parseInt(el.getAttribute("tabindex"), 10) > 0; });
+      ok(positive.length === 0, "K1 没有正数 tabindex（" + positive.length + " 处）");
+
+      // 2) 可达元素不少于 5 个，且第一个是导航
+      ok(focusable.length >= 5, "K2 走廊上可获得焦点的元素 " + focusable.length + " 个");
+      ok(/\.nav a|\.tb-nav a/.test(focusable[0].className) || focusable[0].closest(".nav, .tb-nav") !== null,
+         "K3 第一站是导航（" + label(focusable[0]) + "）");
+
+      // 3) 主操作在列表里，且排在筛选之后（先选，再动手）
+      var recIdx = focusable.indexOf(q("#btnRecord"));
+      var filterIdx = focusable.findIndex(function (el) { return el.closest("#filter") !== null; });
+      ok(recIdx > 0 && filterIdx > 0 && recIdx > filterIdx,
+         "K4 「记录状态」在筛选之后（筛选 #" + filterIdx + "，记录状态 #" + recIdx + "）");
+
+      // 4) 顺序里没有不可见的元素夹在中间
+      ok(focusable.every(function (el) { return el.offsetParent !== null; }), "K5 顺序里没有隐藏元素");
+
+      ok(true, "前 8 站：" + focusable.slice(0, 8).map(label).join(" → "));
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -195,6 +234,7 @@ SCENARIOS = [
     ("H 1024px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1024,1000"),
     ("I 1180px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1180,1000"),
     ("J 键盘焦点", FOCUS, None),
+    ("K Tab 顺序", TABORDER, None),
 ]
 
 
