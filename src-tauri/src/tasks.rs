@@ -1362,7 +1362,7 @@ impl TaskStore {
             json!({
                 "key": "adoption", "level": "warn", "label": "项目接入",
                 "detail": format!("{} 个有工作区的项目，没有一个接入过（AI 不会主动写回）", with_ws.len()),
-                "fix": "项目页点「接入」，先看预览再确认"
+                "fix": "一次做完：graph-memory-cli task adopt --all --dry-run（先看预览），确认后去掉 --dry-run；只想接一个就在那个项目页点「接入」。"
             })
         } else {
             json!({

@@ -70,8 +70,10 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
   task ls [--project <id>] [--state <state>] [--json]
 
   task adopt --project <id> [--dry-run]
+  task adopt --all [--dry-run]
       把接入文件落到项目的每个工作区：AGENTS.md / CLAUDE.md 追加带标记的一段（已写过就跳过）、
       没有 .mcp.json 时新建（已存在则只打印需要手动合并的片段）。
+      --all 一次处理所有有工作区的项目（库里导入了一堆项目时用这个），--dry-run 只预览不写。
 
   task import --path <dir> [--name <name>] [--dry-run]
       从一个文件夹建项目（幂等）。同一文件夹再来一次是复用，不会造第二个；
@@ -1177,12 +1179,80 @@ fn task_import(args: &[String]) -> Result<i32, (i32, String)> {
     Ok(0)
 }
 
+/// adopt 的 status 翻译成中文，批量输出里读起来才不费劲。
+fn label_for_status(s: &str) -> String {
+    match s {
+        "created" => "将新建".to_string(),
+        "exists" => "已存在".to_string(),
+        "updated" => "将更新".to_string(),
+        "appended" => "将追加".to_string(),
+        "merged" => "需合并".to_string(),
+        "conflict" => "冲突".to_string(),
+        "skipped" => "跳过".to_string(),
+        _ => s.to_string(),
+    }
+}
+
 fn task_adopt(args: &[String]) -> Result<i32, (i32, String)> {
     if has(args, "--help") {
         print!("{TASK_HELP}");
         return Ok(0);
     }
-    let project = flag(args, "--project").ok_or((2, "task adopt needs --project".to_string()))?;
+    // 一次给所有有工作区的项目接入。真实库里有十几个导入进来的项目，
+    // 一个个点「接入」不现实——但这一步会往每个目录写文件，所以默认先预览。
+    if has(args, "--all") {
+        let base = managed_api_base().map_err(|e| (3, e))?;
+        let dry = has(args, "--dry-run");
+        let list = get_v2(&base, "/api/v2/projects")?
+            .get("projects")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut totals: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+        let mut done = 0;
+        let mut skipped = 0;
+        let mut failed = 0;
+        for p in &list {
+            let pid = field(p, "id");
+            let name = field(p, "name");
+            let has_ws = p["workspaces"].as_array().map(|w| !w.is_empty()).unwrap_or(false);
+            if !has_ws {
+                skipped += 1;
+                continue;
+            }
+            let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+            match post_v2(&base, "/api/v2/projects/adopt", json!({"project_id": pid, "api_url": base, "dry_run": dry})) {
+                Ok(res) => {
+                    for a in res["actions"].as_array().cloned().unwrap_or_default() {
+                        let st = field(&a, "status").to_string();
+                        *counts.entry(st.clone()).or_insert(0) += 1;
+                        *totals.entry(st).or_insert(0) += 1;
+                    }
+                    done += 1;
+                    let line = counts.iter().map(|(k, v)| format!("{}{}", label_for_status(k), v)).collect::<Vec<_>>().join(" · ");
+                    println!("  {name:<34} {line}");
+                }
+                Err((_, e)) => {
+                    failed += 1;
+                    println!("  {name:<34} 失败：{e}");
+                }
+            }
+        }
+        println!();
+        let summary = totals.iter().map(|(k, v)| format!("{}{}", label_for_status(k), v)).collect::<Vec<_>>().join("，");
+        if dry {
+            println!("预览：{done} 个有工作区的项目，{summary}（没有写入任何东西）");
+            println!("确认无误后去掉 --dry-run 再跑一次。{skipped} 个项目没有工作区，已跳过。");
+        } else {
+            println!("已处理 {done} 个有工作区的项目：{summary}；{skipped} 个项目没有工作区，已跳过。");
+        }
+        if failed > 0 {
+            println!("{failed} 个项目失败。");
+            return Ok(1);
+        }
+        return Ok(0);
+    }
+    let project = flag(args, "--project").ok_or((2, "task adopt needs --project or --all".to_string()))?;
     let base = managed_api_base().map_err(|e| (3, e))?;
     let mut body = json!({ "project_id": project, "api_url": base });
     if has(args, "--dry-run") {
