@@ -680,7 +680,7 @@ async function viewProject(pid, tid) {
           ${blockers(p).length ? `<span class="chip danger">阻塞 ${blockers(p).length}</span>` : ""}</h1>
         <div class="wsline">工作区 ${p.workspaces.map(w => `<code>${esc(w.path)}</code><span class="role">${w.role}</span>`).join('<span style="color:var(--line2)">·</span>')}</div>
       </div>
-      <div style="display:flex;gap:8px">
+      <div class="hacts">
         <button class="btn" id="btnAdopt" title="${adoptState && adoptState.adopted ? "已经接入：点开可以看现状或撤销" : "把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录"}">${adoptState && adoptState.adopted ? "接入 ✓" : "接入"}</button>
         <button class="btn" id="btnDoc" title="查看/生成 .task-center/status.md">文档</button>
         <button class="btn" id="btnArchive" title="${p.status === "archived" ? "让它回到走廊" : "从走廊收起，记录一条不删"}">${p.status === "archived" ? "取消归档" : "归档"}</button>

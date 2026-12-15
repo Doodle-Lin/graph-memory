@@ -100,7 +100,7 @@ def wrap(js_body: str) -> str:
     )
 
 
-def run(js_body, budget_ms: int = 40000, keep: bool = False, seed=None) -> tuple[list[str], str]:
+def run(js_body, budget_ms: int = 40000, keep: bool = False, seed=None, window_size: str = "1440,1000") -> tuple[list[str], str]:
     """跑一段 harness，返回 (断言行, 失败说明)。失败说明为空表示全部通过。
 
     js_body 可以是字符串，也可以是 callable：后者会收到 {"ws": 主工作区路径, "ws2": 第二个目录}，
@@ -145,7 +145,7 @@ def run(js_body, budget_ms: int = 40000, keep: bool = False, seed=None) -> tuple
         dump = subprocess.run(
             [
                 chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-crash-reporter",
-                f"--user-data-dir={work / 'chrome'}", "--window-size=1440,1000",
+                f"--user-data-dir={work / 'chrome'}", f"--window-size={window_size}",
                 f"--virtual-time-budget={budget_ms}", "--dump-dom", f"{base}/_ui-harness.html",
             ],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240,

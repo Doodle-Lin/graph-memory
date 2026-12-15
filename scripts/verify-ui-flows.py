@@ -113,18 +113,43 @@ BULK = r"""
       ok((await post("/api/v2/projects/adoption", { project_id: p4.id })).adopted === false, "E4 取消后确实没有接入");
 """
 
+NARROW = r"""
+      var p1 = await post("/api/v2/projects", { name: "登录页改造一个比较长的项目名字", workspaces: [{ path: "__WS_A__", role: "main" }] });
+      await post("/api/v2/projects", { name: "流水线部署", workspaces: [] });
+      await post("/api/v2/projects", { name: "没有任务的项目", workspaces: [] });
+      var t1 = await post("/api/v2/tasks", { project_id: p1.id, title: "把登录页换成新设计并接上错误态与埋点", goal: "减少首次登录放弃率", stage: "实现", state: "doing", next_step: "接上接口错误态" });
+      await post("/api/v2/log", { task_id: t1.id, summary: "骨架完成，等接口联调", actor: "human", state: "doing", event_id: "nw:1" });
+      function over() { var de = document.documentElement; return de.scrollWidth - window.innerWidth; }
+      // 先把新项目读进内存，否则跳过去会被 viewProject 弹回走廊——上一版就是这么假通过的
+      await refresh(); await wait(800);
+      var routes = [["#/", "走廊"], ["#/p/" + p1.id, "项目页"], ["#/report", "报告"], ["#/settings", "设置"]];
+      for (var i = 0; i < routes.length; i++) {
+        location.hash = routes[i][0]; await wait(2400);
+        ok(location.hash === routes[i][0], "F" + (i + 1) + " 确实停在「" + routes[i][1] + "」（" + location.hash + "）");
+        ok(over() <= 1, "F" + (i + 1) + "b " + routes[i][1] + " 无横向溢出（多出 " + over() + "px）");
+      }
+      // 顶栏按钮不能竖排：文字折行会让高度变成两倍以上
+      location.hash = "#/p/" + p1.id;
+      await until(function () { return document.querySelectorAll(".hacts .btn").length > 0; }, 10000);
+      var btns = [].slice.call(document.querySelectorAll(".hacts .btn"));
+      var wrapped = btns.filter(function (b) { return b.scrollHeight > b.clientHeight + 2; });
+      ok(btns.length >= 4 && wrapped.length === 0, "F5 顶栏 " + btns.length + " 个按钮文字都没有竖排（hash=" + location.hash + "，hacts=" + document.querySelectorAll(".hacts").length + "）");
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
     ("C 解绑工作区", UNBIND, ("__WS_A__", "__WS_B__")),
     ("D 报告的上周与不成立区间", REPORT, None),
     ("E 批量接入预览", BULK, ("__WS_A__",)),
+    ("F 窄窗口 720px", NARROW, ("__WS_A__",), "720,1000"),
 ]
 
 
 def main() -> int:
     all_lines, failures = [], 0
-    for name, js, needs in SCENARIOS:
+    for name, js, needs, *rest in SCENARIOS:
+        window_size = rest[0] if rest else "1440,1000"
         if needs:
             def builder(ctx, js=js):
                 out = js.replace("__WS_A__", ctx["ws"]).replace("__WS_B__", ctx["ws2"])
@@ -132,7 +157,7 @@ def main() -> int:
             body = builder
         else:
             body = js
-        lines, note = d.run(body, budget_ms=120000)
+        lines, note = d.run(body, budget_ms=120000, window_size=window_size)
         print(f"— {name}")
         if note:
             print("  FAIL  " + note)

@@ -351,3 +351,8 @@ body.compact .grouplbl{margin:14px 0 6px}
 
 /* 没写适用条件：标出来但不刺眼——这是个提示，不是错误。 */
 .v1nocond { display: inline-block; font-size: 11px; color: var(--ink3); border: 1px dashed var(--line2); border-radius: 5px; padding: 0 6px; margin-top: 4px; }
+
+/* 按钮文字一律不折行：窄窗口下"接 入 / 文 档"竖排比挤一点更难看。 */
+.btn { white-space: nowrap; }
+/* 项目页顶栏动作：放不下就整组换行，而不是把每个按钮压窄。 */
+.hacts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
