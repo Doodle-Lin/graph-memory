@@ -357,6 +357,45 @@ COLORNOTONLY = r"""
       ok(names.length > 0, "N3 样例：" + names.join(" / "));
 """
 
+SCALE = r"""
+      var t0 = performance.now();
+      for (var i = 1; i <= 200; i++) {
+        var pr = await post("/api/v2/projects", { name: "规模项目 " + i, workspaces: [] });
+        await post("/api/v2/tasks", {
+          project_id: pr.id, title: "任务 " + i, goal: "g", stage: "实现",
+          state: (i % 7 === 0) ? "blocked" : "doing", next_step: "下一步 " + i,
+          blockers: (i % 7 === 0) ? ["卡住 " + i] : []
+        });
+      }
+      var seedMs = performance.now() - t0;
+      var payload = await (await fetch("/api/v2/projects")).text();
+      ok(true, "O0b /api/v2/projects 响应 " + Math.round(payload.length / 1024) + " KB");
+      ok(true, "O0 造数据用了 " + Math.round(seedMs) + " ms（200 项目 / 200 任务）");
+
+      // 一次完整刷新：拉数据 + 渲染
+      location.hash = "#/";
+      var t1 = performance.now();
+      await refresh();
+      await wait(50);
+      var refreshMs = performance.now() - t1;
+
+      var rows = document.querySelectorAll(".prow").length;
+      var de = document.documentElement;
+      ok(rows >= 200, "O1 走廊渲染了 " + rows + " 行");
+      ok(de.scrollWidth - window.innerWidth <= 1, "O2 200 个项目下没有横向溢出");
+      ok(refreshMs < 3000, "O3 一次完整刷新 " + Math.round(refreshMs) + " ms（上限 3000）");
+
+      // 纯渲染（不含网络）
+      var t2 = performance.now();
+      render();
+      await wait(30);
+      var renderMs = performance.now() - t2;
+      ok(renderMs < 1500, "O4 纯渲染 " + Math.round(renderMs) + " ms（上限 1500）");
+      // 真正的滚动在 #view 内部，文档高度等于视口高度是设计如此
+      var viewBox = q("#view");
+      ok(viewBox.scrollHeight > 15000, "O5 内容区真的滚起来了（scrollHeight " + viewBox.scrollHeight + "px，200 行）");
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -372,6 +411,7 @@ SCENARIOS = [
     ("L 对比度", CONTRAST, None),
     ("M 对比度·其它页", CONTRAST2, ("__WS_A__",)),
     ("N 颜色之外有文字", COLORNOTONLY, None),
+    ("O 规模 200", SCALE, None),
 ]
 
 
