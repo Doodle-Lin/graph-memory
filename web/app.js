@@ -736,6 +736,24 @@ async function viewProject(pid, tid) {
   $("#btnRecord").onclick = () => openRecord(p.id, task && task.id);
   const et = $("#btnEditTask");
   if (et) et.onclick = () => openEditTask(p, task);
+  // 放弃是可逆的：走 task_log 改回未开始，于是这次恢复本身也留下一条记录。
+  const rv = $("#btnReviveTask");
+  if (rv) rv.onclick = async () => {
+    rv.disabled = true;
+    try {
+      await api("/api/v2/log", {
+        task_id: task.id,
+        summary: "恢复这项任务（此前被放弃）",
+        actor: "human",
+        state: "todo"
+      });
+      toast("已恢复：这项任务回到「未开始」");
+      await refresh();
+    } catch (e) {
+      rv.disabled = false;
+      toast("恢复失败：" + friendlyError(e.message));
+    }
+  };
   const evBody = $("#evBody");
   if (evBody && LIVE.on) {
     api("/api/v2/evidence", { project_id: p.id }).then(ev => {
@@ -891,6 +909,7 @@ function renderTask(p, t) {
             <span>·</span><span>${t.logs.length} 条日志</span>
           </div>
         </div>
+        ${t.state === "abandoned" ? `<button class="btn" id="btnReviveTask" title="放回未开始，会写一条记录说明是恢复">恢复这项任务</button>` : ""}
         <button class="btn" id="btnEditTask" title="改标题、目标、阶段、完成条件">编辑</button>
       </div>
     </div>
