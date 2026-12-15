@@ -133,7 +133,13 @@ NARROW = r"""
       await until(function () { return document.querySelectorAll(".hacts .btn").length > 0; }, 10000);
       var btns = [].slice.call(document.querySelectorAll(".hacts .btn"));
       var wrapped = btns.filter(function (b) { return b.scrollHeight > b.clientHeight + 2; });
-      ok(btns.length >= 4 && wrapped.length === 0, "F5 顶栏 " + btns.length + " 个按钮文字都没有竖排（hash=" + location.hash + "，hacts=" + document.querySelectorAll(".hacts").length + "）");
+      ok(btns.length >= 4 && wrapped.length === 0, "F5 顶栏 " + btns.length + " 个按钮文字都没有竖排");
+      // 布局形态：≤900 用顶栏，>900 用左侧栏。断点写死在 CSS 里，这里断言它真的生效。
+      var railShown = getComputedStyle(document.querySelector(".rail")).display !== "none";
+      var topShown = getComputedStyle(document.querySelector(".topbar")).display !== "none";
+      var wantNarrow = __NARROW__;
+      ok(wantNarrow ? (topShown && !railShown) : (railShown && !topShown),
+         "F6 " + window.innerWidth + "px 下用的是" + (wantNarrow ? "顶栏" : "左侧栏") + "（rail=" + railShown + "，top=" + topShown + "）");
 """
 
 SCENARIOS = [
@@ -142,7 +148,10 @@ SCENARIOS = [
     ("C 解绑工作区", UNBIND, ("__WS_A__", "__WS_B__")),
     ("D 报告的上周与不成立区间", REPORT, None),
     ("E 批量接入预览", BULK, ("__WS_A__",)),
-    ("F 窄窗口 720px", NARROW, ("__WS_A__",), "720,1000"),
+    ("F 720px", NARROW.replace("__NARROW__", "true"), ("__WS_A__",), "720,1000"),
+    ("G 900px", NARROW.replace("__NARROW__", "true"), ("__WS_A__",), "900,1000"),
+    ("H 1024px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1024,1000"),
+    ("I 1180px", NARROW.replace("__NARROW__", "false"), ("__WS_A__",), "1180,1000"),
 ]
 
 
