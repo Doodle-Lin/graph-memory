@@ -352,7 +352,8 @@ const hostDots = (hosts) => hosts.map(h => `<span class="dot" style="background:
 const STATE_LABEL = {doing:"进行中", blocked:"阻塞", done:"已完成", todo:"未开始", abandoned:"已放弃"};
 
 /* ---------------------------------------------------------------- render */
-let cursor = 0;
+// -1 表示"还没有选中任何行"：第一次按 J 应该落在第一行，而不是跳过它。
+let cursor = -1;
 let demoEmpty = false;
 
 function render() {
@@ -2031,7 +2032,8 @@ document.addEventListener("keydown", (e) => {
     if ($("#modal").classList.contains("on")) return closeModal();
     if (location.hash.startsWith("#/p/")) { location.hash = "#/"; return; }
   }
-  if (e.target.matches("input,textarea,select")) return;
+  // 输入框里不抢键。target 可能是 document（合成事件/某些宿主），所以先确认有 matches。
+  if (e.target && e.target.matches && e.target.matches("input,textarea,select")) return;
   if (e.key === "/") { e.preventDefault(); location.hash = "#/"; setTimeout(()=>{$("#q")&&$("#q").focus();},0); return; }
   if (e.key === "r" || e.key === "R") { e.preventDefault(); openRecord(); return; }
   if (location.hash && location.hash !== "#/" ) return;
@@ -2039,14 +2041,16 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "j" || e.key === "k") {
     if (!rows.length) return;
     e.preventDefault();
-    cursor = Math.max(0, Math.min(rows.length-1, cursor + (e.key==="j"?1:-1)));
+    cursor = Math.max(0, Math.min(rows.length - 1, (cursor < 0 ? -1 : cursor) + (e.key === "j" ? 1 : -1)));
     window.__cursorActive = true;
     render();
   }
   if (e.key === "Enter" && rows[cursor]) location.hash = "#/p/" + rows[cursor].dataset.id;
   if (/^[1-9]$/.test(e.key)) {
-    const p = PROJECTS.filter(x=>!x.dormant)[+e.key-1];
-    if (p) location.hash = "#/p/" + p.id;
+    // 数字要对应"你看到的那几行"。走廊是按 阻塞→下一步→最近活动 排过序的，
+    // 用原始数组顺序会导致按 1 打开的不是第一行——一行假的操作提示比没有更糟。
+    const row = rows[+e.key - 1];
+    if (row) location.hash = "#/p/" + row.dataset.id;
   }
 });
 
