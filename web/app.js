@@ -401,7 +401,7 @@ function render() {
   const tbHref = navKey === "report" ? "#/report" : navKey === "settings" ? "#/settings" : "#/";
   document.querySelectorAll(".tb-nav a").forEach(a =>
     a.classList.toggle("on", a.getAttribute("href") === tbHref));
-  $("#navCount").textContent = PROJECTS.filter(p => !p.dormant).length;
+  $("#navCount").textContent = PROJECTS.filter(p => p.status !== "archived").length;
   const lastWrite = {};
   PROJECTS.forEach(p => p.tasks.forEach(t => t.logs.forEach(l => {
     if (l.actor !== "human" && (!lastWrite[l.actor] || l.at > lastWrite[l.actor])) lastWrite[l.actor] = l.at;
@@ -581,8 +581,13 @@ function viewCorridor() {
 
   const collapsed = window.__collapsed || {};
   // 一大片"没有记录"的项目默认收起：第一眼该看到在做的事，不是一个空项目名录。
+  // 但如果走廊上本来就没有别的可看（全是没记录的项目），收起就等于什么都不显示——
+  // 真实库里有 15 个刚导入的项目，那样打开就是一片空白。这时候展开。
   // 用户点过之后以他的选择为准（存在 window.__collapsed 里）。
-  const dormantCollapsed = collapsed.dormant !== undefined ? !!collapsed.dormant : dormant.length > 5;
+  const hasOtherRows = list.length + closed.length + dropped.length > 0;
+  const dormantCollapsed = collapsed.dormant !== undefined
+    ? !!collapsed.dormant
+    : (dormant.length > 5 && hasOtherRows);
   const collapsedView = { ...collapsed, dormant: dormantCollapsed };
   const groupLabel = (key, count, text) =>
     `<button class="grouplbl" data-group="${key}" data-collapsed="${collapsedView[key] ? 1 : 0}"><span class="caret">${collapsedView[key] ? "▸" : "▾"}</span>${text} · ${count} 个</button>`;
@@ -1097,13 +1102,17 @@ async function viewReport() {
   const shownGroups = rq ? groups.filter(g => g.p.name.toLowerCase().includes(rq)) : groups;
   // 这段时间里完全没有记录的项目。周报里最该被看见的就是这一行——
   // 并且要分清"根本没有任务"和"有任务却没记录"，两者要采取的动作完全不同。
-  const silent = PROJECTS.filter(p => p.status !== "archived")
+  const silentAll = PROJECTS.filter(p => p.status !== "archived")
     .map(p => {
       const n = p.tasks.flatMap(t => t.logs).filter(l => inRange(l.at)).length;
       return { p, n, openN: openTasks(p).length, allN: p.tasks.length };
     })
     .filter(x => x.n === 0)
     .sort((a, b) => (b.openN - a.openN) || a.p.name.localeCompare(b.p.name));
+  // "被落下"指的是有工作在做却没记录。从没建过任务的项目不算——把它列出来只是噪音：
+  // 真实库里有 15 个这样的项目，一列就把报告本身挤没了。
+  const silent = silentAll.filter(x => x.allN > 0);
+  const neverStarted = silentAll.length - silent.length;
   // 覆盖缺口 = 那天没有**记录**。会话缺口（有产出无记录）本身不是记录，
   // 所以它不能把那天算成"有记录"——否则底下的缺口说明就成了假话。
   const seen = new Set(entries.filter(e => !e.gap).map(l => dayKey(l.at)));
@@ -1176,12 +1185,15 @@ async function viewReport() {
   md += hasGap
     ? `> 覆盖缺口：${missingLabel} 没有任何记录（不等于那几天没工作）。\n`
     : `> 这个区间每天都有记录。\n`;
-  if (silent.length) {
-    md += `\n> ${pick.label}完全没有记录的项目：` +
-      silent.map(x => x.openN ? `${x.p.name}（有 ${x.openN} 项在跑但没记录）`
-        : x.allN ? `${x.p.name}（任务都结束了）`
-        : `${x.p.name}（还没有任务）`).join("、") +
-      "\n";
+  if (silent.length || neverStarted) {
+    if (silent.length) {
+      md += `\n> ${pick.label}有工作却没记录的项目：` +
+        silent.slice(0, 10).map(x => x.openN ? `${x.p.name}（有 ${x.openN} 项在跑但没记录）` : `${x.p.name}（任务都结束了）`).join("、") +
+        (silent.length > 10 ? `，等 ${silent.length} 个` : "") + "\n";
+    }
+    if (neverStarted) {
+      md += `> 另有 ${neverStarted} 个项目还没有任务（没开始的工作不算"被落下"）。\n`;
+    }
   }
 
   const projectView = shownGroups.map(g => `
@@ -1245,13 +1257,14 @@ async function viewReport() {
     <div class="repgrid">
       <section class="panel ${mode==="day" ? "byday" : ""}">
         ${hasGap && entries.length ? `<div class="gap">${missingLabel} 没有记录。空白不是"没工作"，是"没写"——报表面板不会替你说谎。</div>` : ""}
-        ${silent.length ? `<div class="silentbox">
-          <div class="sbhead">${esc(pick.label)}完全没有记录的项目 · ${silent.length}</div>
+        ${(silent.length || neverStarted) ? `<div class="silentbox">
+          ${silent.length ? `<div class="sbhead">${esc(pick.label)}有工作却没记录的项目 · ${silent.length}</div>
           ${silent.slice(0, 10).map(x => `<div class="sbrow" data-goto2="${x.p.id}">
             <span class="n">${esc(x.p.name)}</span>
-            <span class="w">${x.openN ? `有 ${x.openN} 项在跑，但没记录` : x.allN ? "任务都结束了" : "还没有任务"}</span>
+            <span class="w">${x.openN ? `有 ${x.openN} 项在跑，但没记录` : "任务都结束了"}</span>
           </div>`).join("")}
-          ${silent.length > 10 ? `<div class="sbmore">还有 ${silent.length - 10} 个…</div>` : ""}
+          ${silent.length > 10 ? `<div class="sbmore">还有 ${silent.length - 10} 个…</div>` : ""}` : ""}
+          ${neverStarted ? `<div class="${silent.length ? "sbmore" : "sbhead"}">另有 ${neverStarted} 个项目还没有任务（没开始的工作不算"被落下"）</div>` : ""}
         </div>` : ""}
         ${entries.length
           ? ((rq && shownGroups.length === 0 && mode === "project")
