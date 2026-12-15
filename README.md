@@ -1,12 +1,16 @@
 # Graph Memory
 
-本仓库以 **Avalonia Windows x64 可运行开发版** 为统一入口，通过 **MCP 自动记忆** 沉淀跨会话经验与项目记录：Agent 经 MCP 检索、写入和纠正记忆，桌面端展示接入状态、最近记忆与人工纠正，不要求用户逐轮复制上下文。
+**任务中心**：多项目并行、多个 AI 工具接力时，打开它 10 秒内知道每个项目"在做什么、卡在哪、下一步是什么"；AI 干完活把状态写回来；日报周报从这些状态直接汇总，不靠回忆。
 
-当前交付线为 **1.0.0**（首个可发布版本，见 [CHANGELOG](CHANGELOG.md) 与 [发布手册](docs/RELEASE.md)）；P5 语义实验在独立保留分支，尚未验收。[收口基线](docs/design/GOVERNANCE_20261116.md)与[工作日志说明](docs/WORK_LOGS.md)。
+- 真相源是本地库（`%LOCALAPPDATA%\GraphMemory\workspace-v1\tasks-v2.db`），界面、CLI、MCP 用**同一个库**
+- 状态只有五个字段：`state` / `stage` / `next_step` / `blockers` / `done_criteria`，**不存百分比**
+- 旧版（v1 桌面端 + 记忆库）仍然可用，见文末「v1 桌面端」；它的记忆在项目页里**只读**可见
 
-## 快速开始
+现行规格：[界面规范](docs/design/TASK_CENTER_UI_SPEC.md) · [API v2](docs/design/TASK_CENTER_API_V2.md) · [宿主接入](docs/design/TASK_CENTER_HOSTS.md) · [设计缘起与现状对账](docs/design/TASK_CENTER_V0.md)
 
-### 任务中心界面（Web，开发中）
+## 第一次用（五分钟）
+
+### 1. 起服务
 
 双击仓库根目录的 **`start-task-center.cmd`**，或：
 
@@ -15,44 +19,77 @@
 .\scripts\start-task-center.ps1 -Port 8760 -NoBrowser
 ```
 
-它用的是 `src-tauri\target\debug\graph-memory-service.exe`（**不在 PATH 里**，直接敲 `graph-memory-service` 会报"无法识别"）。服务没构建过就先跑一次：
+它用 `src-tauri\target\debug\graph-memory-service.exe`（**不在 PATH 里**）。没构建过就先跑一次：
 
 ```powershell
 cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin graph-memory-service
 ```
 
-界面与 API 同源（`web/index.html + app.css + app.js`），数据在 `%LOCALAPPDATA%\TaskCenter\ui-dev`，与桌面版的 `%LOCALAPPDATA%\GraphMemory\workspace-v1` 互不影响。设计文档见 [界面规范](docs/design/TASK_CENTER_UI_SPEC.md) 与 [API v2](docs/design/TASK_CENTER_API_V2.md)。
+界面与 API 同源（`web/index.html + app.css + app.js`），数据默认在 `%LOCALAPPDATA%\GraphMemory\workspace-v1`——**和 MCP、CLI 用同一个库**（这个默认值错了会怎样：界面看一个空库、AI 写进另一个库，两边永远对不上）。
 
-**让 AI 工具自己写状态**：MCP server（`mcp_server.exe`，`GM_MEMORY_V1=1`）上带 5 个任务工具——`task_resolve` / `task_list` / `task_set` / `task_log` / `work_report`。干完一段活调 `task_log` 写一条（一句事实 + 一个状态 + 一句下一步），界面立刻反映。指令与好/坏示例见 [任务中心技能](skills/task-center/SKILL.md)；自检：
+### 2. 建项目
 
-```powershell
-.\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
-.\scripts\rebuild.ps1                 # 改完代码重建三个二进制；被占用时它会告诉你谁占着
-.\scripts\install-hook.ps1 -Apply     # 把会话 hook 合并进 ~/.claude/settings.json（幂等、改前备份）
-```
+界面上「＋ 项目」→ **从文件夹导入**：选一个已存在的目录，先给预览，确认才建。同一个目录导两次还是同一个项目；一个项目可以绑多个文件夹。
 
-也可以单独跑：
+### 3. 让 AI 知道往哪写
+
+项目页的三步引导里点「接入」，或一次做完（先预览、再写入）：
 
 ```powershell
-python scripts/verify-task-mcp.py     # 真起服务 + 真走 stdio，21 项断言
-python scripts/verify-task-center.py  # 三期能力 + 新用户路径，49 项
-python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底，12 项断言
-python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入，22 项
-python scripts/verify-v1-memories.py  # v1 记忆卡只读展示，7 项
-python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
+.\scripts\install-hook.ps1            # 只看会加什么
+.\scripts\install-hook.ps1 -Apply     # 合并进 ~/.claude/settings.json（幂等、改前备份）
+graph-memory-cli task adopt --all --dry-run   # 给所有项目落接入文件（AGENTS.md / CLAUDE.md / .mcp.json）
 ```
 
-各宿主的接入方式与实测现状见 [宿主接入](docs/design/TASK_CENTER_HOSTS.md)（Claude Code 已实测跑通：模型自己调 `task_resolve` + `task_log`，日志落库、版本推进）。
+### 4. 干活，然后写回
 
-装完不确定对不对，跑一次体检：
+MCP server（`mcp_server.exe`，`GM_MEMORY_V1=1`）带 5 个任务工具：`task_resolve` / `task_list` / `task_set` / `task_log` / `work_report`。干完一段活调 `task_log` 写一条（一句事实 + 一个状态 + 一句下一步）。指令与好/坏示例见 [任务中心技能](skills/task-center/SKILL.md)。
+
+### 5. 看报告
+
+走廊 → 报告：按项目 / 按天，今天 / 本周 / 上周 / 近 7 天 / 近 30 天 / 自定义区间，缺口与"这周完全没记录的项目"都会点名，右侧 markdown 可直接复制。
+
+## 装完确认一下
 
 ```powershell
 graph-memory-cli task doctor
 # ✓ 服务 / ✓ 任务库 / ✓ hook 脚本 / ✓ hook 已配置 / ✓ 会话观测 / ✓ 项目接入
-# 不通过的项会直接告诉你怎么办
+# 不通过的项会直接告诉你怎么办；界面设置页里也有同一份结论
 ```
 
-### 桌面端（1.0.0 已发布）
+## 验证（改完代码跑这个）
+
+```powershell
+.\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
+.\scripts\rebuild.ps1                 # 重建三个二进制；被占用时它会告诉你谁占着
+```
+
+单独跑：
+
+```powershell
+python scripts/verify-task-mcp.py     # MCP 五个工具（真走 stdio），21 项
+python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层），49 项
+python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底，12 项
+python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入，22 项
+python scripts/verify-v1-memories.py  # v1 记忆卡只读展示，13 项
+python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
+```
+
+`-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天。
+
+## 旧数据（v1 记忆库）
+
+v1 的内容不会自动进 v2，但也不会丢：
+
+```powershell
+graph-memory-cli task import-logs --from v1 --project <id> --dry-run   # 先把 v1 的每日记录迁进来
+```
+
+迁移只搬**每日记录**（`body.work_log` 里的 date + outcome），`retracted_at` 非空的不迁；纯记忆留在 v1，在项目页的「v1 时期的记忆」卡里**只读**可见（含适用条件与来源，没写条件的会标出来）。
+
+## v1 桌面端（1.0.0 已发布）
+
+以下为旧交付线的说明，仍然有效，但不再是入口。
 
 从仓库根目录运行以下命令（已有源码 checkout）。
 
@@ -70,7 +107,7 @@ graph-memory-cli task doctor
 
 构建脚本会覆盖 `artifacts/desktop`。更新已有安装前，先在桌面端正常保存并退出，再释放该目录下程序的占用；关闭窗口后服务仍在后台运行，MCP 宿主也可能占用文件；不要强制终止含未保存工作的进程。
 
-### 升级本机安装（原地替换，可回滚）
+### v1 · 升级本机安装（原地替换，可回滚）
 
 ```powershell
 ./scripts/upgrade-local-install.ps1            # 演练：先导出并校验工作库快照、备份整份安装目录
@@ -81,7 +118,7 @@ graph-memory-cli task doctor
 
 安装目录（`%LOCALAPPDATA%\GraphMemory\versions\<版本>`）被现有 MCP 配置直接引用，因此**原地替换**，不改写任何宿主配置。升级前会导出并校验快照；替换失败会自动还原并重启旧服务。会停掉从安装目录启动的 `mcp_server.exe`（它们锁住 .exe）——宿主会在下一次工具调用时重新拉起，期间该次调用会失败。
 
-## 工作日志与日报/周报
+## v1 · 工作日志与日报/周报
 
 新增结构化工作日志：实际工作日期、项目、具体过程、结果、状态和下一步，可跨会话按任意日期区间检索。宿主采用自动日志约定后，在有意义的多轮任务节点写入；仅连接MCP不保证所有模型自动调用。见[工作日志使用说明](docs/WORK_LOGS.md)。现有安装需升级服务/MCP并重载工具；本批未自动改动真实宿主配置。
 
@@ -89,7 +126,7 @@ graph-memory-cli task doctor
 
 不依赖模型自觉的路径是宿主 hook：`scripts/graph-memory-hook.ps1` + `graph-memory-cli.exe log`，在 Claude Code 的 `Stop` 事件里按工作目录解析项目并写一条 `work_log`，未匹配目录进"未归属收件箱（项目待确认）"。接入方式与排查见[宿主 hook](docs/HOOKS.md)；桌面端不改你的 hooks 配置，要自动写入请跑下面那条安装命令。
 
-## 五个 MCP 工具（v1）
+## v1 · 五个记忆工具
 
 | 工具 | 用途 |
 | --- | --- |
@@ -103,7 +140,7 @@ graph-memory-cli task doctor
 
 桌面端打开即自动加载最近记忆，不再需要先点"刷新记忆"；记录与编辑页显示依据标签，空库给出接入/记录引导；列表默认隐藏已撤回记录，勾选"显示已撤回"可查看原因摘要，编辑器提供"撤回这条 / 恢复这条"。
 
-## 桌面端与 Agent 接入
+## v1 · 桌面端与 Agent 接入
 
 1. 打开“接入 Agent”，选择 Claude Code、Codex 或 Hermes，点击“检测配置”与“一键接入”，再在宿主中重载 MCP 或重启宿主。
 2. 将 [Agent 使用约定](desktop/AGENT_INSTRUCTIONS.md) 加入宿主指令；桌面端不会自动改写宿主全局指令。
@@ -121,7 +158,7 @@ graph-memory-cli task doctor
 
 默认工作库为 `%LOCALAPPDATA%/GraphMemory/workspace-v1/work-memory.db`；`--data-dir <目录>` 可指定独立目录。新旧数据不自动互通。
 
-## 备份、校验与恢复
+## v1 · 备份、校验与恢复
 
 三种入口，语义相同（都只通过 `graph-memory-backup`，桌面不直接改库）：
 
@@ -132,6 +169,15 @@ graph-memory-cli task doctor
 恢复只写入**空的** `--data-dir`，不会覆盖现有工作库；需要把备份并回现有库时请人工核对记录 ID 与版本（合并式恢复仍未实现）。
 
 ## 文档
+
+任务中心（现行）：
+
+- [界面规范](docs/design/TASK_CENTER_UI_SPEC.md)：每条界面行为对应一条可验收的门槛，含"看起来对不算通过"的约定
+- [API v2](docs/design/TASK_CENTER_API_V2.md)：每个 `/api/v2` 端点的请求/响应与不变量（不写死数量，免得跟实现漂开）
+- [宿主接入](docs/design/TASK_CENTER_HOSTS.md)：Claude Code / Codex 怎么接、hook 怎么挂、实测到哪一步
+- [设计缘起与现状对账](docs/design/TASK_CENTER_V0.md)：当初为什么换数据模型，以及哪些没做
+
+v1（旧交付线）：
 
 - [Agent 接入规范](docs/AGENT_ADOPTION.md)：任何 Agent 工具按同一套契约自主接入、自检的一条路径。
 - [桌面端使用说明](desktop/README.md)

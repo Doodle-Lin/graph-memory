@@ -5,7 +5,7 @@
   直接敲命令会报"无法识别"。
 
   用法：
-    .\scripts\start-task-center.ps1              # 默认端口 8752，数据在 %LOCALAPPDATA%\TaskCenter\ui-dev
+    .\scripts\start-task-center.ps1              # 默认端口 8752，数据在 %LOCALAPPDATA%\GraphMemory\workspace-v1
     .\scripts\start-task-center.ps1 -Port 8800
     .\scripts\start-task-center.ps1 -DataDir C:\tmp\tc -NoBrowser
 
@@ -34,7 +34,9 @@ if (-not (Test-Path (Join-Path $web "index.html"))) {
   Write-Host "找不到界面文件：$web\index.html" -ForegroundColor Red
   exit 1
 }
-if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA "TaskCenter\ui-dev" }
+# 默认必须和 MCP / CLI 用同一个库（service_discovery 里也是这个目录）。
+# 之前这里默认是 TaskCenter\ui-dev，结果界面看的是一个空库、AI 写进另一个库——两边永远对不上。
+if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA "GraphMemory\workspace-v1" }
 New-Item -ItemType Directory -Force $DataDir | Out-Null
 
 # 上次留下的端口信息要先删掉，否则会读到旧 URL
