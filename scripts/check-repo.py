@@ -14,6 +14,38 @@ SCRIPTS = ROOT / "scripts"
 
 IMPORT_RE = re.compile(r"^\s*(?:import\s+([A-Za-z_][\w.]*)|from\s+([A-Za-z_][\w.]*)\s+import)", re.M)
 
+# 盘符路径。首字符限定为字母/数字/下划线/汉字，避免把文档里的 `s:\-|]` 之类当成路径。
+DRIVE_PATH = re.compile(r"[A-Za-z]:\\[A-Za-z0-9_\u4e00-\u9fff.][^\s\"'`|<>,;)]*")
+
+
+def is_comment(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("#") or s.startswith("//") or s.startswith("*") or s.startswith("<#")
+
+
+def scan_paths(path: Path, repo_root: Path) -> tuple[list[str], list[str]]:
+    """返回 (必须修的问题, 仅供人看的提示)。
+
+    只有两类算问题：写死了本机仓库位置、或写死了用户目录。
+    其余盘符路径（Chrome 安装位置、帮助里的示例）只提示，不判错——
+    它们大多有 fallback，一刀切会逼人写一堆无意义的豁免。
+    """
+    problems, notes = [], []
+    root = str(repo_root).replace("/", "\\").lower()
+    for i, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if is_comment(line):
+            continue
+        for m in DRIVE_PATH.finditer(line):
+            p = m.group(0)
+            low = p.lower()
+            if low.startswith(root):
+                problems.append(f"{path.name}:{i} 写死了本机仓库路径：{p}")
+            elif "\\users\\" in low:
+                problems.append(f"{path.name}:{i} 写死了用户目录：{p}")
+            else:
+                notes.append(f"{path.name}:{i} {p}")
+    return problems, notes
+
 
 def tracked(path: Path) -> bool:
     rel = path.relative_to(ROOT).as_posix()
@@ -62,8 +94,20 @@ def main() -> int:
             elif not tracked(target):
                 problems.append(f"verify-all.ps1 引用的 {m.group(1)} 没有被 git 跟踪")
 
+    # 3) 脚本里不该写死本机路径（仓库位置 / 用户目录）
+    notes: list[str] = []
+    for script in sorted(list(SCRIPTS.glob("*.py")) + list(SCRIPTS.glob("*.ps1"))):
+        probs, found = scan_paths(script, ROOT)
+        problems.extend(probs)
+        notes.extend(found)
+        checked += 1
+
     for p in problems:
         print("✗ " + p)
+    if notes:
+        print(f"（另有 {len(notes)} 处盘符路径，多为工具安装位置或帮助示例，不判错）")
+        for n in notes[:5]:
+            print("  · " + n)
     print()
     if problems:
         print(f"{len(problems)} 个问题（检查了 {checked} 处依赖）")
