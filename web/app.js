@@ -277,6 +277,8 @@ async function refresh() {
       LIVE.updatedAt = new Date();
     } catch (e) {
       LIVE.error = e.message;
+      // 还没连上：过几秒再试，别让"服务没起"变成需要人手动点一次的状态。
+      scheduleStaleRetry();
     }
     render();
     return;
@@ -322,7 +324,11 @@ function scheduleStaleRetry() {
   if (staleRetryTimer) return;
   staleRetryTimer = setTimeout(() => {
     staleRetryTimer = null;
-    if (LIVE.on && LIVE.stale) refresh();
+    // 两种都值得再试：读过的数据过期了，或者压根一次都没连上。
+    if (!LIVE.on || LIVE.stale) {
+      if (document.hidden) { scheduleStaleRetry(); return; } // 后台不刷，切回来再说
+      refresh();
+    }
   }, 5000);
 }
 
@@ -2206,6 +2212,8 @@ async function boot() {
     } catch (e) {
       LIVE.error = e.message;
     }
+    // 首次没连上也要安排重试：服务起来之后页面自己就该恢复。
+    if (!LIVE.on) scheduleStaleRetry();
   }
   render();
   // 自动同步：30 秒一轮，切回窗口/标签页时立即补一次
