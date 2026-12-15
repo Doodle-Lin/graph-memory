@@ -333,3 +333,7 @@ body.compact .grouplbl{margin:14px 0 6px}
 /* 项目名可点改名：只在悬停时给出提示，平时就是一本书的标题。 */
 .pnamelink { cursor: pointer; border-bottom: 1px dashed transparent; }
 .pnamelink:hover { border-bottom-color: var(--line2); }
+
+/* 确认弹窗里的逐项清单：等宽、可滚动，长名单不撑破弹窗。 */
+.dlglist { margin-top: 10px; max-height: 40vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface2, #fafbfa); }
+.dlgrow { font: 12px/1.7 ui-monospace, Consolas, monospace; color: var(--ink2); white-space: pre-wrap; }

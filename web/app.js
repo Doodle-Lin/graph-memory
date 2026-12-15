@@ -1471,7 +1471,9 @@ async function viewSettings() {
           <button class="btn" id="btnBackup">${esc(c.backup.label)}</button></div>` : ""}
         ${c.copy ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
           <button class="btn" data-copy="${esc(c.copy)}">复制 hook 配置</button></div>` : ""}
-        ${c.doctor ? `<div style="display:flex;justify-content:flex-end;margin-top:10px">
+        ${c.doctor ? `<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+          ${doctor && (doctor.checks || []).some(x => x.key === "adoption" && x.level !== "ok")
+            ? `<button class="btn" id="btnBulkAdopt" title="先预览，再决定">批量接入…</button>` : ""}
           <button class="btn" id="btnDoctor">重新体检</button></div>` : ""}
       </div>
     </article>`;
@@ -1496,6 +1498,8 @@ async function viewSettings() {
   if (bk) bk.onclick = exportBackup;
   const doc2 = $("#btnDoctor");
   if (doc2) doc2.onclick = () => render();
+  const ba = $("#btnBulkAdopt");
+  if (ba) ba.onclick = () => openBulkAdopt();
 }
 
 /* ----------------------------------------------------------- record flow */
@@ -1554,11 +1558,76 @@ function openRenameProject(p) {
   });
 }
 
+/* 批量接入：先对每个项目做 dry-run 汇总，确认后才写。
+   库里导入十几个项目时，一个个点「接入」不现实——但一次写十几个目录更要点得明白。 */
+const ADOPT_STATUS = { created: "将新建", exists: "已存在", appended: "将追加", merged: "需合并", conflict: "冲突" };
+
+async function openBulkAdopt() {
+  if (!LIVE.on) { toast("演示模式：批量接入需要连上服务"); return; }
+  let projects = [];
+  try { projects = (await api("/api/v2/projects")).projects || []; } catch (e) { toast("读不到项目列表：" + friendlyError(e.message)); return; }
+  const withWs = projects.filter(p => (p.workspaces || []).length);
+  if (!withWs.length) { toast("还没有绑定工作区的项目"); return; }
+
+  const rows = [];
+  const totals = {};
+  for (const p of withWs) {
+    try {
+      const r = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin, dry_run: true });
+      const counts = {};
+      (r.actions || []).forEach(a => {
+        counts[a.status] = (counts[a.status] || 0) + 1;
+        totals[a.status] = (totals[a.status] || 0) + 1;
+      });
+      const bits = Object.entries(counts).map(([k, v]) => `${ADOPT_STATUS[k] || k} ${v}`);
+      rows.push(`${p.name} — ${bits.join(" · ") || "没有可写的东西"}`);
+    } catch (e) {
+      rows.push(`${p.name} — 预览失败：${friendlyError(e.message)}`);
+    }
+  }
+  const summary = Object.entries(totals).map(([k, v]) => `${ADOPT_STATUS[k] || k} ${v}`).join("，");
+  const willWrite = (totals.created || 0) + (totals.appended || 0);
+  if (!willWrite) {
+    confirmDialog({
+      title: "批量接入 · 没有需要写的东西",
+      body: "这些项目的工作区里都已经有接入文件了。如果某个项目需要重来，去那个项目的「接入」里撤销后再接。",
+      details: rows,
+      okLabel: "知道了",
+      cancelLabel: "关闭",
+      onOk: async () => {}
+    });
+    return;
+  }
+  confirmDialog({
+    title: `批量接入 ${withWs.length} 个项目？`,
+    body: `预览：${summary}。会往每个项目的主工作区写 AGENTS.md / CLAUDE.md（只追加带标记的一段）和 .mcp.json。现在还没有写入任何东西。`,
+    details: rows,
+    okLabel: `确认写入`,
+    danger: true,
+    onOk: async () => {
+      const done = {};
+      let failed = 0;
+      for (const p of withWs) {
+        try {
+          const r = await api("/api/v2/projects/adopt", { project_id: p.id, api_url: location.origin });
+          (r.actions || []).forEach(a => { done[a.status] = (done[a.status] || 0) + 1; });
+        } catch (e) { failed++; }
+      }
+      const written = Object.entries(done).map(([k, v]) => `${ADOPT_STATUS[k] || k} ${v}`).join("，");
+      toast(`已接入 ${withWs.length} 个项目：${written}${failed ? `；${failed} 个失败` : ""}`);
+      render();
+    }
+  });
+}
+
 /* 一个只说两句话的确认框：用于"会改动已有东西"的动作，避免误点，也不假装有撤销。 */
-function confirmDialog({ title, body, okLabel = "确定", cancelLabel = "取消", danger = false, onOk }) {
+function confirmDialog({ title, body, details = [], okLabel = "确定", cancelLabel = "取消", danger = false, onOk }) {
   $("#dialog").innerHTML = `
     <header><b>${esc(title)}</b><button class="btn" data-close>Esc</button></header>
-    <div class="body"><div class="fhint">${esc(body)}</div></div>
+    <div class="body">
+      <div class="fhint">${esc(body)}</div>
+      ${details.length ? `<div class="dlglist">${details.map(d => `<div class="dlgrow">${esc(d)}</div>`).join("")}</div>` : ""}
+    </div>
     <footer><div class="hint"></div>
       <div style="display:flex;gap:8px">
         <button class="btn" data-close>${esc(cancelLabel)}</button>
