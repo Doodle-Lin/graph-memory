@@ -143,6 +143,15 @@ fn blockers_from(value: &Value) -> TResult<Value> {
     }
     Ok(Value::Array(out))
 }
+/// 把文本里我们那两个标记之间的内容换掉；标记缺失或错序就返回 None（不猜）。
+fn replace_marked_block(text: &str, block: &str) -> Option<String> {
+    let start = text.find(ADOPT_MARKER_BEGIN)?;
+    let rest = &text[start..];
+    let end_rel = rest.find(ADOPT_MARKER_END)?;
+    let end = start + end_rel + ADOPT_MARKER_END.len();
+    Some(format!("{}{}{}", &text[..start], block, &text[end..]))
+}
+
 fn parse_json_column(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| json!([]))
 }
@@ -214,8 +223,10 @@ const ADOPT_BLOCK: &str = r#"
 
 干完一段有意义的工作，调用 `task_log` 写一条：**一句事实 + 一个状态 + 一句下一步**。
 开工前用 `task_resolve`（cwd 传当前目录）找到项目与在跑的任务；解析不到就停下，不要猜 project_id。
-需要新工作用 `task_set`（`goal` 必填）。状态由服务端裁决：`state=done` 必须所有 `done_criteria`
-已勾选，`state=blocked` 必须给 `blockers`；被拒绝时照提示改，不要换说法绕过。
+需要新工作用 `task_set`（`goal` 必填）。
+状态只有五个：`todo` / `doing` / `blocked` / `done` / `abandoned`（没有 `in_progress` 这类词）。
+状态由服务端裁决：`state=done` 必须所有 `done_criteria` 已勾选，`state=blocked` 必须给 `blockers`；
+被拒绝时照提示改，不要换说法绕过。
 
 Codex 用户：MCP 要写在 `~/.codex/config.toml` 的 `[mcp_servers.taskcenter]` 里，并给
 `env.GM_API_URL` 指向本机服务地址（命令行覆盖不可靠，见 docs/design/TASK_CENTER_HOSTS.md）。
@@ -858,6 +869,16 @@ impl TaskStore {
     }
 
     /// 记一笔"我们往这个工作区写了什么"。撤销时要靠它判断文件后来有没有被人改过。
+    /// 只更新指纹与时间：文件是我们改的，但"原始内容"要保留最早那份。
+    fn touch_workspace_file(&self, project_id: &str, workspace: &str, file: &str, sha256: &str) -> TResult<()> {
+        self.db.execute(
+            "UPDATE t2_workspace_files SET sha256=?, written_at=?, removed_at=NULL
+             WHERE project_id=? AND path=? AND file=?",
+            params![sha256, now(), project_id, workspace, file],
+        )?;
+        Ok(())
+    }
+
     fn record_workspace_file(
         &self,
         project_id: &str,
@@ -1618,39 +1639,57 @@ impl TaskStore {
             for name in ["AGENTS.md", "CLAUDE.md"] {
                 let path = dir.join(name);
                 let existing = std::fs::read_to_string(&path).ok();
-                let (status, why) = match &existing {
-                    Some(text) if text.contains(ADOPT_MARKER_BEGIN) => ("exists", "已包含任务中心段"),
-                    Some(_) => ("appended", "已有文件，追加带标记的一段"),
-                    None => ("created", "新建"),
+                let block = format!("{ADOPT_MARKER_BEGIN}{ADOPT_BLOCK}{ADOPT_MARKER_END}");
+                // 标记段是我们自己写的，所以文案变了就该更新——否则改了指令也到不了已经接入的项目。
+                // 只动两个标记之间，段外一个字都不碰；标记不完整就原样留着，让人自己决定。
+                let (status, why, next): (&str, &str, Option<String>) = match &existing {
+                    Some(text) if text.contains(ADOPT_MARKER_BEGIN) => {
+                        if text.contains(&block) {
+                            ("exists", "已是最新的任务中心段", None)
+                        } else {
+                            match replace_marked_block(text, &block) {
+                                Some(updated) => ("updated", "更新了标记段（段外内容未改）", Some(updated)),
+                                None => ("exists", "标记段不完整，未改动", None),
+                            }
+                        }
+                    }
+                    Some(text) => (
+                        "appended",
+                        "已有文件，追加带标记的一段",
+                        Some(format!("{}\n\n{}", text.trim_end(), block)),
+                    ),
+                    None => ("created", "新建", Some(block)),
                 };
-                if !dry_run && status != "exists" {
-                    let block = format!("{ADOPT_MARKER_BEGIN}{ADOPT_BLOCK}{ADOPT_MARKER_END}");
-                    let next = match &existing {
-                        Some(text) => format!("{}\n\n{}", text.trim_end(), block),
-                        None => block,
-                    };
-                    // 写之前再读一次：万一这一瞬间有人改了文件，就不覆盖，报 changed 让人重跑。
-                    // 真正的并发保护在 P1 的写者租约里；这里先把"静默吞掉别人的编辑"堵住。
-                    if std::fs::read_to_string(&path).ok() != existing {
-                        actions.push(json!({
-                            "workspace": ws, "file": name, "status": "changed",
-                            "reason": "文件在读取与写入之间被改动过，未覆盖；请重跑一次"
-                        }));
-                        continue;
+                if !dry_run {
+                    if let Some(next) = next {
+                        // 写之前再读一次：万一这一瞬间有人改了文件，就不覆盖，报 changed 让人重跑。
+                        // 真正的并发保护在 P1 的写者租约里；这里先把"静默吞掉别人的编辑"堵住。
+                        if std::fs::read_to_string(&path).ok() != existing {
+                            actions.push(json!({
+                                "workspace": ws, "file": name, "status": "changed",
+                                "reason": "文件在读取与写入之间被改动过，未覆盖；请重跑一次"
+                            }));
+                            continue;
+                        }
+                        if let Err(e) = write_atomic(&path, &next) {
+                            actions.push(json!({"workspace": ws, "file": name, "status": "failed", "reason": e.to_string()}));
+                            continue;
+                        }
+                        // 记下"我们写了什么"，撤销时靠它判断文件后来有没有被人动过。
+                        // 更新时只改指纹，保留最早那份原始内容——撤销要还原到"我们第一次动它之前"。
+                        if status == "updated" {
+                            self.touch_workspace_file(&project_id, &ws, name, &sha256_hex(&next))?;
+                        } else {
+                            self.record_workspace_file(
+                                &project_id,
+                                &ws,
+                                name,
+                                if existing.is_some() { "appended" } else { "created" },
+                                &sha256_hex(&next),
+                                existing.as_deref(),
+                            )?;
+                        }
                     }
-                    if let Err(e) = write_atomic(&path, &next) {
-                        actions.push(json!({"workspace": ws, "file": name, "status": "failed", "reason": e.to_string()}));
-                        continue;
-                    }
-                    // 记下"我们写了什么"，撤销时靠它判断文件后来有没有被人动过。
-                    self.record_workspace_file(
-                        &project_id,
-                        &ws,
-                        name,
-                        if existing.is_some() { "appended" } else { "created" },
-                        &sha256_hex(&next),
-                        existing.as_deref(),
-                    )?;
                 }
                 actions.push(json!({"workspace": ws, "file": name, "status": status, "reason": why}));
             }
@@ -3963,6 +4002,66 @@ mod tests {
         let detail = check["detail"].as_str().unwrap_or("");
         assert!(detail.contains("启动器"), "要说清两边分别是什么：{detail}");
         assert!(check["fix"].as_str().unwrap_or("").contains("GM_SERVICE_DIR"), "要给出怎么对齐");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn adopt_refreshes_an_outdated_block_without_touching_anything_else() {
+        let dir = std::env::temp_dir().join(format!("gm-refresh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap().to_string();
+        let mut s = store();
+        let pid = project(&mut s, "Refresh", &[dir_s.as_str()]);
+        let agents = dir.join("AGENTS.md");
+
+        // 用户自己的内容
+        std::fs::write(&agents, "# 我的项目\n\n自己的说明，不许动。\n").unwrap();
+        let first = s
+            .route("POST", "/api/v2/projects/adopt", json!({"project_id": pid, "api_url": "http://127.0.0.1:1"}))
+            .unwrap();
+        let st = |res: &Value, f: &str| -> String {
+            res["actions"].as_array().unwrap().iter()
+                .find(|a| a["file"] == f).unwrap()["status"].as_str().unwrap().to_string()
+        };
+        assert_eq!(st(&first, "AGENTS.md"), "appended");
+
+        // 模拟"我们的段落是旧版本"：把标记段换成一段过时文案
+        let text = std::fs::read_to_string(&agents).unwrap();
+        let start = text.find(ADOPT_MARKER_BEGIN).unwrap();
+        let end = text[start..].find(ADOPT_MARKER_END).unwrap() + start + ADOPT_MARKER_END.len();
+        // 保留两个标记，只把里面的文案换成旧的——真实的"文档过期"就是这样
+        let outdated = format!(
+            "{}{}旧的接入说明（缺状态词汇）{}{}",
+            &text[..start],
+            ADOPT_MARKER_BEGIN,
+            ADOPT_MARKER_END,
+            &text[end..]
+        );
+        std::fs::write(&agents, &outdated).unwrap();
+
+        // 再接入：应当"更新"而不是"已存在"，且段外内容一字不改
+        let again = s
+            .route("POST", "/api/v2/projects/adopt", json!({"project_id": pid, "api_url": "http://127.0.0.1:1"}))
+            .unwrap();
+        assert_eq!(st(&again, "AGENTS.md"), "updated", "旧段落应被刷新");
+        let after = std::fs::read_to_string(&agents).unwrap();
+        assert!(after.contains("状态只有五个"), "新段落内容应当写进去：{after}");
+        assert!(!after.contains("旧的接入说明"), "旧段落应当被替换");
+        assert!(after.starts_with("# 我的项目\n\n自己的说明，不许动。"), "段外内容必须原样保留");
+        assert!(after.contains(ADOPT_MARKER_END));
+
+        // 第三次：已经是最新，什么都不写
+        let third = s
+            .route("POST", "/api/v2/projects/adopt", json!({"project_id": pid, "api_url": "http://127.0.0.1:1"}))
+            .unwrap();
+        assert_eq!(st(&third, "AGENTS.md"), "exists");
+
+        // 撤销：还原到我们第一次动它之前的样子（而不是"旧段落"那一版）
+        s.route("POST", "/api/v2/projects/unadopt", json!({"project_id": pid})).unwrap();
+        let restored = std::fs::read_to_string(&agents).unwrap();
+        assert!(restored.contains("自己的说明"), "撤销后用户内容还在");
+        assert!(!restored.contains("host-hook.ps1"), "撤销后我们的段落应当没了");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 

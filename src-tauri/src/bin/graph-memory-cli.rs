@@ -1245,6 +1245,7 @@ fn label_for_status(s: &str) -> String {
         "exists" => "已存在".to_string(),
         "updated" => "将更新".to_string(),
         "appended" => "将追加".to_string(),
+        "updated" => "已更新".to_string(),
         "merged" => "需合并".to_string(),
         "conflict" => "冲突".to_string(),
         "skipped" => "跳过".to_string(),

@@ -44,7 +44,7 @@
 | GET | `/api/v2/doctor` | 体检：`{ok, checks:[{key, level: ok/warn/fail, label, detail, fix}]}`。检查项：数据目录（**是否与启动器 / MCP 的默认库一致**）、任务库、hook 脚本、hook 配置、会话观测、项目接入。判断只此一份，CLI 与设置页共用；`fail` 才算"必须修"，`warn` 影响的是可观测性 |
 | GET | `/api/v2/backup` | 导出整库 JSON（`format` / `schema_version` / 每表行数） |
 | POST | `/api/v2/backup/restore` | `{payload, dry_run?}` → 只允许恢复进空库；先验格式/版本/表/行数，再一个事务写入 |
-| POST | `/api/v2/projects/adopt` | `{project_id, api_url, dry_run?}` → 把 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 落到每个工作区。**只追加不覆盖**；`.mcp.json` 已存在则只返回合并片段；`dry_run` 只报告不写盘 |
+| POST | `/api/v2/projects/adopt` | `{project_id, api_url, dry_run?}` → 把 `AGENTS.md` / `CLAUDE.md` / `.mcp.json` 落到每个工作区。**只追加不覆盖**；已有标记段但文案过期时报 `updated` 并**只替换两个标记之间的内容**（段外一字不改）——否则改了指令也到不了已接入的项目；`.mcp.json` 已存在则只返回合并片段；`dry_run` 只报告不写盘 |
 | POST | `/api/v2/resolve` | `{cwd}` → 最长前缀匹配的工作区；匹配不到返回 `project_id:null` **并说明不猜** |
 | POST | `/api/v2/tasks` | 无 `task_id` = 新建；有 `task_id` + `expected_version` = 更新（版本不符 409） |
 | POST | `/api/v2/tasks/list` | `{project_id?, state?}`，阻塞优先排序 |
