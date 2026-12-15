@@ -1421,7 +1421,7 @@ async function viewSettings() {
       lines: info && info.hook_script
         ? [["脚本", info.hook_script],
            ["作用", "会话开始/结束时告诉服务端；有改动没记录时，走廊会标「有产出无记录」"],
-           ["怎么用", "把下面的 JSON 合并进 ~/.claude/settings.json 的 hooks"]]
+           ["怎么用", "一条命令：scripts\install-hook.ps1 -Apply（先预览就去掉 -Apply）；或者复制下面的 JSON 自己合并"]]
         : [["状态", "当前构建找不到 scripts/host-hook.ps1（可能不是从仓库运行的）"],
            ["说明", "没有 hook 也能用：界面只是无法判断「有产出无记录」"]],
       copy: info && info.hook_script ? JSON.stringify({

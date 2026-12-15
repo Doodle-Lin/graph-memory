@@ -28,6 +28,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 ```powershell
 .\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
 .\scripts\rebuild.ps1                 # 改完代码重建三个二进制；被占用时它会告诉你谁占着
+.\scripts\install-hook.ps1 -Apply     # 把会话 hook 合并进 ~/.claude/settings.json（幂等、改前备份）
 ```
 
 也可以单独跑：

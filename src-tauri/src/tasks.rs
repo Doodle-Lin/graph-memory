@@ -1304,7 +1304,7 @@ impl TaskStore {
             Some(_) => checks.push(json!({
                 "key": "hook_config", "level": "warn", "label": "hook 未配置",
                 "detail": "宿主配置里没有 host-hook.ps1 —— 界面无法判断「有产出没记录」",
-                "fix": "设置页点「复制 hook 配置」，合并进 ~/.claude/settings.json 的 hooks"
+                "fix": "一条命令：scripts\\install-hook.ps1 -Apply（不加 -Apply 只预览）；也可以设置页点「复制 hook 配置」自己合并"
             })),
             None => checks.push(json!({
                 "key": "hook_config", "level": "warn", "label": "hook 未配置",

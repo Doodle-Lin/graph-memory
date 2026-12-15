@@ -123,7 +123,17 @@ GM_ACTOR = "codex"
 
 ### 6.1 Claude Code 怎么挂
 
-**最省事**：设置页「让 AI 自动感知会话」那张卡已经按当前构建算好了脚本路径，点「复制 hook 配置」就能拿到下面这段 JSON，合并进 `~/.claude/settings.json` 即可。
+**最省事（一条命令）**：
+
+```powershell
+.\scripts\install-hook.ps1            # 只预览：会加哪两条、合并成什么样
+.\scripts\install-hook.ps1 -Apply     # 真的写进 ~/.claude/settings.json（改前自动备份）
+.\scripts\install-hook.ps1 -Remove -Apply   # 撤掉，别人的 hook 一条不动
+```
+
+它做的事：读现有配置 → 只在缺少 `host-hook.ps1` 条目时追加 → 幂等（跑第二次什么都不写）→ 写完自己解析一遍，坏 JSON 就放弃写入。用 `GM_CLAUDE_SETTINGS` 可以指向别的文件（测试用），`-SettingsPath` 同理。
+
+**也可以手工**：设置页「让 AI 自动感知会话」那张卡已经按当前构建算好了脚本路径，点「复制 hook 配置」就能拿到下面这段 JSON，合并进 `~/.claude/settings.json` 即可。
 
 手工写法（Windows 路径按需改）：
 
