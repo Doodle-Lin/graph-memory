@@ -17,7 +17,8 @@ JS = r"""
       var t = q("#view").innerText;
       // 面板标题的 CSS 是 capitalize，渲染出来是 "V1"，这里按大小写不敏感判断
       ok(t.toLowerCase().indexOf("v1 时期的记忆") >= 0, "E1 项目页出现 v1 记忆卡");
-      var head = (t.match(/v1 时期的记忆 · (\d+)/i) || [])[1];
+      var head = (t.match(/v1 时期的记忆 · (\d+)/) || [])[1];
+      ok(t.indexOf("V1 时期的记忆") < 0, "E1b 标题没被 CSS 改成大写（产品名保持 v1）");
       ok(head === "2", "E2 只列未撤回的 2 条（实得 " + head + "）");
       ok(!!q("details.v1m") && !q("details.v1m").open, "E3 默认折叠");
       q("details.v1m").open = true; await wait(400);

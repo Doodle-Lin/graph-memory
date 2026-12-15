@@ -367,3 +367,6 @@ body.compact .grouplbl{margin:14px 0 6px}
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
+
+/* 面板标题默认 capitalize，会把 "v1" 渲染成 "V1"；产品名不该被样式改写。 */
+.panel h3.plaincase { text-transform: none; }

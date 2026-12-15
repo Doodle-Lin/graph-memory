@@ -783,7 +783,7 @@ async function viewProject(pid, tid) {
         </div>`;
         })()}
         ${V1M && V1M.matched && (V1M.items || []).length ? `<div class="panel">
-          <h3>v1 时期的记忆 · ${V1M.items.length}</h3>
+          <h3 class="plaincase">v1 时期的记忆 · ${V1M.items.length}</h3>
           <div class="sbody">
             <details class="v1m"><summary>展开看（只读，来自旧库 work-memory.db）</summary>
               <input id="v1q" placeholder="筛关键词（标题 / 正文 / 适用条件）" style="width:100%;margin:8px 0;padding:5px 8px;border:1px solid var(--line);border-radius:7px;font:12px inherit">
