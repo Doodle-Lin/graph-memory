@@ -36,6 +36,8 @@ JS = r"""
       q1.value = ""; q1.dispatchEvent(new Event("input", { bubbles: true })); await wait(300);
       var back = [].filter.call(document.querySelectorAll(".v1item"), function (e) { return e.style.display !== "none"; });
       ok(back.length === 2, "E11 清空后恢复 2 条");
+      ok(q("#view").innerText.indexOf("未写适用条件") >= 0, "E12 没写条件的记忆有标记");
+      ok(q("#view").innerText.indexOf("2 条里有 1 条没写适用条件") >= 0, "E13 汇总里报出没写条件的数量");
 """
 
 
@@ -57,7 +59,7 @@ def seed(data, ws, ws2):
                 "created_at": "2026-11-02T03:08:51Z", "kind": "note"}),
         ("m2", {"title": "备份白名单必须同步改",
                 "content": "加表要同时改 snapshot 白名单，否则恢复到旧二进制会崩。",
-                "source": "回归记录", "conditions": "改动 snapshot 白名单时才适用", "created_at": "2026-11-05T03:08:51Z", "kind": "note"}),
+                "source": "回归记录", "conditions": "", "created_at": "2026-11-05T03:08:51Z", "kind": "note"}),
         ("m3", {"title": "这条被撤回了", "content": "不应出现",
                 "source": "", "conditions": "", "created_at": "2026-11-06T03:08:51Z",
                 "retracted_at": "2026-11-07T00:00:00Z", "retract_reason": "结论有误"}),

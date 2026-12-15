@@ -788,12 +788,15 @@ async function viewProject(pid, tid) {
             <details class="v1m"><summary>展开看（只读，来自旧库 work-memory.db）</summary>
               <input id="v1q" placeholder="筛关键词（标题 / 正文 / 适用条件）" style="width:100%;margin:8px 0;padding:5px 8px;border:1px solid var(--line);border-radius:7px;font:12px inherit">
               <div id="v1count" class="v1meta"></div>
+              ${(() => { const n = V1M.items.filter(m => !(m.conditions || "").trim()).length; return n ? `<div class="v1meta">${V1M.items.length} 条里有 ${n} 条没写适用条件</div>` : ""; })()}
               ${V1M.items.map(m => {
                 const hay = ((m.title || "") + " " + (m.content || "") + " " + (m.conditions || "")).toLowerCase();
                 return `<div class="v1item" data-v1="${esc(hay)}">
                 <b>${esc(m.title || "（无标题）")}</b>
                 <div class="v1body">${esc((m.content || "").slice(0, 500))}${(m.content || "").length > 500 ? "…" : ""}</div>
-                ${m.conditions ? `<div class="v1cond">适用条件：${esc(m.conditions.slice(0, 200))}${m.conditions.length > 200 ? "…" : ""}</div>` : ""}
+                ${m.conditions
+                  ? `<div class="v1cond">适用条件：${esc(m.conditions.slice(0, 200))}${m.conditions.length > 200 ? "…" : ""}</div>`
+                  : `<div class="v1nocond" title="没有写适用条件：这条经验什么时候不该用，只能自己判断">未写适用条件</div>`}
                 <div class="v1meta">${esc((m.created_at || "").slice(0, 10))} · v1 记忆${m.source ? " · 来源：" + esc(m.source.slice(0, 80)) : ""}</div>
               </div>`; }).join("")}
               ${V1M.retracted ? `<div class="v1meta">另有 ${V1M.retracted} 条在 v1 里已被撤回，不展示</div>` : ""}
