@@ -2,6 +2,7 @@
   [switch]$SkipRust,
   [switch]$SkipDocs,
   [switch]$SkipUi,
+  [switch]$AllowStaleBuild,
   [string]$Python = "",
   [string]$BuildDir = ""
 )
@@ -12,6 +13,30 @@
 $ErrorActionPreference = "Continue"
 $repo = Split-Path $PSScriptRoot -Parent
 $script:results = @()
+
+# 指错构建目录比想象中常见：跑了半天，其实测的是一份没有新接口的旧二进制，
+# 而报错通常长成 "no v2 route for ..." 这种看不懂的样子。所以先验新鲜度。
+function Get-NewestSourceTime([string]$root) {
+  $src = Join-Path $root "src-tauri\src"
+  $items = @()
+  if (Test-Path $src) { $items += Get-ChildItem $src -Recurse -File -Include *.rs -ErrorAction SilentlyContinue }
+  $cargo = Join-Path $root "src-tauri\Cargo.toml"
+  if (Test-Path $cargo) { $items += Get-Item $cargo }
+  if (-not $items.Count) { return $null }
+  return ($items | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+}
+
+function Test-BuildFresh([string]$dir) {
+  $problems = @()
+  $newest = Get-NewestSourceTime $repo
+  if (-not $newest) { return $problems }
+  foreach ($b in @("mcp_server", "graph-memory-service", "graph-memory-cli")) {
+    $exe = Join-Path $dir "$b.exe"
+    if (-not (Test-Path $exe)) { $problems += "$b.exe 不存在"; continue }
+    if ((Get-Item $exe).LastWriteTime -lt $newest) { $problems += "$b.exe 比 src/ 里的代码旧" }
+  }
+  return $problems
+}
 
 function Resolve-Python {
   if ($Python) { return $Python }
@@ -49,7 +74,24 @@ if (-not $SkipRust) {
   }
 }
 
-if ($BuildDir) { $env:GM_BUILD_DIR = $BuildDir }
+if ($BuildDir) {
+  $stale = Test-BuildFresh $BuildDir
+  if ($stale.Count -gt 0) {
+    if ($AllowStaleBuild) {
+      Write-Host ""
+      Write-Host "警告：指定的构建目录不是最新的（$($stale -join '；')），按 -AllowStaleBuild 继续。" -ForegroundColor Yellow
+    } else {
+      Write-Host ""
+      Write-Host "指定的构建目录不是最新的：" -ForegroundColor Red
+      foreach ($s in $stale) { Write-Host "  · $s" -ForegroundColor Red }
+      Write-Host ""
+      Write-Host "  先重建：.\scripts\rebuild.ps1 -Alt     （或者去掉 -BuildDir，直接用 src-tauri\target\debug）" -ForegroundColor Yellow
+      Write-Host "  确认无所谓就加 -AllowStaleBuild。" -ForegroundColor Yellow
+      exit 1
+    }
+  }
+  $env:GM_BUILD_DIR = $BuildDir
+}
 
 Run-Step "verify-task-center" "三期能力 + 新用户路径（真起服务、真写文件）" {
   & $py (Join-Path $PSScriptRoot "verify-task-center.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
