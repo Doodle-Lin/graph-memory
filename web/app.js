@@ -972,15 +972,59 @@ async function viewReport() {
     { label: "本周", start: thisMonday, end: endOfToday },
     { label: "上周", start: lastMonday, end: lastSundayEnd },
     { label: "近 7 天", start: shift(today, -6), end: endOfToday },
-    { label: "近 30 天", start: shift(today, -29), end: endOfToday }
+    { label: "近 30 天", start: shift(today, -29), end: endOfToday },
+    { label: "自定义", custom: true }
   ];
-  const pick = ranges[Math.min(Math.max(idx, 0), ranges.length - 1)];
+  // 自定义区间：月报跨月、或复盘某个具体阶段都要用到。默认值先给近 7 天。
+  const parseDay = (s) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || "").trim());
+    if (!m) return null;
+    const d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return isNaN(d.getTime()) ? null : d;
+  };
+  const custom = window.__customRange || {};
+  let pick = ranges[Math.min(Math.max(idx, 0), ranges.length - 1)];
+  if (pick.custom) {
+    const from = parseDay(custom.from);
+    const to = parseDay(custom.to);
+    const ok = from && to && from <= to;
+    pick = {
+      label: "自定义",
+      custom: true,
+      start: ok ? from : shift(today, -6),
+      end: ok ? new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999) : endOfToday,
+      invalid: !!custom.from && !!custom.to && !ok
+    };
+  }
   const start = pick.start;
   const end = pick.end;
   const total = Math.round((new Date(end.getFullYear(), end.getMonth(), end.getDate())
     - new Date(start.getFullYear(), start.getMonth(), start.getDate())) / 86400000) + 1;
   const rangeLabel = `${dayKey(start)} → ${dayKey(end)}`;
   const inRange = (d) => d >= start && d <= end;
+  // 区间本身不成立时，一个字都不该显示：显示"另一个区间"的内容会让人以为看到的就是自己输入的那段。
+  if (pick.invalid) {
+    $("#view").innerHTML = `
+      <div class="top"><div><h1>报告</h1><div class="sub">区间不成立：起始日晚于结束日</div></div></div>
+      <div class="toolbar">
+        <div class="seg" id="range">${ranges.map((r,i)=>`<button class="${r===pick?"on":""}" data-r="${i}">${r.label}</button>`).join("")}</div>
+        <div class="search" style="cursor:default;gap:6px">
+          <input type="date" id="cFrom" value="${esc(custom.from || "")}">
+          <span style="color:var(--ink3)">→</span>
+          <input type="date" id="cTo" value="${esc(custom.to || "")}">
+          <button class="btn" id="cApply" style="padding:2px 8px">应用</button>
+        </div>
+      </div>
+      <section class="panel"><div style="padding:34px 20px;text-align:center;color:var(--ink3);font-size:13px;line-height:1.9">
+        这段时间不成立（${esc(custom.from || "")} → ${esc(custom.to || "")}），所以没有可显示的内容。<br>
+        <span style="font-size:12px">把起止改对，再点「应用」。</span>
+      </div></section>`;
+    const applyAgain = () => { window.__customRange = { from: $("#cFrom").value, to: $("#cTo").value }; render(); };
+    $("#cApply").onclick = applyAgain;
+    ["#cFrom", "#cTo"].forEach(sel => $("#cFrom") && $(sel).addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); applyAgain(); } }));
+    document.querySelectorAll("#range button").forEach(b => b.onclick = () => { window.__range = +b.dataset.r; render(); });
+    return;
+  }
 
   // 会话缺口：改了工作区却没写记录。它是这段时间里发生过的事，
   // 所以和日志一样进报告——否则"最该被看见的那种日子"在日报里完全隐形。
@@ -1153,7 +1197,13 @@ async function viewReport() {
         <button class="${mode==="day"?"on":""}" data-m="day">按天</button>
       </div>
       <div class="search" id="repFilter"><span>⌕</span><input id="rq" placeholder="筛项目名"></div>
-      <div class="search" style="cursor:default"><span>⌗</span><span style="color:var(--ink2)">${rangeLabel}</span></div>
+      ${pick.custom ? `<div class="search" style="cursor:default;gap:6px">
+          <input type="date" id="cFrom" value="${esc(custom.from || dayKey(pick.start))}" title="起始日（含）" style="border:0;background:transparent;font:inherit;color:inherit;width:118px">
+          <span style="color:var(--ink3)">→</span>
+          <input type="date" id="cTo" value="${esc(custom.to || dayKey(new Date(pick.end.getFullYear(), pick.end.getMonth(), pick.end.getDate())))}" title="结束日（含）" style="border:0;background:transparent;font:inherit;color:inherit;width:118px">
+          <button class="btn" id="cApply" style="padding:2px 8px">应用</button>
+        </div>${pick.invalid ? `<span class="chip danger">区间不成立：起止反了</span>` : ""}`
+        : `<div class="search" style="cursor:default"><span>⌗</span><span style="color:var(--ink2)">${rangeLabel}</span></div>`}
     </div>
     <div class="repgrid">
       <section class="panel ${mode==="day" ? "byday" : ""}">
@@ -1191,6 +1241,21 @@ async function viewReport() {
     }
   }
   document.querySelectorAll("#rmode button").forEach(b => b.onclick = () => { window.__reportMode = b.dataset.m; render(); });
+  const applyCustom = () => {
+    const from = ($("#cFrom") || {}).value || "";
+    const to = ($("#cTo") || {}).value || "";
+    window.__customRange = { from, to };
+    render();
+  };
+  const ca = $("#cApply");
+  if (ca) {
+    ca.onclick = applyCustom;
+    // 选完日期直接回车也生效，不用再去点按钮
+    ["#cFrom", "#cTo"].forEach(sel => {
+      const el = $(sel);
+      if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); applyCustom(); } });
+    });
+  }
   document.querySelectorAll("[data-goto]").forEach(el => el.onclick = () => { location.hash = el.dataset.goto; });
   document.querySelectorAll("[data-goto2]").forEach(el => el.onclick = () => { location.hash = `#/p/${el.dataset.goto2}`; });
   $("#btnCopy").onclick = () => navigator.clipboard?.writeText(md)
@@ -2062,6 +2127,11 @@ function applyUrlParams() {
   if (qp.get("empty") === "1") demoEmpty = true;
   if (qp.get("mode") === "day") window.__reportMode = "day";
   if (qp.get("range") !== null && qp.get("range") !== "") window.__range = +qp.get("range");
+  // ?from=YYYY-MM-DD&to=YYYY-MM-DD 直接进自定义区间（分享"这段时间"的链接）
+  if (qp.get("from") && qp.get("to")) {
+    window.__customRange = { from: qp.get("from"), to: qp.get("to") };
+    window.__range = 5;
+  }
 }
 applyUrlParams();
 window.addEventListener("hashchange", () => { applyUrlParams(); render(); });
