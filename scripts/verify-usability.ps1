@@ -470,16 +470,6 @@ function Stop-ServiceInstance {
     } catch { }
 }
 
-function Assert-ServiceAlive {
-    param($Instance, [string]$Where)
-    if ($null -eq $Instance) { return }
-    $proc = Get-Process -Id $Instance.Process.Id -ErrorAction SilentlyContinue
-    Need ($null -ne $proc) "服务进程在 $Where 已消失（pid=$($Instance.Process.Id)）"
-    $lines = @()
-    if (Test-Path -LiteralPath $Instance.StdErr) { $lines = @(Get-Content -LiteralPath $Instance.StdErr -Encoding UTF8 -ErrorAction SilentlyContinue) }
-    Need ($lines.Count -eq 0) "服务在 $Where 向 stderr 输出了 $($lines.Count) 行：$((($lines | Select-Object -First 3) -join ' | '))"
-}
-
 # 断言开始前恢复现场：本机离线杀软（如 360/Defender 实时防护）可能把刚启动的
 # 测试服务进程当作未知程序终止。此处按 pid 复核，并在必要时重启同一数据目录
 # （同一把 service-lock.sqlite 保证不会两个实例并存）。
@@ -2079,16 +2069,6 @@ function Read-P3FramedResponse {
         }
     }
     return [pscustomobject]@{ Ok = $true; HeadText = $head; BodyBytes = $body.ToArray(); Note = '' }
-}
-
-# 从服务端落盘的 HTTP 证据里取回请求体文件路径（live 写入只在 http\*.json 里留痕）
-function Get-P3ArtifactFile {
-    param([string]$EvidenceName)
-    $p = Join-Path $script:Ctx.EvidenceDir ("http\{0}.json" -f $EvidenceName)
-    Need (Test-Path -LiteralPath $p) "缺少 HTTP 证据 $p"
-    $m = [regex]::Match([IO.File]::ReadAllText($p, $script:Utf8), '"file"\s*:\s*"((?:[^"\\]|\\.)*)"')
-    Need ($m.Success) "证据 $p 中没有 file 字段"
-    return ($m.Groups[1].Value -replace '\\\\', '\')
 }
 
 # 逐字节比对：哈希与文档中的十六进制字符串大小写无关

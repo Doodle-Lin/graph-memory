@@ -1,4 +1,4 @@
-# Upgrade the local Graph Memory install to the build from this checkout.
+﻿# Upgrade the local Graph Memory install to the build from this checkout.
 #
 # The live host configurations point at %LOCALAPPDATA%\GraphMemory\versions\<version>\, so the
 # upgrade replaces that directory's contents in place: every existing MCP entry keeps working and
@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA 'GraphMemory\workspace-v1' }
 $versionDir = Join-Path (Join-Path $env:LOCALAPPDATA 'GraphMemory\versions') $Version
-if (-not $SourceDir) { $SourceDir = Join-Path $repo 'artifacts\desktop-p6a' }
+if (-not $SourceDir) { $SourceDir = Join-Path $repo 'artifacts\desktop' }
 if (-not $BackupAssembly) { $BackupAssembly = Join-Path $repo 'src-tauri\target\debug\graph-memory-backup.exe' }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backupRoot = Join-Path $env:LOCALAPPDATA "GraphMemory\upgrade-backups\p6-$stamp"

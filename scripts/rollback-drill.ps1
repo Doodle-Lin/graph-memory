@@ -7,7 +7,7 @@
 # starts never exits on its own.
 [CmdletBinding()]
 param(
-    [string]$SourceDir = 'artifacts\desktop-p6a',
+    [string]$SourceDir = 'artifacts\desktop',
     [string]$BackupAssembly = 'src-tauri\target\debug\graph-memory-backup.exe',
     [string]$ServiceExe = 'src-tauri\target\debug\graph-memory-service.exe'
 )
