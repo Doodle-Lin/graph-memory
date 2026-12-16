@@ -8,6 +8,7 @@
 """
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -43,6 +44,22 @@ def check_tables(path, lines, problems):
     flush()
 
 
+def is_tracked(path: Path) -> bool:
+    r = subprocess.run(["git", "ls-files", "--error-unmatch", path.as_posix()], cwd=ROOT,
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def is_ignored(path: Path) -> bool:
+    """被 .gitignore 覆盖 = 克隆里一定没有。目录也要判断（artifacts/ 就是目录）。"""
+    try:
+        rel = path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return False
+    return subprocess.run(["git", "check-ignore", "-q", rel], cwd=ROOT,
+                          capture_output=True).returncode == 0
+
+
 def check_links(path, lines, problems):
     for i, line in enumerate(lines, 1):
         for target in LINK.findall(line):
@@ -54,6 +71,9 @@ def check_links(path, lines, problems):
             resolved = (path.parent / clean).resolve()
             if not resolved.exists():
                 problems.append(f"{path}:{i}: 链接指向不存在的文件：{target}")
+            elif is_ignored(resolved) or (resolved.is_file() and not is_tracked(resolved)):
+                # 在这儿但没入库：别人克隆下来就是死链（artifacts 里的截图就是这种）
+                problems.append(f"{path}:{i}: 链接指向未入库的路径：{target}（克隆后会失效）")
 
 
 def check_fences(path, lines, problems):

@@ -75,6 +75,7 @@ python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批�
 python scripts/verify-v1-memories.py  # v1 记忆卡只读展示
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
 python scripts/check-repo.py          # 依赖都已入库 + 没有写死本机路径（防止"本地能跑、别人不能跑"）
+python scripts/check-clone.py         # 从提交 clone 一份，跑 check-repo / check-docs / 语法编译
 ```
 
 各脚本的断言条数每轮都会变，**以它自己打印的 `N/N 通过` 为准**——文档里不写死会漂的数字。
