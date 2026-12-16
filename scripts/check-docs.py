@@ -44,10 +44,29 @@ def check_tables(path, lines, problems):
     flush()
 
 
+_TRACKED: set[str] | None = None
+
+
+def tracked_set() -> set[str]:
+    """一次性取回全部跟踪文件：每条链接开一个 git 进程会让 check-docs 从秒级掉到分钟级。"""
+    global _TRACKED
+    if _TRACKED is None:
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout
+        _TRACKED = {line.strip() for line in out.splitlines() if line.strip()}
+    return _TRACKED
+
+
 def is_tracked(path: Path) -> bool:
-    r = subprocess.run(["git", "ls-files", "--error-unmatch", path.as_posix()], cwd=ROOT,
-                       capture_output=True, text=True)
-    return r.returncode == 0
+    try:
+        rel = path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return True
+    tracked = tracked_set()
+    if rel in tracked:
+        return True
+    # 目录：任一个被跟踪的文件在它下面就算已入库（链接到 ../../web/ 是合法的）
+    prefix = rel.rstrip("/") + "/"
+    return any(p.startswith(prefix) for p in tracked)
 
 
 def is_ignored(path: Path) -> bool:
@@ -71,9 +90,10 @@ def check_links(path, lines, problems):
             resolved = (path.parent / clean).resolve()
             if not resolved.exists():
                 problems.append(f"{path}:{i}: 链接指向不存在的文件：{target}")
-            elif is_ignored(resolved) or (resolved.is_file() and not is_tracked(resolved)):
-                # 在这儿但没入库：别人克隆下来就是死链（artifacts 里的截图就是这种）
-                problems.append(f"{path}:{i}: 链接指向未入库的路径：{target}（克隆后会失效）")
+            elif not is_tracked(resolved):
+                # 先查"是否入库"（一次集合查询），只有没入库的才去问 .gitignore 要原因
+                why = "被 .gitignore 忽略" if is_ignored(resolved) else "没有加入 git"
+                problems.append(f"{path}:{i}: 链接指向未入库的路径：{target}（{why}，克隆后会失效）")
 
 
 def check_fences(path, lines, problems):
