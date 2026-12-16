@@ -105,6 +105,10 @@ Run-Step "verify-task-mcp" "MCP 五个任务工具（真走 stdio）" {
 # 界面步骤必须回到 target\debug，否则会跑在一份可能过期的构建上（这里踩过一次）。
 if ($BuildDir) { Remove-Item env:GM_BUILD_DIR -ErrorAction SilentlyContinue }
 
+Run-Step "verify-team" "AI 员工全链路 + 协作最小链路（真起服务，假终端值守）" {
+  & $py (Join-Path $PSScriptRoot "verify-team.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+}
+
 if (-not $SkipUi) {
   Run-Step "verify-first-run-ui" "新用户五步（真浏览器，界面点到底）" {
     & $py (Join-Path $PSScriptRoot "verify-first-run-ui.py") 2>&1 | Select-Object -Last 30 | ForEach-Object { "  " + $_ }
@@ -117,6 +121,9 @@ if (-not $SkipUi) {
   }
   Run-Step "verify-v1-memories" "v1 记忆卡（只读、撤回的不展示）" {
     & $py (Join-Path $PSScriptRoot "verify-v1-memories.py") 2>&1 | Select-Object -Last 12 | ForEach-Object { "  " + $_ }
+  }
+  Run-Step "patch-selftest" "改文件的工具自己先被验证（改不到必须报错）" {
+    & $py (Join-Path $PSScriptRoot "patch-selftest.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
   }
 }
 

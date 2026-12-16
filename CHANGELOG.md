@@ -50,6 +50,6 @@
 - **未在真实宿主回合里验证过**：钩子安装器与 hook 脚本通过临时 HOME 与隔离服务测试，但没有跨真实 Claude Code / Codex 回合的端到端证据。首次启用 Codex 钩子需要在 TUI 里批准一次信任。
 - DSH 插件未安装、未验证；ZCode 无 hook 能力。
 - 无自动更新、无代码签名、无安装器（提供 ZIP + 校验和，靠 `scripts/upgrade-local-install.ps1` 原地升级与回滚）。
-- 单机单人：无账号、无同步、无多人协作。
+- 单机单人：无账号、无同步、无多人协作。（这是 1.0.0 发布时的边界；当前开发版的任务中心已在项目内提供 AI 协作与员工值守，见 README。）
 - 启用语义检索时会从 `https://hf-mirror.com` 下载 embedding 模型（`bge-small-zh-v1.5`）到本地缓存；纯关键词模式不联网。
 - 3 天连续运行未跑满（以 6 小时连续运行作为替代证据，详见 `docs/design/ACCEPTANCE.md`）。

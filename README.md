@@ -1,6 +1,8 @@
 # Graph Memory
 
-**任务中心**：多项目并行、多个 AI 工具接力时，打开它 10 秒内知道每个项目"在做什么、卡在哪、下一步是什么"；AI 干完活把状态写回来；日报周报从这些状态直接汇总，不靠回忆。
+**任务中心**以文件夹管理项目。在项目中设定目标，邀请不同工具里的 AI 共同提案、互评和修订，在报告中回顾进展。
+
+想让多个 AI 一起工作，双击 `start-task-center.cmd` → 从文件夹导入 → 协作 → 发起协作。将同一条邀请指令发给每个能读写项目文件的会话。项目页的「AI 员工」可以组一支跨任务的常驻团队：主 AI 拆解派工、验收交付，你只做最终裁决。详见[项目协作](docs/TEAM.md)。
 
 - 真相源是本地库（`%LOCALAPPDATA%\GraphMemory\workspace-v1\tasks-v2.db`），界面、CLI、MCP 用**同一个库**
 - 状态只有五个字段：`state` / `stage` / `next_step` / `blockers` / `done_criteria`，**不存百分比**
@@ -15,8 +17,8 @@
 双击仓库根目录的 **`start-task-center.cmd`**，或：
 
 ```powershell
-.\scripts\start-task-center.ps1            # 起服务 + 开浏览器；关闭窗口即停止
-.\scripts\start-task-center.ps1 -Port 8760 -NoBrowser
+.\scripts\start-task-center.ps1            # Windows + Python 3.10 以上，复用或启动 Rust 服务
+.\scripts\start-task-center.ps1 -Port 8760 -NoBrowser  # 单独运行原生任务服务与基础界面
 ```
 
 它用 `src-tauri\target\debug\graph-memory-service.exe`（**不在 PATH 里**）。没构建过就先跑一次：
@@ -31,9 +33,15 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 
 界面上「＋ 项目」→ **从文件夹导入**：选一个已存在的目录，先给预览，确认才建。同一个目录导两次还是同一个项目；一个项目可以绑多个文件夹。
 
-### 3. 让 AI 知道往哪写
+### 3. 发起协作
 
-项目页的三步引导里点「接入」，或一次做完（先预览、再写入）：
+在项目页的「协作」中选已有任务或直接创建目标。每个成员独立提出完整方案，互评之后推选整合者，再由其他成员复核。协作期间保持启动窗口运行。后续几节介绍可选的自动记录，参加协作无需配置。
+
+也可以走「AI 员工」组一支跨任务的常驻团队：一次邀请，员工值守待办，主 AI 派工和验收，三次交付没通过或有争议时转给你裁决。见[项目协作](docs/TEAM.md) 的「项目员工」。
+
+### 可选 · 让 AI 自动写回状态
+
+项目资料中点「记录配置」，或一次做完（先预览、再写入）：
 
 ```powershell
 .\scripts\install-hook.ps1            # 只看会加什么
@@ -73,6 +81,7 @@ graph-memory-cli task doctor
 ```powershell
 python scripts/verify-task-mcp.py     # MCP 五个任务工具（真走 stdio）
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
+python scripts/verify-team.py        # AI 员工全链路 + 协作最小链路（真起服务，假终端值守）
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
 python scripts/verify-v1-memories.py  # v1 记忆卡只读展示
@@ -81,6 +90,7 @@ python scripts/check-docs.py          # 文档自检：表格完整、链接有�
 python scripts/check-repo.py          # 依赖都已入库 + 没有写死本机路径（防止"本地能跑、别人不能跑"）
 python scripts/check-clone.py         # 从提交 clone 一份，跑 check-repo / check-docs / 语法编译
 python scripts/check-hook.py          # 提交钩子装了没有、装的是不是仓库里这份
+python scripts/patch-selftest.py      # 多行替换工具的自测：改不到必须报错
 ```
 
 各脚本的断言条数每轮都会变，**以它自己打印的 `N/N 通过` 为准**——文档里不写死会漂的数字。
@@ -93,7 +103,7 @@ python scripts/check-hook.py          # 提交钩子装了没有、装的是不�
 .\scripts\install-git-hooks.ps1 -Remove  # 卸载
 ```
 
-完整的九项（约一分钟）仍在 `verify-all.ps1` 里：钩子只放"几秒能跑完、失败一定是真问题"的检查。
+完整的十一项仍在 `verify-all.ps1` 里：钩子只放"几秒能跑完、失败一定是真问题"的检查。
 临时跳过：`git commit --no-verify`。
 
 `-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天；确认旧构建无所谓就加 `-AllowStaleBuild`。

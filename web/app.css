@@ -264,6 +264,12 @@ body.compact .grouplbl{margin:14px 0 6px}
 .topbar{display:none;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--rail);position:sticky;top:0;z-index:20}
 .tb-brand{font-size:13px;font-weight:650;letter-spacing:.01em}
 .tb-nav{display:flex;gap:2px}
+.tb-brand,.tb-nav{flex-shrink:0;white-space:nowrap}
+@media(max-width:480px){
+  .topbar{gap:8px;padding:8px}
+  .tb-src{min-width:0}
+  .tb-nav a{padding:5px 7px}
+}
 .tb-nav a{padding:5px 9px;border-radius:7px;font-size:12.5px;color:var(--ink2)}
 .tb-nav a:hover{background:#eeeee8}
 .tb-nav a.on{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(20,20,20,.05)}
@@ -370,6 +376,50 @@ body.compact .grouplbl{margin:14px 0 6px}
 
 /* 面板标题默认 capitalize，会把 "v1" 渲染成 "V1"；产品名不该被样式改写。 */
 .panel h3.plaincase { text-transform: none; }
+.project-tabs {display:flex;gap:24px;border-bottom:1px solid var(--line);margin:0 0 20px}
+.project-tabs a {font-size:13px;color:var(--ink3);padding:0 2px 11px;border-bottom:2px solid transparent}
+.project-tabs .active {color:var(--accent);border-color:currentColor;font-weight:600}
+.project-tabs .chip {margin-left:6px}
+.cols[hidden],.side[hidden],.hacts [hidden]{display:none}
+.cols.task-focus {grid-template-columns:minmax(210px,26%) minmax(0,1fr)}
+.side.project-info {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start;gap:16px}
+.project-info .panel + .panel {margin:0}
+.project-info .rowact,.roundtable .rowact {opacity:1;padding:6px}
+.advanced-setup {margin-top:22px;font-size:12px;color:var(--ink3)}
+.advanced-setup summary {cursor:pointer}
+.hosts .host {display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:4px 0}
+.hosts .host:hover {color:var(--accent)}
+.wsline code,.roundtable {overflow-wrap:anywhere}
+.rt-intro {text-align:center;padding:54px 22px}
+.rt-intro h2,.rt-summary h2 {font-size:18px;line-height:1.55;margin:12px 0}
+.rt-intro p {max-width:460px;line-height:1.85;color:var(--ink3);margin:12px auto 22px}
+.rt-intro .sub {margin-bottom:0}
+.rt-summary {padding:18px 22px;margin-bottom:18px}
+.rt-summary h2 {white-space:pre-wrap}
+.rt-heading,.rt-event>div {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rt-heading {color:var(--ink3);font-size:12px}
+.rt-heading .chip {margin-right:12px}
+.rt-track {margin:20px 0 0;display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.rt-track span {border-top:3px solid var(--line);padding-top:6px;color:var(--ink3);font-size:12px}
+.rt-track .past {color:var(--accent);border-color:var(--accent)}
+.rt-grid {display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:18px;align-items:start}
+.rt-grid aside {display:grid;min-width:0;gap:12px;position:sticky;top:0}
+.rt-grid .sub {margin:14px 0}
+.rt-grid .kv {margin-top:9px}
+.rt-event {padding:18px 20px}
+.rt-event+.rt-event {border-top:1px solid var(--line)}
+.rt-event>div {justify-content:flex-start}
+.rt-event p {margin:8px 0 0;white-space:pre-wrap;line-height:1.8;color:var(--ink2)}
+.rt-event time,.rt-event small {font-size:12px;color:var(--ink3);margin-left:auto}
+.rt-event small {display:block;margin-top:12px}
+.rt-event blockquote {margin:12px 0 0;background:var(--surface2);padding:12px 14px;font-size:13px;border-left:3px solid var(--accent)}
+@media(max-width:900px) {
+  .rt-grid,.cols.task-focus {grid-template-columns:minmax(0,1fr)}
+  .rt-grid aside {grid-row:1;position:static}
+  .rt-track {grid-template-columns:repeat(3,1fr)}
+  .project-tabs {gap:14px}
+  .project-tabs .chip {display:none}
+}
 
 /* 窄屏：项目页头部改为上下排。否则标题压缩、按钮被挤出可视区（被 main 的 overflow 裁掉，
    连横向滚动都不出现——看起来"没溢出"，其实是点不到）。 */

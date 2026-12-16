@@ -254,7 +254,7 @@ async function loadLive() {
       id: p.id, name: p.name, status: p.status || "active",
       stage: newest ? newest.stage : "—",
       workspaces: p.workspaces || [],
-      hosts, tasks: mapped,
+      hosts, tasks: mapped, discussion: p.discussion,
       gap: gapByProject[p.id] || null,
       lastSessionAt: lastSessionByProject[p.id] || null,
       sessions: (sessionsByProject[p.id] || []).slice(0, 6),
@@ -302,6 +302,7 @@ async function refresh() {
    三条护栏：页面不可见不刷、弹窗开着不刷、正在输入框里打字不刷（避免打断/丢输入）。 */
 function canAutoRefresh() {
   if (!LIVE.on || document.hidden) return false;
+  if ($(".roundtable") && !LIVE.stale) return false; // 讨论区独立刷新，不打断阅读
   const modal = $("#modal");
   if (modal && modal.classList.contains("on")) return false;
   const active = document.activeElement;
@@ -403,12 +404,9 @@ function render() {
   document.querySelectorAll(".tb-nav a").forEach(a =>
     a.classList.toggle("on", a.getAttribute("href") === tbHref));
   $("#navCount").textContent = PROJECTS.filter(p => p.status !== "archived").length;
-  const lastWrite = {};
-  PROJECTS.forEach(p => p.tasks.forEach(t => t.logs.forEach(l => {
-    if (l.actor !== "human" && (!lastWrite[l.actor] || l.at > lastWrite[l.actor])) lastWrite[l.actor] = l.at;
-  })));
-  $("#hosts").innerHTML = Object.entries(HOSTS).filter(([k]) => k !== "human" && k !== "我")
-    .map(([k,v]) => `<div class="host"><span class="dot" style="background:${v.color}"></span><span>${v.label}</span><span class="hl">${lastWrite[k] ? fmt(lastWrite[k]) : "没有记录"}</span></div>`).join("");
+  $("#hosts").innerHTML = PROJECTS.filter(p => p.status !== "archived")
+    .sort((a,b) => (lastAt(b) || 0) - (lastAt(a) || 0)).slice(0,7)
+    .map(p => `<a class="host" href="#/p/${esc(p.id)}">${esc(p.name)}</a>`).join("");
   const src = $("#srcLine");
   const srcTop = $("#srcLineTop");
   const dot = (color) => `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:5px"></span>`;
@@ -460,7 +458,7 @@ function rowHtml(p, i, closed, droppedRow) {
       <div class="pbody">
         <div class="ptop">
           <span class="pname">${esc(p.name)}</span>
-          ${chips}
+          ${chips}${window.roundtable?.badge(p) || ""}
           ${lean ? metaInline : ""}
         </div>
         <div class="pline"><span class="k">现在</span><span class="v ${l?"":"muted"}" title="${l ? esc(`${l.task ? l.task.title : ""}：${l.summary}`) : ""}">${l ? esc(l.summary) : "未记录进展"}</span></div>
@@ -511,17 +509,17 @@ function viewCorridor() {
     : running;
   const emptyState = demoEmpty || (LIVE.on && PROJECTS.length === 0);
   const subLine = emptyState
-    ? "先建一个项目——它决定 AI 该把状态写到哪里"
+    ? "从工作文件夹开始，围绕一个目标一起推敲和交付。"
     : `<b>${running.length}</b> 个项目在跑 · <b>${nBlocked}</b> 个有阻塞 · <b>${closed.length}</b> 个刚结束${dropped.length ? ` · <b>${dropped.length}</b> 个已放弃` : ""} · 最近活动 ${all.filter(lastAt).length ? fmt(new Date(Math.max(...all.filter(lastAt).map(lastAt)))) : "—"}`;
   let html = `${offlineBanner()}
     <div class="top">
       <div>
-        <h1>项目走廊</h1>
+        <h1>我的项目</h1>
         <div class="sub">${subLine}</div>
       </div>
     </div>
     ${(() => {
-      if (!LIVE.on || !DOCTOR || !PROJECTS.length || window.__doctorDismissed) return "";
+      if (!LIVE.on || !DOCTOR || !PROJECTS.length || window.__doctorDismissed || window.roundtable) return "";
       const checks = DOCTOR.checks || [];
       const bad = checks.filter(c => c.level === "fail" || c.level === "warn");
       if (!bad.length) return "";
@@ -540,8 +538,9 @@ function viewCorridor() {
         ${dropped.length ? `<button class="${f==="dropped"?"on":""}" data-f="dropped">已放弃 ${dropped.length}</button>` : ""}
         ${archived.length ? `<button class="${f==="archived"?"on":""}" data-f="archived">已归档 ${archived.length}</button>` : ""}
       </div>
-      <button class="btn primary" id="btnRecord">＋ 记录状态</button>
-      <button class="btn" id="btnNewProject">＋ 项目</button>
+      <button class="btn" id="btnRecord">记录状态</button>
+      <button class="btn primary" id="btnNewProject">${window.roundtable?"＋ 从文件夹导入":"＋ 项目"}</button>
+      ${window.roundtable?'<button class="btn" id="moreProject">其他方式</button>':""}
       <div class="search" onclick="document.getElementById('q').focus()">
         <span>⌕</span><input id="q" placeholder="搜项目 / 任务 / 日志　按 / 聚焦">
       </div>
@@ -550,12 +549,12 @@ function viewCorridor() {
   if (emptyState) {
     html += `
     <div class="empty">
-      <h2>${LIVE.on ? "服务连接正常，但还没有项目" : "还没有任何项目状态"}</h2>
-      <p>这个工具不会自己知道你干了什么。三步之后，第一个项目就会出现在这里。</p>
+      <h2>添加第一个项目</h2>
+      <p>已有项目可以直接从文件夹导入。</p>
       <div class="steps">
         <div class="step"><b>1 · 建一个项目并绑文件夹</b><span>这个目录以后就是它的证据来源；一个项目可以绑多个文件夹。</span></div>
         <div class="step"><b>2 · 写第一个任务</b><span>目标 + 完成条件。没有目标的任务只是一条笔记。</span></div>
-        <div class="step"><b>3 · 让 AI 写第一条状态</b><span><code>graph-memory-cli task log --id … --summary "…"</code>，或让宿主说"记录项目状态"。</span></div>
+        <div class="step"><b>3 · 邀请成员</b><span>把同一份项目指令发给参与者，查看提案、异议和修订。</span></div>
       </div>
       <div style="margin-top:18px"><button class="btn primary" id="btnCreateProject">＋ 建第一个项目</button></div>
     </div>`;
@@ -564,7 +563,8 @@ function viewCorridor() {
     const cp = $("#btnCreateProject");
     if (cp) cp.onclick = openNewProject;
     const np0 = $("#btnNewProject");
-    if (np0) np0.onclick = openNewProject;
+    if (np0) np0.onclick = window.roundtable ? chooseProjectFolder : openNewProject;
+    if ($("#moreProject")) $("#moreProject").onclick = openNewProject;
     return;
   }
 
@@ -621,7 +621,8 @@ function viewCorridor() {
   $("#view").innerHTML = html;
   $("#btnRecord").onclick = () => openRecord();
   const np = $("#btnNewProject");
-  if (np) np.onclick = openNewProject;
+  if (np) np.onclick = window.roundtable ? chooseProjectFolder : openNewProject;
+  if ($("#moreProject")) $("#moreProject").onclick = openNewProject;
   document.querySelectorAll("[data-group]").forEach(b => b.onclick = () => {
     window.__collapsed = window.__collapsed || {};
     // 用渲染时写下的真实状态取反：默认收起的分组第一次点击才是「展开」。(!undefined 会是 true，点了没反应。)
@@ -658,22 +659,25 @@ function viewCorridor() {
 }
 
 async function viewProject(pid, tid) {
+  const route = location.hash;
+  const needInfo = !window.roundtable || route.split("?")[0].endsWith("/info");
   const p = P(pid);
   if (!p) { location.hash = "#/"; return; }
   // 接入/文档是否已经做过：读磁盘现状，让引导卡别一直劝人做已经做过的事。
   let adoptState = null;
   let V1M = null;
-  if (LIVE.on) {
+  if (LIVE.on && needInfo) {
     try { adoptState = await api("/api/v2/projects/adoption", { project_id: p.id }); } catch (e) { adoptState = null; }
     // v1 的记忆：只读展示，不搬进 v2。取不到就不显示这张卡。
     try { V1M = await api("/api/v2/v1/memories", { project_id: p.id }); } catch (e) { V1M = null; }
   }
+  if (route !== location.hash) return;
   const tasks = p.tasks;
   const task = tasks.find(t => t.id === tid) || tasks[0];
   document.title = p.name + " · 任务中心";
   // 断线横幅不属于走廊：项目页同样拿的是"上次读到的数据"，得在同一处说明。
   let html = `${offlineBanner()}
-    <a class="back" href="#/">← 项目走廊</a>
+    <a class="back" href="#/">← 我的项目</a>
     <div class="phead">
       <div>
         <h1><span class="pnamelink" id="btnRenameProject" title="点一下改名">${esc(p.name)}</span> <span class="chip stage">${esc(p.stage)}</span>
@@ -705,20 +709,20 @@ async function viewProject(pid, tid) {
 
       <section class="panel detail">
         ${task ? renderTask(p, task) : `<div class="sbody"><div class="empty" style="padding:22px 26px">
-          <h2>这个项目还是空的，三步就能让它活起来</h2>
-          <p>顺序不重要，但第 1 步决定 AI 会不会自己写回。</p>
+          <h2>这个项目要完成什么？</h2>
+          <p>可以先建任务，也可以在协作中直接写下目标。</p>
+          <button class="btn primary" id="firstTask">＋ 新建任务</button>
+          <details class="advanced-setup"><summary>可选设置 · 自动记录与状态文档</summary>
           <div class="steps">
-            <div class="step"><b>1 · 把接入文件放进目录${adoptState && adoptState.adopted ? ` <span class="chip done">已完成</span>` : ""}</b><span>${adoptState && adoptState.adopted
+            <div class="step"><b>自动记录${adoptState && adoptState.adopted ? ` <span class="chip done">已完成</span>` : ""}</b><span>${adoptState && adoptState.adopted
               ? "目录里已经有接入文件了。以后想撤掉，可以在「接入」里一键撤销。"
-              : "AGENTS.md / CLAUDE.md / .mcp.json。没有它，AI 不会主动记录状态——这是实测出来的。写完可以一键撤销。"}</span>
+              : "安装项目指令和 MCP 配置，用于写回任务状态。参与协作无需安装。"}</span>
               <div style="margin-top:8px"><button class="btn" id="firstAdopt">${adoptState && adoptState.adopted ? "查看接入" : "接入"}</button></div></div>
-            <div class="step"><b>2 · 建第一项在跑的工作</b><span>目标 + 完成条件。没有目标的任务只是一条笔记。</span>
-              <div style="margin-top:8px"><button class="btn" id="firstTask">＋ 新建任务</button></div></div>
-            <div class="step"><b>3 · 生成状态文档（可选）${adoptState && adoptState.doc ? ` <span class="chip done">已完成</span>` : ""}</b><span>${adoptState && adoptState.doc
+            <div class="step"><b>生成状态文档${adoptState && adoptState.doc ? ` <span class="chip done">已完成</span>` : ""}</b><span>${adoptState && adoptState.doc
               ? "目录里已经有 .task-center/status.md 了；库变了它会显示过期，重新生成不会覆盖你手改的内容。"
               : "让目录里有一份人也能读的进度。手改它不会被覆盖。"}</span>
               <div style="margin-top:8px"><button class="btn" id="firstDoc">${adoptState && adoptState.doc ? "查看文档" : "生成文档"}</button></div></div>
-          </div>
+          </div></details>
         </div></div>`}
       </section>
 
@@ -809,6 +813,7 @@ async function viewProject(pid, tid) {
     </div>`;
   $("#view").innerHTML = html;
   $("#btnRecord").onclick = () => openRecord(p.id, task && task.id);
+  if (LIVE.on && window.roundtable) window.roundtable.mount(p, task);
   const et = $("#btnEditTask");
   if (et) et.onclick = () => openEditTask(p, task);
   // 放弃是可逆的：走 task_log 改回未开始，于是这次恢复本身也留下一条记录。
@@ -830,7 +835,7 @@ async function viewProject(pid, tid) {
     }
   };
   const evBody = $("#evBody");
-  if (evBody && LIVE.on) {
+  if (evBody && LIVE.on && needInfo) {
     api("/api/v2/evidence", { project_id: p.id }).then(ev => {
       const box = $("#evBody");
       if (!box) return;
@@ -1405,7 +1410,7 @@ async function viewSettings() {
   }
   if (location.hash !== hashAtStart) return;
 
-  const cli = `graph-memory-cli task log --id <task-id> --summary "做了什么" --actor claude-code --state doing --next "下一步"`;
+  const cli = `graph-memory-cli task log --id <task-id> --summary "做了什么" --actor <tool> --state doing --next "下一步"`;
   const cliShort = `graph-memory-cli task log --id <task-id> --summary "…" --actor <tool>`;
   // 必须定义在 cards 之前：cards 里会用到它，const 在声明前使用会抛 TDZ 错，
   // 整个设置页就会卡在"读取中…"（这轮就是这么踩的）。
@@ -1524,11 +1529,12 @@ async function viewSettings() {
 
   $("#view").innerHTML = `
     ${offlineBanner()}
-    <div class="top"><div><h1>设置</h1><div class="sub">只放会影响"状态可不可信"的信息</div></div></div>
+    <div class="top"><div><h1>设置</h1><div class="sub">管理本地数据、显示偏好和可选的自动记录。</div></div></div>
     <div class="rows">
       ${GROUPS.map(g => {
         const list = cards.filter(c => c.group === g.key);
         if (!list.length) return "";
+        if (g.key==="ai" && window.roundtable) return `<details class="advanced-setup"><summary>高级 · 自动记录与接入诊断</summary><div class="rows">${list.map(cardHtml).join("")}</div></details>`;
         return `<h2 class="gsec">${g.title}<span>${g.hint}</span></h2>` + list.map(cardHtml).join("");
       }).join("")}
     </div>`;
@@ -1755,7 +1761,7 @@ function formDialog({ title, hint, fields, submitLabel = "保存", onSubmit }) {
     btn.textContent = "保存中…";
     try {
       await onSubmit(values);
-      closeModal();
+      if (btn.isConnected) closeModal(); // 预览已替换表单时，保留新弹窗
     } catch (e) {
       fail(friendlyError(e.message || String(e)));
       btn.disabled = false;
@@ -1763,6 +1769,21 @@ function formDialog({ title, hint, fields, submitLabel = "保存", onSubmit }) {
     }
   };
   $("#formGo").onclick = go;
+  const folderInput = $('#dialog input[data-f="path"]');
+  if (folderInput && window.roundtable) {
+    const pick = document.createElement("button");
+    pick.className="btn";
+    pick.textContent="浏览文件夹";
+    folderInput.after(pick);
+    pick.onclick=async()=>{
+      pick.disabled=true;
+      try {
+        const result=await pickNativeFolder();
+        if(result) folderInput.value=result;
+      } catch(e) {fail("无法打开选择器，请粘贴目录路径。"+e.message);}
+      finally {pick.disabled=false;}
+    };
+  }
   document.querySelectorAll("#dialog input").forEach(el =>
     el.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); go(); } }));
   document.querySelectorAll("#dialog textarea").forEach(el =>
@@ -1991,6 +2012,31 @@ async function runUnadopt(p) {
   }
 }
 
+async function pickNativeFolder(){
+  const response=await fetch("/roundtable/pick",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  const result=await response.json();
+  if(!response.ok) throw Error(result.error);
+  return result;
+}
+
+async function chooseProjectFolder(){
+  if (!LIVE.on) return toast("任务服务未连接，请重试");
+  $("#dialog").innerHTML='<header><b>选择项目文件夹</b><button class="btn" id="cancelPicker">关闭</button></header><div class="body"><p id="pickProgress">请在 Windows 文件夹选择器中选择项目目录。</p><button class="btn" id="pasteInstead">改为粘贴路径</button></div>';
+  $("#modal").classList.add("on");
+  const progress=$("#pickProgress");
+  $("#cancelPicker").onclick=closeModal;
+  $("#pasteInstead").onclick=openImportDialog;
+  const current=()=>progress.isConnected && $("#modal").classList.contains("on");
+  try{
+    const path=await pickNativeFolder();
+    if(!current())return;
+    if(!path)return closeModal();
+    progress.textContent="正在检查 "+path;
+    const res=await api("/api/v2/projects/import",{path,dry_run:true});
+    if(current())showImportPreview(path,res);
+  }catch(e){if(current())progress.textContent="无法选择或读取目录，请粘贴路径重试。"+friendlyError(e.message);}
+}
+
 function openNewProject() {
   if (!LIVE.on) { toast("演示模式：建项目需要连上服务（用 --web-root 启动，走 http 打开）"); return; }
   // 先问"哪种方式"：手建，或从文件夹导入。导入是更自然的那条路，所以放在上面。
@@ -1999,6 +2045,7 @@ function openNewProject() {
     <div class="body">
       <button class="pick" id="pickFolder">从文件夹导入
         <small>选一个已存在的目录，项目名默认取目录名；同一个目录导两次还是同一个项目</small></button>
+      ${window.roundtable?'<button class="pick" id="pasteFolder">粘贴文件夹路径</button>':""}
       <button class="pick" id="pickBlank">新建空白项目
         <small>先建项目，稍后在项目页再绑工作区</small></button>
     </div>
@@ -2006,7 +2053,8 @@ function openNewProject() {
       <div><button class="btn" data-close>关闭</button></div></footer>`;
   $("#modal").classList.add("on");
   document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
-  $("#pickFolder").onclick = () => openImportDialog();
+  $("#pickFolder").onclick = window.roundtable ? chooseProjectFolder : openImportDialog;
+  if($("#pasteFolder")) $("#pasteFolder").onclick=openImportDialog;
   $("#pickBlank").onclick = () => openBlankProject();
 }
 
@@ -2031,15 +2079,17 @@ function openImportDialog() {
     fields: [{ name: "path", label: "文件夹路径", required: true, placeholder: "E:\\workspace\\my-project" }],
     submitLabel: "预览",
     onSubmit: async (v) => {
-      const res = await api("/api/v2/projects/import", { path: v.path, dry_run: true });
-      showImportPreview(v.path, res);
+      const path=v.path.replace(/^"(.+)"$/, "$1");
+      const res = await api("/api/v2/projects/import", { path, dry_run: true });
+      showImportPreview(path, res);
     }
   });
 }
 
 function showImportPreview(path, res) {
+  const editable=res.status==="would_create" || !!res.conflicting_project_id;
   const kind = {
-    would_create: ["可以导入", `将创建项目「${res.name}」，并把 ${res.path} 绑成主工作区。`],
+    would_create: ["确认项目", "所选文件夹将作为主工作区。"],
     reused: ["这个目录已经是项目了", `属于「${res.name}」（${res.project_id}）。不会重复创建。`],
     needs_confirm: ["需要你决定", res.reason || "这个文件夹有问题"]
   }[res.status] || ["未知结果", String(res.status)];
@@ -2050,14 +2100,15 @@ function showImportPreview(path, res) {
     <header><b>${esc(kind[0])}</b><button class="btn" data-close>Esc</button></header>
     <div class="body">
       <div class="fhint">${esc(kind[1])}</div>
-      <div class="kv2"><span class="k">目录</span><span class="v">${esc(res.path || path)}</span></div>
-      <div class="kv2"><span class="k">项目名</span><span class="v">${esc(res.name || "—")}</span></div>
+      <div class="kv2"><span class="k">目录</span><span class="v">${esc(path)}</span></div>
+      ${editable?`<div class="field"><label for="importName">${res.conflicting_project_id?"项目重名，请修改名称":"项目名"}</label><input id="importName" value="${esc(res.name)}"></div>`:`<div class="kv2"><span class="k">项目名</span><span class="v">${esc(res.name || "—")}</span></div>`}
+      <div id="importError" class="formerr"></div>
       ${overlap ? `<div class="fhint">这个文件夹里已有的项目：</div>${overlap}` : ""}
     </div>
     <footer><div class="hint">预览没有写入任何东西。</div>
       <div style="display:flex;gap:8px">
         <button class="btn" data-close>取消</button>
-        ${res.status === "would_create" ? `<button class="btn primary" id="doImport">确认导入</button>`
+        ${editable ? `<button class="btn primary" id="doImport">确认导入</button>`
           : res.status === "reused" ? `<button class="btn" id="openExisting">打开这个项目</button>` : ""}
       </div></footer>`;
   $("#modal").classList.add("on");
@@ -2066,14 +2117,23 @@ function showImportPreview(path, res) {
   if (go) go.onclick = async () => {
     go.disabled = true;
     try {
-      const made = await api("/api/v2/projects/import", { path: res.path || path });
-      closeModal();
-      toast("已导入 " + (made.name || ""));
+      const name=$("#importName").value.trim();
+      if(!name)throw Error("请填写项目名");
+      if(res.conflicting_project_id && name===res.name)throw Error("这个项目名已被使用，请换一个名称再导入。");
+      const made = await api("/api/v2/projects/import", { path, name });
+      if(made.status==="needs_confirm")return showImportPreview(path,made);
+      if(!made.project_id)throw Error("服务未返回项目编号，请重试");
+      window.__collapsed={...window.__collapsed,dormant:false};
+      window.__filter="all";
+      window.__q="";
       await refresh();
+      if(!P(made.project_id))throw Error("服务已返回项目编号，但列表暂未同步。请重试，同一目录不会重复创建。");
+      closeModal();
+      toast((made.status==="reused"?"已打开 ":"已导入 ")+made.name);
       location.hash = `#/p/${made.project_id}`;
     } catch (e) {
       go.disabled = false;
-      toast("导入失败：" + friendlyError(e.message));
+      if($("#importError")){ $("#importError").textContent=friendlyError(e.message); $("#importError").classList.add("on"); }
     }
   };
   const open = $("#openExisting");

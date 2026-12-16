@@ -39,9 +39,12 @@ if (-not (Test-Path (Join-Path $web "index.html"))) {
 if (-not $DataDir) { $DataDir = Join-Path $env:LOCALAPPDATA "GraphMemory\workspace-v1" }
 New-Item -ItemType Directory -Force $DataDir | Out-Null
 
-# 上次留下的端口信息要先删掉，否则会读到旧 URL
+# 交互入口复用后台任务服务；无浏览器模式保留原生服务，供独立部署使用。
+if (-not $NoBrowser) {
+  & python (Join-Path $PSScriptRoot "team\server.py") --data-dir $DataDir --port $Port
+  exit $LASTEXITCODE
+}
 $svcJson = Join-Path $DataDir "service.json"
-Remove-Item $svcJson -ErrorAction SilentlyContinue
 
 # 端口被占就交给系统分配（0），从 service.json 里读回真实地址
 $listener = $null
@@ -63,7 +66,7 @@ for ($i = 0; $i -lt 60; $i++) {
   if (Test-Path $svcJson) {
     try {
       $info = Get-Content $svcJson -Raw | ConvertFrom-Json
-      if ($info.api_url) { $apiUrl = $info.api_url; break }
+      if ($info.api_url -and $info.pid -eq $proc.Id) { $apiUrl = $info.api_url; break }
     } catch { }
   }
   if ($proc.HasExited) { break }
