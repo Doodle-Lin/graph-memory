@@ -65,12 +65,16 @@ def tracked(path: Path) -> bool:
 
 
 def local_module(name: str) -> Path | None:
-    """只认 scripts/ 下真实存在的模块；标准库与三方库自动跳过。"""
+    """只认 scripts/ 树里真实存在的模块；标准库与三方库自动跳过。
+
+    递归找：scripts/team 里的内部 import（join.py 依赖 roundtable.py）曾经
+    完全查不到，等于整块新功能对"克隆下来能不能用"零覆盖。
+    """
     base = name.split(".")[0]
     for cand in (SCRIPTS / f"{base}.py", SCRIPTS / base / "__init__.py"):
         if cand.is_file():
             return cand
-    return None
+    return next(SCRIPTS.rglob(f"{base}.py"), None)
 
 
 # 调试残留：这些东西不该进版本库。ignore 规则挡不住 `git add -f`，
@@ -87,8 +91,9 @@ def main() -> int:
     problems: list[str] = []
     checked = 0
 
-    # 1) 脚本里 import 到的本地模块必须入库
-    for script in sorted(SCRIPTS.glob("*.py")):
+    # 1) 脚本里 import 到的本地模块必须入库（rglob：scripts/ 子目录里的脚本同样要查）
+    seen: set[tuple[str, str]] = set()
+    for script in sorted(SCRIPTS.rglob("*.py")):
         # utf-8-sig：带 BOM 的脚本也要能识别 import（第一版就被 BOM 骗过一次）
         text = script.read_text(encoding="utf-8-sig")
         for m in IMPORT_RE.finditer(text):
@@ -98,6 +103,10 @@ def main() -> int:
             mod = local_module(name)
             if not mod or mod == script:
                 continue
+            # 同一文件对同一模块的多条 import 语句只算一处依赖
+            if (script.name, mod.name) in seen:
+                continue
+            seen.add((script.name, mod.name))
             checked += 1
             if not tracked(mod):
                 problems.append(f"{script.name} 依赖 {mod.name}，但它没有被 git 跟踪（可能被 .gitignore 忽略）")
@@ -125,7 +134,21 @@ def main() -> int:
     if ignored("web/_shared.py") or ignored("src-tauri/_shared.py"):
         problems.append(".gitignore 的 _*.py 规则又变回全局了：scripts/ 之外的共享模块会被静默忽略")
 
-    # 4) verify-all 里编排的脚本必须存在
+    # 4) 含中文的 .ps1 必须有 BOM：PowerShell 5.1 按 ANSI 解码无 BOM 的 UTF-8，
+    #    症状是中文变乱码、甚至因为引号配对错乱而整份脚本语法失败（本会话踩过三次）。
+    for ps1 in sorted(SCRIPTS.rglob("*.ps1")):
+        raw = ps1.read_bytes()
+        checked += 1
+        if raw.startswith(b"\xef\xbb\xbf"):
+            continue
+        try:
+            body = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if any(ord(ch) > 127 for ch in body):
+            problems.append(f"{ps1.name} 含非 ASCII 字符却缺少 UTF-8 BOM（PS 5.1 会按 ANSI 解码成乱码）")
+
+    # 5) verify-all 里编排的脚本必须存在
     all_ps1 = SCRIPTS / "verify-all.ps1"
     if all_ps1.is_file():
         text = all_ps1.read_text(encoding="utf-8")
@@ -139,7 +162,7 @@ def main() -> int:
 
     # 3) 脚本里不该写死本机路径（仓库位置 / 用户目录）
     notes: list[str] = []
-    for script in sorted(list(SCRIPTS.glob("*.py")) + list(SCRIPTS.glob("*.ps1"))):
+    for script in sorted(list(SCRIPTS.rglob("*.py")) + list(SCRIPTS.rglob("*.ps1"))):
         probs, found = scan_paths(script, ROOT)
         problems.extend(probs)
         notes.extend(found)

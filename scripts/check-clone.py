@@ -17,18 +17,29 @@ ROOT = Path(__file__).resolve().parent.parent
 
 REQUIRED = [
     "README.md",
+    "docs/TEAM.md",
+    "start-team.cmd",
     "web/index.html",
     "web/app.js",
     "web/app.css",
+    "web/roundtable.js",
+    "web/staff.js",
     "scripts/verify-all.ps1",
     "scripts/verify-task-center.py",
     "scripts/verify-task-mcp.py",
+    "scripts/verify-team.py",
     "scripts/verify-first-run-ui.py",
     "scripts/verify-ui-flows.py",
     "scripts/verify-v1-memories.py",
     "scripts/check-docs.py",
     "scripts/check-repo.py",
     "scripts/ui_harness.py",
+    "scripts/team/roundtable.py",
+    "scripts/team/join.py",
+    "scripts/team/server.py",
+    "scripts/team/staff.py",
+    "scripts/team/SKILL.md",
+    "scripts/team/EMPLOYEE.md",
     "skills/task-center/SKILL.md",
     "docs/design/TASK_CENTER_UI_SPEC.md",
     "docs/design/TASK_CENTER_API_V2.md",
@@ -59,7 +70,7 @@ def main() -> int:
             if not (clone / rel).is_file():
                 problems.append(f"检出里缺少 {rel}")
 
-        scripts = sorted((clone / "scripts").glob("*.py"))
+        scripts = sorted(p for p in (clone / "scripts").rglob("*.py") if "__pycache__" not in p.parts)
         for script in scripts:
             try:
                 py_compile.compile(str(script), cfile=str(work / "x.pyc"), doraise=True)

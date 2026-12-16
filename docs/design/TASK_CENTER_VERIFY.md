@@ -3,7 +3,7 @@
 > 面向下一个维护者。这套东西不是为了"覆盖率好看"，是为了让**界面说什么、库里就真有什么**。
 > 现行规格见 [UI 规范](TASK_CENTER_UI_SPEC.md) 与 [API v2](TASK_CENTER_API_V2.md)。
 
-## 1. 一条命令与九个入口
+## 1. 一条命令与十一个入口
 
 ```powershell
 .\scripts\verify-all.ps1     # 任何一项失败，整体失败；阻断提交
@@ -14,12 +14,14 @@
 | `cargo test --lib` | 状态机、并发、投影、备份、迁移 | 库 |
 | `verify-task-center.py` | 三期能力 + 新用户路径 | 接口 + 磁盘 |
 | `verify-task-mcp.py` | MCP 五个任务工具（真走 stdio） | 协议 |
+| `verify-team.py` | AI 员工全链路（入职→派工→退回返工→验收→回写）+ 协作最小链路，真起服务、用假终端 CLI 值守 | 接口 + 磁盘 + 子进程 |
 | `verify-first-run-ui.py` | 新用户五步，真浏览器点到底 | 界面 |
 | `verify-ui-flows.py` | 键盘、恢复、解绑、周报、批量接入、窄窗口、对比度、规模 | 界面 |
 | `verify-offline-recovery.py` | 服务先坏后好时页面自己恢复（自动重试），不需要人点 | 界面 + 假服务夹具 |
 | `verify-v1-memories.py` | v1 记忆卡只读 | 界面 |
-| `check-docs.py` / `check-repo.py` | 文档表格/链接（含"链接指向未入库文件"）；依赖入库、机器路径、**调试残留不许入库** | 仓库 |
-| `check-clone.py` | 从提交 clone 一份，确认"别人拿到也能跑" | 仓库 |
+| `patch-selftest.py` | 改文件的工具自己先被验证（改不到必须报错） | 工具 |
+| `check-docs.py` / `check-repo.py` | 文档表格/链接（含"链接指向未入库文件"）；依赖入库、机器路径、**调试残留不许入库**、**含中文的 .ps1 必须有 BOM**、**scripts/ 子目录里的依赖同样要入库** | 仓库 |
+| `check-clone.py` | 从提交 clone 一份，确认"别人拿到也能跑"（含 scripts/ 子目录编译） | 仓库 |
 
 `verify-offline-recovery.py` 的夹具是 `scripts/fake-late-service.py`：它静态托管 `web/`，前 3 次 `/api/*` 请求返回 503，之后给固定空库。真服务一启动就是好的，模拟不出"先坏后好"，所以这个夹具不是摆设。**它的反向验证是关掉自动重试**：临时去掉 `web/app.js` 里 `if (!LIVE.on) scheduleStaleRetry();` 那一行，页面应当停在演示横幅、"没人点任何按钮，页面自己连上了"那条断言变红——如果它照样绿，说明测的不是自动恢复。
 
