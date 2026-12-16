@@ -1,0 +1,31 @@
+#!/bin/sh
+# 提交前快速自检：只在几秒内能跑完、且失败一定是真问题的检查。
+# 完整九项用 scripts/verify-all.ps1（约一分钟），别塞进这里。
+# 临时跳过：git commit --no-verify
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$root" || exit 0
+
+py=""
+for c in python python3 py; do
+  if command -v "$c" >/dev/null 2>&1; then py="$c"; break; fi
+done
+if [ -z "$py" ]; then
+  echo "[pre-commit] 找不到 python，跳过自检"
+  exit 0
+fi
+
+echo "[pre-commit] 文档自检（表格/链接/未入库链接）..."
+if ! "$py" scripts/check-docs.py --quiet; then
+  echo "[pre-commit] 文档自检没通过。修好再提交，或 git commit --no-verify 跳过。"
+  exit 1
+fi
+
+echo "[pre-commit] 依赖自检（脚本引用是否入库、是否写死本机路径）..."
+if ! "$py" scripts/check-repo.py --quiet; then
+  echo "[pre-commit] 依赖自检没通过。修好再提交，或 git commit --no-verify 跳过。"
+  exit 1
+fi
+
+echo "[pre-commit] 通过"
+exit 0
