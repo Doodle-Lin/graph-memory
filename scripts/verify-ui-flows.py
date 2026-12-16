@@ -1,4 +1,5 @@
-"""其余界面行为的可重复回归：键盘 / 恢复被放弃的任务 / 解绑工作区 / 报告周区间 / 批量接入预览。
+"""其余界面行为的可重复回归：键盘 / 恢复被放弃的任务 / 解绑工作区 / 报告周区间 / 批量接入预览 /
+断网与报错说人话 / 空态与表单校验。
 
 每个场景单独起一次浏览器与应用（各自全新的临时库）。这样做的原因很实际：
 页面在 `--virtual-time-budget` 用尽后会彻底停摆，把多个场景塞进一次运行，
@@ -465,6 +466,139 @@ DIALOGS = r"""
       fits("R3 接入预览");
 """
 
+OFFLINE_TALK = r"""
+      // 出错时界面得说人话：浏览器给的英文（Failed to fetch 之类）与服务端拒绝的英文原文，
+      // 都必须翻成中文；而且"没写进去"要留在弹窗里，不能一闪而过。
+      var p = await post("/api/v2/projects", { name: "断网演练", workspaces: [{ path: "__WS_A__", role: "main" }] });
+      var t = await post("/api/v2/tasks", {
+        project_id: p.id, title: "断网时也要说人话", goal: "g", stage: "实现", state: "doing",
+        next_step: "x", done_criteria: [{ text: "条件一", done: false }]
+      });
+      await post("/api/v2/log", { task_id: t.id, summary: "先记一条", actor: "human", state: "doing", event_id: "of:1" });
+      await refresh(); location.hash = "#/"; await wait(1200);
+
+      // 1) 翻译规则本身（改前 network / no workspace / not a folder 都是英文裸奔）
+      var cases = [
+        ["TypeError: Failed to fetch", "请求没有送到服务"],
+        ["not a folder: E:\\tmp\\a.txt", "不是一个文件夹"],
+        ["this project has no workspace; nothing to compare", "还没绑定工作区"],
+        ["task not found: t-404", "找不到这项任务"]
+      ];
+      var missed = cases.filter(function (c) { return friendlyError(c[0]).indexOf(c[1]) < 0; });
+      ok(missed.length === 0, "S1 英文原文都翻成中文" + (missed.length ? "（漏了：" + missed.map(function (c) { return c[0]; }).join("；") + "）" : ""));
+
+      // 2) 断网后逐条真实路径
+      var realFetch = window.fetch;
+      window.fetch = function () { return Promise.reject(new TypeError("Failed to fetch")); };
+      await refresh(); await wait(300);
+
+      location.hash = "#/p/" + p.id; await wait(600);
+      ok(await until(function () { return (q("#view").innerText || "").indexOf("上次读到的数据") >= 0 && !!q("#btnRetry"); }, 10000),
+         "S2a 项目页也有离线横幅（不是只有走廊才说）");
+      ok(await until(function () { return (q("#evBody").innerText || "").indexOf("证据读取失败") >= 0; }, 10000), "S2 证据读不到时明说「证据读取失败」");
+      ok(q("#evBody").innerText.indexOf("Failed to fetch") < 0, "S3 证据失败的原因不是英文原文");
+
+      q("#btnHandoff").click();
+      ok(await until(function () { var x = q("#toast"); return x.classList.contains("on") && x.innerText.indexOf("生成续接摘要失败") >= 0; }, 10000), "S4 接力失败有说明");
+      ok(q("#toast").innerText.indexOf("Failed to fetch") < 0, "S5 接力失败的原因不是英文原文");
+
+      var cb = q(".crit input");
+      ok(!!cb, "S6 找到可勾的完成条件");
+      if (cb) {
+        cb.click();
+        ok(await until(function () { return (q("#toast").innerText || "").indexOf("保存失败") >= 0; }, 10000), "S7 勾选落库失败有说明");
+        ok(q("#toast").innerText.indexOf("Failed to fetch") < 0, "S8 勾选失败的原因不是英文原文");
+        ok(cb.checked === false, "S9 勾选失败后复选框回滚（不假装已保存）");
+      }
+
+      location.hash = "#/settings"; await wait(800);
+      ok(await until(function () { return (q("#view").innerText || "").indexOf("请求没有送到服务") >= 0; }, 10000), "S10 设置页读不到服务时给中文原因");
+      ok(q("#view").innerText.indexOf("Failed to fetch") < 0, "S11 设置页不出现英文原文");
+      ok(q("#view").innerText.indexOf("上次读到的数据") >= 0 && !!q("#btnRetry"), "S11a 设置页也有离线横幅");
+
+      location.hash = "#/"; await wait(700);
+      q("#btnRecord").click();
+      await until(function () { return !!q("#rSum"); }, 8000); await wait(300);
+      setVal(q("#rSum"), "断网时写一条");
+      q("#rGo").click();
+      ok(await until(function () { var e = q("#rErr"); return e && e.classList.contains("on"); }, 10000), "S12 断网写入的报错留在弹窗里");
+      var et = q("#rErr").innerText || "";
+      ok(/写入被拒/.test(et) && /请求没有送到服务/.test(et) && et.indexOf("Failed to fetch") < 0,
+         "S13 断网写入的报错是中文且说明没写进去（" + et.slice(0, 50) + "）");
+      ok(q("#modal").classList.contains("on"), "S14 写入失败时弹窗不关");
+      ok(!q("#rGo").disabled && q("#rGo").innerText.trim() === "写入", "S15 写入按钮恢复可点（不停在「写入中…」）");
+      q("#dialog [data-close]").click(); await wait(300);
+
+      // 3) 走廊以外的页面同样得说"这是上次数据"，而且「重试」要真的能恢复
+      location.hash = "#/report"; await wait(600);
+      await refresh();
+      ok(await until(function () {
+        var txt = q("#view").innerText || "";
+        return txt.indexOf("上次读到的数据") >= 0 && txt.indexOf("Failed to fetch") < 0 && !!q("#btnRetry");
+      }, 12000), "S16 断网时报告页也有离线横幅（中文原因 + 重试）");
+
+      window.fetch = realFetch;
+      q("#btnRetry").click();
+      ok(await until(function () {
+        var txt = q("#view").innerText || "";
+        return txt.indexOf("上次读到的数据") < 0 && !q("#btnRetry") && (q("#srcLine").innerText || "").indexOf("已连接") >= 0;
+      }, 15000), "S17 点「重试」后横幅消失、数据源回到已连接");
+
+      // 4) 从没连上过的情形：侧栏也不能把英文原文写在脸上
+      LIVE.on = false; LIVE.error = "TypeError: Failed to fetch"; render(); await wait(500);
+      var src = q("#srcLine").innerText || "";
+      ok(/演示数据/.test(src) && src.indexOf("Failed to fetch") < 0, "S18 演示数据时侧栏原因是中文（" + src + "）");
+      LIVE.on = true; LIVE.error = null; await refresh(); await wait(300);
+"""
+
+EMPTY_STATES = r"""
+      // 空态与表单校验：没数据时要说清"下一步做什么"，校验失败要把话说在弹窗里。
+      await refresh(); location.hash = "#/"; await wait(1200);
+      ok(await until(function () { return (q("#view").innerText || "").indexOf("建第一个项目") >= 0; }, 10000), "U1 空库给出「建第一个项目」这一步");
+      ok(q("#view").innerText.indexOf("0 个项目在跑") < 0, "U2 空库不显示 0 计数");
+
+      q("#btnCreateProject").click(); await wait(400);
+      ok(!!q("#pickBlank"), "U3 新增项目先问「导入还是空白」");
+      q("#pickBlank").click(); await wait(400);
+      q("#formGo").click(); await wait(400);
+      ok(q("#formErr").classList.contains("on") && q("#formErr").innerText.indexOf("不能为空") >= 0, "U4 必填留空：错误就地显示");
+      ok(q("#modal").classList.contains("on"), "U5 校验失败时弹窗不关");
+      setVal(q("#dialog [data-f=name]"), "空态项目");
+      q("#formGo").click();
+      var pid = null;
+      ok(await until(async function () {
+        var ps = (await (await fetch("/api/v2/projects")).json()).projects;
+        var one = ps.filter(function (x) { return x.name === "空态项目"; })[0];
+        pid = one ? one.id : null;
+        return !!pid;
+      }, 10000), "U6 填上名字就能建成功");
+      await refresh();
+      location.hash = "#/p/" + pid;
+      ok(await until(function () {
+        var txt = q("#view").innerText || "";
+        return txt.indexOf("未绑定工作区") >= 0 && txt.indexOf("这个项目还没有任务") >= 0 && txt.indexOf("三步就能让它活起来") >= 0;
+      }, 12000), "U7 没绑工作区 + 0 任务：项目页把两件事都说清楚");
+      q("#btnDoc").click();
+      ok(await until(function () {
+        var x = q("#toast");
+        return x.classList.contains("on") && x.innerText.indexOf("还没绑定工作区") >= 0;
+      }, 10000), "U8 没绑工作区时开文档：错误翻成中文");
+      ok(q("#toast").innerText.indexOf("no workspace") < 0, "U9 不出现英文原文 no workspace");
+
+      location.hash = "#/report";
+      ok(await until(function () { return (q("#view").innerText || "").indexOf("这个区间没有任何记录") >= 0; }, 12000), "U10 报告 0 条时明说「任何记录」");
+
+      location.hash = "#/"; await wait(900);
+      q("#btnNewProject").click(); await wait(400);
+      q("#pickBlank").click(); await wait(400);
+      setVal(q("#dialog [data-f=name]"), "空态项目");
+      q("#formGo").click();
+      ok(await until(function () { var e = q("#formErr"); return e.classList.contains("on") && e.innerText.indexOf("已经有一个叫") >= 0; }, 10000), "U11 撞名：服务端拒绝原因翻成中文留在弹窗");
+      ok(q("#formErr").innerText.indexOf("already exists") < 0, "U12 不出现英文原文 already exists");
+      ok(q("#modal").classList.contains("on") && !q("#formGo").disabled && q("#formGo").innerText.trim() === "建项目", "U13 被拒后弹窗还在、按钮恢复可点");
+      q("#dialog [data-close]").click(); await wait(300);
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -486,6 +620,8 @@ SCENARIOS = [
     ("Q 500px（Chrome 下限）", NARROW.replace("__NARROW__", "true"), ("__WS_A__",), "500,1000"),
     ("R 弹窗 @500x900", DIALOGS, ("__WS_A__",), "500,900"),
     ("S 弹窗 @500x460（矮窗口）", DIALOGS, ("__WS_A__",), "500,460"),
+    ("T 断网与报错说人话", OFFLINE_TALK, ("__WS_A__",)),
+    ("U 空态与表单校验", EMPTY_STATES, None),
 ]
 
 

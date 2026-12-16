@@ -334,7 +334,8 @@ function scheduleStaleRetry() {
 
 function offlineBanner() {
   if (LIVE.stale) {
-    return `<div class="banner"><span>连不上服务（${esc(LIVE.error || "未知原因")}），下面显示的是上次读到的数据。</span>
+    // 原因也走 friendlyError：网络层失败原本是英文原文，会在这里裸奔。
+    return `<div class="banner"><span>连不上服务（${esc(friendlyError(LIVE.error || "") || "未知原因")}），下面显示的是上次读到的数据。</span>
       <button class="btn" id="btnRetry">重试</button></div>`;
   }
   // 首次就连不上：PROJECTS 里还是演示数据。必须说清楚，否则人会以为那 4 个项目是自己的。
@@ -343,7 +344,7 @@ function offlineBanner() {
     // 这里最常见的真实原因是"这个端口上没有服务，回的是别的页面"，原始报文留在悬停里就够。
     const why = /不是 JSON|Unexpected token|DOCTYPE/i.test(raw)
       ? "这个地址上没有任务中心服务"
-      : (raw || "未知原因");
+      : (friendlyError(raw) || "未知原因");
     return `<div class="banner danger" id="demoBanner" title="${esc(raw)}"><span>连不上服务（${esc(why)}）。下面是<b>演示数据</b>，不是你自己的项目。</span>
       <button class="btn" id="btnRetry">重试</button></div>`;
   }
@@ -415,7 +416,7 @@ function render() {
     ? ` · ${String(LIVE.updatedAt.getHours()).padStart(2, "0")}:${String(LIVE.updatedAt.getMinutes()).padStart(2, "0")} 更新`
     : "";
   const stateText = !LIVE.on
-    ? `演示数据 · ${LIVE.error ? esc(LIVE.error.slice(0, 46)) : "未连接服务"}`
+    ? `演示数据 · ${LIVE.error ? esc(friendlyError(LIVE.error).slice(0, 46)) : "未连接服务"}`
     : LIVE.stale
       ? `${dot("var(--warn)")}离线 · 显示上次数据`
       : `${dot("var(--accent)")}已连接`;
@@ -627,8 +628,6 @@ function viewCorridor() {
       window.__collapsed[b.dataset.group] = b.dataset.collapsed !== "1";
     render();
   });
-  const rb = $("#btnRetry");
-  if (rb) rb.onclick = () => refresh();
   document.querySelectorAll(".prow").forEach(el => {
     el.onclick = (e) => { if (e.target.dataset.jump || e.target.dataset.handoff) return; location.hash = "#/p/" + el.dataset.id; };
   });
@@ -672,13 +671,16 @@ async function viewProject(pid, tid) {
   const tasks = p.tasks;
   const task = tasks.find(t => t.id === tid) || tasks[0];
   document.title = p.name + " · 任务中心";
-  let html = `
+  // 断线横幅不属于走廊：项目页同样拿的是"上次读到的数据"，得在同一处说明。
+  let html = `${offlineBanner()}
     <a class="back" href="#/">← 项目走廊</a>
     <div class="phead">
       <div>
         <h1><span class="pnamelink" id="btnRenameProject" title="点一下改名">${esc(p.name)}</span> <span class="chip stage">${esc(p.stage)}</span>
           ${blockers(p).length ? `<span class="chip danger">阻塞 ${blockers(p).length}</span>` : ""}</h1>
-        <div class="wsline">工作区 ${p.workspaces.map(w => `<code>${esc(w.path)}</code><span class="role">${w.role}</span>`).join('<span style="color:var(--line2)">·</span>')}</div>
+        <div class="wsline">工作区 ${p.workspaces.length
+          ? p.workspaces.map(w => `<code>${esc(w.path)}</code><span class="role">${w.role}</span>`).join('<span style="color:var(--line2)">·</span>')
+          : `<span>未绑定工作区 · 自动归属不可用，先在右侧「绑定文件夹」</span>`}</div>
       </div>
       <div class="hacts">
         <button class="btn" id="btnAdopt" title="${adoptState && adoptState.adopted ? "已经接入：点开可以看现状或撤销" : "把 AGENTS.md / CLAUDE.md / .mcp.json 写进项目目录"}">${adoptState && adoptState.adopted ? "接入 ✓" : "接入"}</button>
@@ -841,7 +843,7 @@ async function viewProject(pid, tid) {
         : `<div style="font-size:12px;color:var(--ink3);line-height:1.6">${esc(ev.reason || "读不到证据")}</div>`;
     }).catch(e => {
       const box = $("#evBody");
-      if (box) box.innerHTML = `<div style="font-size:12px;color:var(--ink3);line-height:1.6">证据读取失败：${esc(e.message)}</div>`;
+      if (box) box.innerHTML = `<div style="font-size:12px;color:var(--ink3);line-height:1.6">证据读取失败：${esc(friendlyError(e.message))}</div>`;
     });
   }
   const ad = $("#btnAdopt");
@@ -870,7 +872,7 @@ async function viewProject(pid, tid) {
     try {
       const h = await api("/api/v2/handoff", { project_id: p.id, task_id: task && task.id });
       showHandoff(h);
-    } catch (e) { toast("生成续接摘要失败：" + e.message); }
+    } catch (e) { toast("生成续接摘要失败：" + friendlyError(e.message)); }
   };
   const nt = $("#btnNewTask");
   document.querySelectorAll("[data-unbind]").forEach(b => b.onclick = (e) => {
@@ -979,7 +981,7 @@ async function viewProject(pid, tid) {
       await refresh();
     } catch (e) {
       inp.checked = !inp.checked;
-      toast("保存失败：" + e.message);
+      toast("保存失败：" + friendlyError(e.message));
       inp.disabled = false;
     }
   });
@@ -1277,6 +1279,7 @@ async function viewReport() {
   const dayView = dayRows.join("");
 
   $("#view").innerHTML = `
+    ${offlineBanner()}
     <div class="top">
       <div><h1>报告</h1><div class="sub">从日志直接聚合，不调模型 · <b>${entries.filter(e => !e.gap).length}</b> 条记录${entries.some(e => e.gap) ? ` · <b>${entries.filter(e => e.gap).length}</b> 个未写回的会话` : ""} / <b>${groups.length}</b> 个项目</div></div>
     </div>
@@ -1413,7 +1416,7 @@ async function viewSettings() {
       lines: LIVE.on
         ? [
             ["地址", info?.api_url || location.origin],
-            ["数据目录", info?.data_dir || err || "接口没有返回"],
+            ["数据目录", info?.data_dir || (err ? friendlyError(err) : "接口没有返回")],
             ["实例 ID", info?.instance_id ? info.instance_id.slice(0, 8) + "…（报问题时带上它）" : "—"],
             ["检索", info?.mode === "keyword-only" ? "关键词（本地，不调用外部模型）" : (info?.mode || "—")]
           ]
@@ -1443,7 +1446,7 @@ async function viewSettings() {
     {
       title: "会话观测", group: "ai", when: "怀疑有改动没被记录时",
       lines: watch.error
-        ? [["状态", "读不到：" + watch.error]]
+        ? [["状态", "读不到：" + friendlyError(watch.error)]]
         : watch.count === 0
           ? [
               ["状态", "还没有登记过任何会话"],
@@ -1520,6 +1523,7 @@ async function viewSettings() {
     </article>`;
 
   $("#view").innerHTML = `
+    ${offlineBanner()}
     <div class="top"><div><h1>设置</h1><div class="sub">只放会影响"状态可不可信"的信息</div></div></div>
     <div class="rows">
       ${GROUPS.map(g => {
@@ -1557,6 +1561,10 @@ function setDensity(value) {
 /* 服务端错误保持英文（对 MCP/CLI 稳定可判），界面负责翻译成人话。
    未命中规则的原文照旧显示，不做"出了点问题"这种糊弄。 */
 const ERROR_HINTS = [
+  // 网络层的失败是浏览器给的英文（Failed to fetch 之类），最容易被原样漏到界面上。
+  // 它常被包在"写入被拒："这类前缀里，所以先匹配先翻译。
+  [/Failed to fetch|NetworkError|Load failed|fetch failed|net::ERR_|ERR_CONNECTION/i,
+    () => "请求没有送到服务：它可能没在运行，或这个地址上没有任务中心"],
   [/project name "(.+?)" already exists as (\S+)/, (m) => `已经有一个叫「${m[1]}」的项目了`],
   [/folder (\S+) is already a workspace of (.+?) \((\S+)\)/, (m) => `这个文件夹已经属于「${m[2]}」`],
   [/path is required/, () => "要填文件夹路径"],
@@ -1569,6 +1577,11 @@ const ERROR_HINTS = [
   [/state=blocked requires at least one blocker/, () => "选了阻塞就要写清卡在哪"],
   [/version conflict on \S+: expected \d+, current (\d+)/, (m) => `这条已被别处改过（当前版本 ${m[1]}），刷新后再试`],
   [/folder does not exist: (.+)/, (m) => `文件夹不存在：${m[1]}`],
+  [/not a folder: (.+)/, (m) => `这不是一个文件夹：${m[1]}（要填目录，不是文件）`],
+  [/this project has no workspace; bind a folder before exporting/, () => "这个项目还没绑定工作区：先绑一个文件夹，文档要写在里面"],
+  [/this project has no workspace; nothing to compare/, () => "这个项目还没绑定工作区，没有可对照的文档"],
+  [/task not found: (.+)/, (m) => `找不到这项任务（${m[1]}）：可能已被删掉，刷新看看`],
+  [/project not found: (.+)/, (m) => `找不到这个项目（${m[1]}）：可能已被删掉，刷新看看`],
   [/only folders bound to this project can be opened/, () => "只能打开这个项目已绑定的文件夹"],
   [/this project has no workspace to open/, () => "这个项目还没绑定工作区"],
 ];
@@ -2225,7 +2238,7 @@ function openRecord(pid, tid) {
         toast("已记录 · actor: 我");
         await refresh();
       } catch (e) {
-        showErr("写入被拒：" + e.message);
+        showErr("写入被拒：" + friendlyError(e.message));
         btn.disabled = false;
         btn.textContent = "写入";
       }
@@ -2248,6 +2261,11 @@ $("#modal").onclick = (e) => {
   if (document.querySelector("#dialog [disabled]")) return;
   closeModal();
 };
+/* 断线横幅在走廊、项目页、报告、设置四处都会出现，其中都有「重试」。
+   统一挂一个委托监听，省得每个视图各绑一次（也避免重试按钮在别的页面变哑巴）。 */
+document.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "btnRetry") refresh();
+});
 
 let toastTimer;
 function toast(msg) {
