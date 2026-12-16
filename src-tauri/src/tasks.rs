@@ -1032,6 +1032,8 @@ impl TaskStore {
         let mut best: Option<(String, String, String)> = None;
         for row in rows {
             let (project_id, ws, name) = row?;
+            // 库里的 path 与传进来的 cwd 都走同一个归一:带 `\\?\` 前缀的存量绑定也要能认出来。
+            let ws = normalized_directory(&ws);
             let inside = target == ws || target.starts_with(&format!("{ws}/"));
             if inside && best.as_ref().map_or(true, |b| ws.len() > b.1.len()) {
                 best = Some((project_id, ws, name));
@@ -2090,6 +2092,8 @@ impl TaskStore {
         let mut best: Option<(String, String, String)> = None;
         for row in rows {
             let (project_id, path, name) = row?;
+            // 存量行可能带 Windows 扩展前缀;比较前两侧都归一。
+            let path = normalized_directory(&path);
             let inside = target == path || target.starts_with(&format!("{path}/"));
             if inside && best.as_ref().map_or(true, |b| path.len() > b.1.len()) {
                 best = Some((project_id, path, name));
@@ -2825,6 +2829,31 @@ mod tests {
 
         let empty = s.route("POST", "/api/v2/resolve", json!({"cwd": "   "})).unwrap();
         assert!(empty["project_id"].is_null());
+    }
+
+    /// 同一台 Windows 机器上,界面里绑的目录和另一路传进来的 cwd 常常一个带 `\\?\` 扩展前缀、
+    /// 一个不带。两者必须解析到同一个项目;老库里带前缀的存量绑定也要能认出来。
+    #[test]
+    fn a_windows_extended_prefix_does_not_hide_a_workspace() {
+        let mut s = store();
+        let id = project(&mut s, "App", &[r"\\?\E:\Work\App"]);
+        let resolved = s
+            .route("POST", "/api/v2/resolve", json!({"cwd": "E:/Work/App/src"}))
+            .unwrap();
+        assert_eq!(resolved["project_id"], id.as_str());
+        assert_eq!(resolved["workspace"], "e:/work/app");
+
+        // 存量行(旧版本写进去的带前缀路径):读出来比较前也要归一。
+        let legacy = project(&mut s, "Legacy", &["e:/legacy/app"]);
+        s.db.execute(
+            "UPDATE t2_workspaces SET path=? WHERE project_id=?",
+            params![r"\\?\e:\legacy\app", &legacy],
+        )
+        .unwrap();
+        let resolved = s
+            .route("POST", "/api/v2/resolve", json!({"cwd": "e:/legacy/app/x"}))
+            .unwrap();
+        assert_eq!(resolved["project_id"], legacy.as_str());
     }
 
     #[test]

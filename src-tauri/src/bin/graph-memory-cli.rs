@@ -71,7 +71,8 @@ append-only logs. This is not the memory log; use `graph-memory-cli log` for tha
 
   task adopt --project <id> [--dry-run]
   task adopt --all [--dry-run]
-      把接入文件落到项目的每个工作区：AGENTS.md / CLAUDE.md 追加带标记的一段（已写过就跳过）、
+      把接入文件落到项目的每个工作区：AGENTS.md / CLAUDE.md 追加带标记的一段；
+      已有标记段但内容过期时只刷新段内（报 updated），段外不动，完全一致则跳过（exists）。
       没有 .mcp.json 时新建（已存在则只打印需要手动合并的片段）。
       --all 一次处理所有有工作区的项目（库里导入了一堆项目时用这个），--dry-run 只预览不写。
 

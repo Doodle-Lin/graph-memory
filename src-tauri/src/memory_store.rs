@@ -33,13 +33,24 @@ fn now() -> String {
 /// folder can be attached to two projects and attribution silently picks one of them.
 /// Empty means "unbound" and is always allowed; only bound directories are unique.
 pub(crate) fn normalized_directory(value: &str) -> String {
-    value
+    let slashed = value
         .trim()
         .trim_matches('"')
         .trim()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase()
+        .replace('\\', "/");
+    // P6-A 续:Windows 的扩展长度前缀不是目录本身的一部分。`\\?\C:\x`(换斜杠后是 `//?/c:/x`)
+    // 和 `C:\x` 必须归一到同一种写法,否则"界面里绑过目录、另一路传进来的 cwd 带前缀"就会认不出,
+    // 记录被静默丢进收件箱,而 `doctor` 用 same_dir() 看又说一切正常。`\\?\UNC\srv\share`
+    // 去掉前缀要还原成 `//srv/share`,不能变成 `unc/srv/share`。
+    let head = slashed.to_ascii_lowercase();
+    let without_prefix = if head.starts_with("//?/unc/") {
+        format!("//{}", &slashed[8..])
+    } else if head.starts_with("//?/") {
+        slashed[4..].to_string()
+    } else {
+        slashed
+    };
+    without_prefix.trim_end_matches('/').to_lowercase()
 }
 /// P6-A: normalize then reject a second project claiming an already bound directory.
 fn ensure_directory_free(
@@ -479,6 +490,8 @@ impl MemoryStore {
         let mut best: Option<(String, String, String)> = None;
         for row in rows {
             let (id, name, directory) = row?;
+            // 存量行也按同一规则归一:老版本写进去的 `//?/...` 不该永远认不出。
+            let directory = normalized_directory(&directory);
             let inside = target == directory || target.starts_with(&format!("{directory}/"));
             if inside && best.as_ref().map_or(true, |b| directory.len() > b.2.len()) {
                 best = Some((id, name, directory));
@@ -499,7 +512,7 @@ impl MemoryStore {
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         let mut found = Vec::new();
         for row in rows {
-            let directory = row?;
+            let directory = normalized_directory(&row?);
             if target == directory || target.starts_with(&format!("{directory}/")) {
                 found.push(directory);
             }
@@ -3013,6 +3026,59 @@ mod tests {
             )
             .unwrap();
         assert_eq!(filed["memory"]["project_id"], INBOX_PROJECT_ID);
+    }
+
+    /// Windows 的扩展长度前缀(`\\?\`)不是目录本身的一部分。绑定与按目录认项目都走
+    /// normalized_directory:带前缀的写法和普通写法必须认出同一个项目,否则记录会被静默丢进
+    /// 收件箱,而界面体检用 same_dir() 看又说一切正常(两类判断必须同意)。
+    #[test]
+    fn windows_extended_prefix_does_not_hide_a_bound_directory() {
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let app = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"App","directory":r"\\?\E:\Work\App"}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let resolve = |store: &mut MemoryStore, cwd: &str| -> Value {
+            store
+                .route("POST", "/api/v1/attribution", json!({"cwd":cwd}))
+                .unwrap()
+        };
+        assert_eq!(resolve(&mut store, "E:/Work/App/src")["project"]["id"], app);
+        assert_eq!(
+            resolve(&mut store, r"\\?\E:\Work\App\tools")["project"]["id"],
+            app
+        );
+
+        // 老版本写进库里的带前缀绑定:读出来比较前也要归一,不然它们永远认不出。
+        let legacy = store
+            .route("POST", "/api/v1/projects", json!({"name":"Legacy"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        store
+            .db
+            .execute(
+                "UPDATE work_projects SET directory=? WHERE id=?",
+                rusqlite::params![r"\\?\e:\legacy\app", &legacy],
+            )
+            .unwrap();
+        assert_eq!(
+            resolve(&mut store, "e:/legacy/app/x")["project"]["id"],
+            legacy
+        );
+
+        // `\\?\UNC\srv\share` 去掉前缀后必须还是 UNC(`//srv/share`),不能变成 `unc/srv/share`。
+        assert_eq!(
+            normalized_directory(r"\\?\UNC\srv\share\proj"),
+            "//srv/share/proj"
+        );
     }
 
     // P6-C: the board is a projection, so what matters is which projects appear, in which order,

@@ -803,11 +803,15 @@ impl GraphEngine {
         // 从 query 提取 ASCII 标识符(型号/端口/路径),对每个实体单独 BM25 查,
         // 合并种子集。多实体查询("8397板子和A800的区别")能覆盖两个实体邻域。
         let entities = Self::extract_entities(query);
-        let mut bm25_results = self.bm25_search(query, top_k * 4);
+        // top_k 来自请求(/api/search?top_k=、/api/retrieve、MCP retrieve),必须当不可信输入:
+        // `top_k * 4` 在 debug 构建会因 usize 溢出 panic,release 则回绕成一个巨大的 LIMIT。
+        // 饱和乘法保持"取够多候选"的原意,又不会因为一个异常大值把请求打死。
+        let candidate_top_k = top_k.saturating_mul(4);
+        let mut bm25_results = self.bm25_search(query, candidate_top_k);
         // 每个实体单独 BM25(补充主查询可能漏掉的实体精确匹配)
         for ent in &entities {
             if ent.len() >= 3 {  // 太短的实体不单独查(如"A8")
-                let ent_results = self.bm25_search(ent, top_k * 2);
+                let ent_results = self.bm25_search(ent, top_k.saturating_mul(2));
                 bm25_results.extend(ent_results);
             }
         }
@@ -854,7 +858,7 @@ impl GraphEngine {
         for (rank, (id, _)) in bm25_results.iter().enumerate() {
             *rrf_scores.entry(id.clone()).or_insert(0.0) += 1.0 / (rrf_k + rank as f32 + 1.0);
         }
-        for (rank, (id, _)) in sem_sims.iter().take(top_k * 4).enumerate() {
+        for (rank, (id, _)) in sem_sims.iter().take(candidate_top_k).enumerate() {
             *rrf_scores.entry(id.clone()).or_insert(0.0) += 1.0 / (rrf_k + rank as f32 + 1.0);
         }
         // 归一化 RRF 到 [0,1](用于排序)

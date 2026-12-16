@@ -147,7 +147,7 @@ pub fn download_model(state: &ModelState) {
         // 检查 blob 是否已存在
         let blob_exists = blob_path.exists() && std::fs::metadata(&blob_path).map(|m| m.len() > 0).unwrap_or(false);
         if !blob_exists {
-            *state.current_file.lock().unwrap() = remote.to_string();
+            *lock_or_recover(&state.current_file, "model current file") = remote.to_string();
             let url = format!("{}/{}", HF_MIRROR, remote);
 
             // 流式下载到 blob 文件
@@ -156,7 +156,7 @@ pub fn download_model(state: &ModelState) {
                     let f = match std::fs::File::create(&blob_path) {
                         Ok(f) => f,
                         Err(e) => {
-                            *state.error.lock().unwrap() = Some(format!("Create blob {} failed: {}", blob_hash, e));
+                            *lock_or_recover(&state.error, "model error") = Some(format!("Create blob {} failed: {}", blob_hash, e));
                             state.downloading.store(false, Ordering::Relaxed);
                             return;
                         }
@@ -170,7 +170,7 @@ pub fn download_model(state: &ModelState) {
                             Ok(0) => break,
                             Ok(n) => {
                                 if std::io::Write::write_all(&mut writer, &buf[..n]).is_err() {
-                                    *state.error.lock().unwrap() = Some(format!("Write blob {} failed", blob_hash));
+                                    *lock_or_recover(&state.error, "model error") = Some(format!("Write blob {} failed", blob_hash));
                                     state.downloading.store(false, Ordering::Relaxed);
                                     return;
                                 }
@@ -179,7 +179,7 @@ pub fn download_model(state: &ModelState) {
                                 state.downloaded_bytes.store(downloaded, Ordering::Relaxed);
                             }
                             Err(e) => {
-                                *state.error.lock().unwrap() = Some(format!("Read {} failed: {}", remote, e));
+                                *lock_or_recover(&state.error, "model error") = Some(format!("Read {} failed: {}", remote, e));
                                 state.downloading.store(false, Ordering::Relaxed);
                                 return;
                             }
@@ -189,7 +189,7 @@ pub fn download_model(state: &ModelState) {
                     log::info!("Downloaded {} -> blob {} ({} MB)", remote, &blob_hash[..8], file_size / 1024 / 1024);
                 }
                 Err(e) => {
-                    *state.error.lock().unwrap() = Some(format!("Download {} failed: {}", remote, e));
+                    *lock_or_recover(&state.error, "model error") = Some(format!("Download {} failed: {}", remote, e));
                     state.downloading.store(false, Ordering::Relaxed);
                     return;
                 }
@@ -254,6 +254,19 @@ fn send_error(stream: &mut TcpStream, status: u16, extra_headers: &[(&str, &str)
 /// 既有签名(无额外头)的薄封装:历史调用点语义与输出保持不变。
 fn send_err(stream: &mut TcpStream, status: u16, msg: &str) {
     send_error(stream, status, &[], msg);
+}
+
+/// 取锁,并把"被上一次 panic 毒化"当成可恢复状态:记一笔日志后继续用锁里的数据。
+///
+/// 请求路径上一个边界输入引起的 panic 会把 Mutex 变成 poisoned,之后每次 `.lock().unwrap()`
+/// 都会再 panic:一次局部失败就升级成"整个 API 连不上"。中毒的锁本身仍然能安全取出数据
+/// (Rust 只提供这个入口),所以这里选择继续跑,而不是让服务永久躺下。store 锁早已这么处理,
+/// engine 锁与模型状态锁必须一致。
+fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, what: &str) -> std::sync::MutexGuard<'a, T> {
+    mutex.lock().unwrap_or_else(|poisoned| {
+        log::error!("{} lock was poisoned by an earlier panic; recovering", what);
+        poisoned.into_inner()
+    })
 }
 
 /// 写完拒绝响应后,让对端能完整读到它,再关闭连接(P3-F)。
@@ -616,7 +629,7 @@ fn handle_refine(stream: &mut TcpStream, eng: &EngineHandle) -> bool {
 
     // 短暂加锁:读候选列表(克隆数据,释放锁后 LLM 调用不持锁)
     let (to_refine, total, skipped) = {
-        let e = eng.engine.lock().unwrap();
+        let e = lock_or_recover(&eng.engine, "engine");
         let nodes = e.all_nodes_raw();
         let to_refine: Vec<(String, String, String, String)> = nodes.iter()
             .filter(|(id, title, content, _)| {
@@ -644,7 +657,7 @@ fn handle_refine(stream: &mut TcpStream, eng: &EngineHandle) -> bool {
             Ok((new_title, new_content)) => {
                 // 短暂加锁写回
                 let write_result = {
-                    let mut e = eng.engine.lock().unwrap();
+                    let mut e = lock_or_recover(&eng.engine, "engine");
                     let r = e.update_node_text(id, &new_title, &new_content);
                     if r.is_ok() { e.mark_refined(id); }
                     r
@@ -698,7 +711,7 @@ fn handle_import(
     let source = parse_query_str(raw_query, "source", "all").to_string();
     let enrich_ready;
     let result = {
-        let mut e = eng.engine.lock().unwrap();
+        let mut e = lock_or_recover(&eng.engine, "engine");
         enrich_ready = e.embedder_ready();
         match source.as_str() {
             "all" => crate::importer::import_all_with_opts(&mut e, false),
@@ -733,7 +746,7 @@ fn handle_import(
         let eng = eng.clone();
         std::thread::spawn(move || {
             log::info!("[import] async enrich started after import");
-            let mut e = eng.engine.lock().unwrap();
+            let mut e = lock_or_recover(&eng.engine, "engine");
             match e.enrich_all() {
                 Ok((embs, edges)) => log::info!("[import] async enrich done: {} embs, {} edges", embs, edges),
                 Err(e) => log::warn!("[import] async enrich failed: {}", e),
@@ -768,7 +781,7 @@ fn handle_engine_api(
         return handle_import(stream, raw_query, body, eng);
     }
 
-    let mut e = eng.engine.lock().unwrap();
+    let mut e = lock_or_recover(&eng.engine, "engine");
 
     if clean == "/api/health" && method == "GET" {
         send_json(stream, serde_json::json!({
@@ -1151,10 +1164,7 @@ fn handle(mut stream: TcpStream, root: Option<&Path>, state: &ModelState, eng: O
         if let Some(store) = &state.memory_store {
             // 一次路由里的 panic 不该让之后所有请求都失败：中毒的锁仍然能取出数据，
             // 记一笔再继续。否则一个边界输入就能把整个服务变成"连不上"。
-            let mut guard = store.lock().unwrap_or_else(|poisoned| {
-                log::error!("store lock was poisoned by an earlier panic; recovering");
-                poisoned.into_inner()
-            });
+            let mut guard = lock_or_recover(store, "store");
             match guard.route(method, clean, parse_json_body(&req.body)) {
                 Ok(value) => send_json(&mut stream, value),
                 Err(error) => send_err(&mut stream, error.0, &error.1),
@@ -1265,10 +1275,10 @@ fn handle(mut stream: TcpStream, root: Option<&Path>, state: &ModelState, eng: O
         let downloading = state.downloading.load(Ordering::Relaxed);
         let done = state.done.load(Ordering::Relaxed);
         let ready = state.embedder_ready.load(Ordering::Relaxed);
-        let err = state.error.lock().unwrap().clone();
+        let err = lock_or_recover(&state.error, "model error").clone();
         let dl = state.downloaded_bytes.load(Ordering::Relaxed);
         let total = state.total_bytes.load(Ordering::Relaxed);
-        let cur_file = state.current_file.lock().unwrap().clone();
+        let cur_file = lock_or_recover(&state.current_file, "model current file").clone();
         let pct = if total > 0 { (dl * 100 / total) as u32 } else { 0 };
         let json = serde_json::json!({
             "cached": cached,
@@ -1494,15 +1504,23 @@ mod limits_tests {
 
     /// 起一个线程跑 API-only 监听器;返回端口。线程随测试结束由进程回收。
     fn spawn_listener() -> u16 {
+        spawn_listener_with_engine(test_engine())
+    }
+
+    fn test_engine() -> EngineHandle {
+        EngineHandle {
+            engine: Arc::new(Mutex::new(
+                crate::engine::GraphEngine::new(":memory:").expect("in-memory engine"),
+            )),
+        }
+    }
+
+    /// 用指定引擎起服务:测试毒化锁时必须先把引擎句柄留在自己手里。
+    fn spawn_listener_with_engine(engine: EngineHandle) -> u16 {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
         let port = listener.local_addr().expect("local addr").port();
         std::thread::spawn(move || {
             let state = ModelState::new();
-            let engine = EngineHandle {
-                engine: Arc::new(Mutex::new(
-                    crate::engine::GraphEngine::new(":memory:").expect("in-memory engine"),
-                )),
-            };
             let _ = serve_api(listener, state, engine);
         });
         port
@@ -1876,6 +1894,57 @@ mod limits_tests {
             "408 came back after {:?}, before the {}s deadline",
             elapsed,
             CONNECTION_TIMEOUT.as_secs()
+        );
+    }
+
+    /// 一次请求里的 panic 会把 engine 锁毒化(锁在 unwinding 时仍被持有)。中毒之后服务必须
+    /// 继续回答,而不是每个后续请求都在 `.lock().unwrap()` 上再 panic —— 那等于一个边界输入
+    /// 就把整个 API 永久变成"连不上"。store 锁早已这样恢复,engine 锁必须一致。
+    #[test]
+    fn a_poisoned_engine_lock_does_not_kill_later_requests() {
+        let _gate = test_gate();
+        let engine = test_engine();
+        let poison = engine.engine.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poison.lock().expect("lock before poisoning");
+            panic!("poison the engine mutex on purpose");
+        })
+        .join();
+        assert!(
+            engine.engine.lock().is_err(),
+            "the engine mutex must really be poisoned, otherwise this test proves nothing"
+        );
+        let port = spawn_listener_with_engine(engine);
+        let mut stream = connect(port);
+        let _ = stream.write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let head = read_head(&mut stream);
+        assert!(
+            status_line(&head).starts_with("HTTP/1.1 200"),
+            "a poisoned engine lock must not take the API down, got {:?}",
+            head
+        );
+        assert!(head.to_ascii_lowercase().contains("content-type: application/json"));
+    }
+
+    /// top_k 直接来自请求(`/api/search?top_k=`、`/api/retrieve`)。曾经的 `top_k * 4` 对超大值
+    /// 在 debug 构建里 usize 溢出 panic:请求线程直接死掉、连接被关、客户端拿不到任何响应。
+    #[test]
+    fn an_absurd_top_k_is_answered_instead_of_panicking() {
+        let _gate = test_gate();
+        let port = spawn_listener();
+        let mut stream = connect(port);
+        let body = r#"{"query":"anything","top_k":18446744073709551615}"#;
+        let request = format!(
+            "POST /api/retrieve HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(request.as_bytes());
+        let head = read_head(&mut stream);
+        assert!(
+            status_line(&head).starts_with("HTTP/1.1 200"),
+            "an absurd top_k must not panic the request handler, got {:?}",
+            head
         );
     }
 }
