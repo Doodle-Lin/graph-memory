@@ -185,7 +185,7 @@ graph-memory-cli task import-logs --from v1 --project <id> --dry-run   # 先把 
 - [API v2](docs/design/TASK_CENTER_API_V2.md)：每个 `/api/v2` 端点的请求/响应与不变量（不写死数量，免得跟实现漂开）
 - [宿主接入](docs/design/TASK_CENTER_HOSTS.md)：Claude Code / Codex 怎么接、hook 怎么挂、实测到哪一步
 - [设计缘起与现状对账](docs/design/TASK_CENTER_V0.md)：当初为什么换数据模型，以及哪些没做
-- [验证体系怎么维护](docs/design/TASK_CENTER_VERIFY.md)：七个入口各防什么、断言怎么写、踩过的坑
+- [验证体系怎么维护](docs/design/TASK_CENTER_VERIFY.md)：九个入口各防什么、断言怎么写、踩过的坑
 
 v1（旧交付线）：
 
