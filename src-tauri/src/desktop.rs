@@ -1,4 +1,5 @@
 use crate::{importer, static_server};
+use crate::static_server::lock_or_recover;
 
 use crate::engine::{GraphEngine, RetrieveResult, Node};
 use crate::importer::{import_hermes, import_claude, import_codex, import_all, import_all_with_opts};
@@ -53,13 +54,13 @@ fn get_data_dir() -> std::path::PathBuf {
 #[tauri::command]
 fn stats(state: State<AppState>) -> serde_json::Value {
     log::info!("stats called");
-    let engine = state.engine.lock().unwrap();
+    let engine = lock_or_recover(&state.engine, "engine");
     engine.stats()
 }
 
 #[tauri::command]
 fn health(state: State<AppState>) -> serde_json::Value {
-    let engine = state.engine.lock().unwrap();
+    let engine = lock_or_recover(&state.engine, "engine");
     serde_json::json!({
         "status": "ok",
         "nodes": engine.stats()["node_count"]
@@ -68,20 +69,20 @@ fn health(state: State<AppState>) -> serde_json::Value {
 
 #[tauri::command]
 fn recent(state: State<AppState>, limit: Option<usize>) -> Vec<Node> {
-    let engine = state.engine.lock().unwrap();
+    let engine = lock_or_recover(&state.engine, "engine");
     engine.recent(limit.unwrap_or(20))
 }
 
 #[tauri::command]
 fn retrieve(state: State<AppState>, query: String, top_k: Option<usize>, spread: Option<bool>) -> Result<Vec<RetrieveResult>, String> {
-    let mut engine = state.engine.lock().unwrap();
+    let mut engine = lock_or_recover(&state.engine, "engine");
     engine.retrieve(&query, top_k, spread.unwrap_or(true), 0.0)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn write_memory(state: State<AppState>, content: String, title: String, node_type: String, source: String, metadata: String, auto_link: Option<bool>) -> Result<serde_json::Value, String> {
-    let mut engine = state.engine.lock().unwrap();
+    let mut engine = lock_or_recover(&state.engine, "engine");
     let node = engine.add_node(&content, &title, &node_type, &source, &metadata)
         .map_err(|e| e.to_string())?;
     let links = if auto_link.unwrap_or(true) {
@@ -97,7 +98,7 @@ fn write_memory(state: State<AppState>, content: String, title: String, node_typ
 
 #[tauri::command]
 fn update_memory(state: State<AppState>, query: String, new_content: String, new_title: Option<String>, node_type: Option<String>) -> Result<serde_json::Value, String> {
-    let mut engine = state.engine.lock().unwrap();
+    let mut engine = lock_or_recover(&state.engine, "engine");
     let results = engine.retrieve(&query, Some(1), false, 0.0)
         .map_err(|e| e.to_string())?;
     if let Some(result) = results.first() {
@@ -128,14 +129,14 @@ fn update_memory(state: State<AppState>, query: String, new_content: String, new
 
 #[tauri::command]
 fn graph_snapshot(state: State<AppState>) -> serde_json::Value {
-    let engine = state.engine.lock().unwrap();
+    let engine = lock_or_recover(&state.engine, "engine");
     engine.graph_snapshot()
 }
 
 #[tauri::command]
 fn import_memories(state: State<AppState>, source: Option<String>) -> Result<serde_json::Value, String> {
     log::info!("import_memories called, source={:?}", source);
-    let mut engine = state.engine.lock().unwrap();
+    let mut engine = lock_or_recover(&state.engine, "engine");
     let s = source.unwrap_or_else(|| "all".to_string());
     // 导入后立即补 embedding + auto_link(若模型就绪)
     let enrich = engine.embedder_ready();
@@ -227,7 +228,7 @@ fn download_model(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
             window.emit("download-progress", serde_json::json!({"stage": "done", "message": "模型加载完成!"})).ok();
             // 把 embedder 存到全局状态
             let state = app.state::<AppState>();
-            let mut engine = state.engine.lock().unwrap();
+            let mut engine = lock_or_recover(&state.engine, "engine");
             engine.set_embedder(embedder);
             Ok(serde_json::json!({"status": "ok", "message": "模型下载完成"}))
         }
@@ -439,7 +440,7 @@ pub fn run() {
                         Ok(embedder) => {
                             log::info!("Embedder loaded, enriching existing nodes...");
                             let state = app_handle.state::<AppState>();
-                            let mut engine = state.engine.lock().unwrap();
+                            let mut engine = lock_or_recover(&state.engine, "engine");
                             engine.set_embedder(embedder);
                             if let Ok((embs, edges)) = engine.enrich_all() {
                                 log::info!("Auto-enrich on boot: {} embeddings, {} edges", embs, edges);
@@ -463,7 +464,7 @@ pub fn run() {
                         .join(".cache/fastembed/models--Xenova--bge-small-zh-v1.5");
                     loop {
                         if mon_state.done.load(std::sync::atomic::Ordering::Relaxed) { break; }
-                        if mon_state.error.lock().unwrap().is_some() { break; }
+                        if lock_or_recover(&mon_state.error, "model error").is_some() { break; }
                         let mut total_size: u64 = 0;
                         if cache_dir.exists() {
                             if let Ok(entries) = std::fs::read_dir(&cache_dir) {
@@ -495,7 +496,7 @@ pub fn run() {
                     state.downloading.store(true, std::sync::atomic::Ordering::Relaxed);
                     static_server::download_model(&state);
 
-                    if state.error.lock().unwrap().is_some() {
+                    if lock_or_recover(&state.error, "model error").is_some() {
                         log::error!("Download failed");
                         return;
                     }
@@ -515,7 +516,7 @@ pub fn run() {
                             log::info!("Model loaded successfully!");
                             state.done.store(true, std::sync::atomic::Ordering::Relaxed);
                             let app_state = app_handle.state::<AppState>();
-                            let mut engine = app_state.engine.lock().unwrap();
+                            let mut engine = lock_or_recover(&app_state.engine, "engine");
                             engine.set_embedder(embedder);
                             log::info!("App ready with embedder, enriching existing nodes...");
                             // 模型就绪后,自动为已导入(缺 embedding)的节点补全 + 建边
@@ -525,7 +526,7 @@ pub fn run() {
                         }
                         Err(e) => {
                             log::error!("Model load failed: {}", e);
-                            *state.error.lock().unwrap() = Some(format!("模型加载失败: {}", e));
+                            *lock_or_recover(&state.error, "model error") = Some(format!("模型加载失败: {}", e));
                             state.downloading.store(false, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
@@ -545,7 +546,7 @@ pub fn run() {
                     log::info!("[maintenance] auto-refine: checking for unrefined nodes...");
                     let state = app_handle.state::<AppState>();
                     log::info!("[maintenance] auto-refine: acquiring engine lock...");
-                    let engine = state.engine.lock().unwrap();
+                    let engine = lock_or_recover(&state.engine, "engine");
                     log::info!("[maintenance] auto-refine: lock acquired, reading nodes...");
                     let nodes = engine.all_nodes_raw();
                     log::info!("[maintenance] auto-refine: {} nodes loaded", nodes.len());
@@ -577,7 +578,7 @@ pub fn run() {
                                     Ok((new_title, new_content)) => {
                                         // 短暂加锁写回(只在 update+mark 期间持锁,毫秒级)
                                         let state = app_handle.state::<AppState>();
-                                        let mut engine = state.engine.lock().unwrap();
+                                        let mut engine = lock_or_recover(&state.engine, "engine");
                                         if engine.update_node_text(id, &new_title, &new_content).is_ok() {
                                             engine.mark_refined(id);
                                             refined += 1;
@@ -600,7 +601,7 @@ pub fn run() {
                     loop {
                         log::info!("[maintenance] starting periodic cleanup...");
                         let state = app_handle.state::<AppState>();
-                        let mut engine = state.engine.lock().unwrap();
+                        let mut engine = lock_or_recover(&state.engine, "engine");
 
                         // 1. 遗忘陈旧节点(>180天 + access<2 + degree<2 保留桥节点)
                         let (deleted, kept) = engine.forget_stale(180, 2);

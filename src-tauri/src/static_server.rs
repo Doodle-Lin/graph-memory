@@ -262,7 +262,7 @@ fn send_err(stream: &mut TcpStream, status: u16, msg: &str) {
 /// 都会再 panic:一次局部失败就升级成"整个 API 连不上"。中毒的锁本身仍然能安全取出数据
 /// (Rust 只提供这个入口),所以这里选择继续跑,而不是让服务永久躺下。store 锁早已这么处理,
 /// engine 锁与模型状态锁必须一致。
-fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, what: &str) -> std::sync::MutexGuard<'a, T> {
+pub(crate) fn lock_or_recover<'a, T>(mutex: &'a Mutex<T>, what: &str) -> std::sync::MutexGuard<'a, T> {
     mutex.lock().unwrap_or_else(|poisoned| {
         log::error!("{} lock was poisoned by an earlier panic; recovering", what);
         poisoned.into_inner()
