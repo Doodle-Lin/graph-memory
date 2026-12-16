@@ -1,4 +1,4 @@
-"""干净克隆自检：从提交里 clone 一份出来，确认"别人拿到这个仓库"也能用。\n\n用 --no-hardlinks：仓库可能在另一个盘上（E: → C: 时硬链接会报 "Improper link"），\n这份仓库的 .git 只有几十 MB，复制一遍比修一个跨盘假设便宜。
+"""干净克隆自检：从提交里 clone 一份出来，确认"别人拿到这个仓库"也能用。\n\n用 `git worktree` 而不是 `clone`：不复制对象，只把 HEAD 检出到临时目录；\n`clone --local` 在跨盘时会因为硬链接失败（"Improper link"），关掉硬链接又要复制 70 MB。
 
 本地能跑不代表克隆能跑——这已经踩过两次：共享驱动被 ignore 规则漏掉、
 文档里写死的断言数量。这个脚本换一个工作目录，用克隆里的文件重跑关键检查。
@@ -42,20 +42,22 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="gm-clone-"))
     clone = work / "repo"
     try:
+        # worktree 不复制对象，只把 HEAD 检出到一个新目录——比 clone 快一个数量级。
+        # 语义对我们够用：检出的就是"提交里的东西"。
         r = subprocess.run(
-            ["git", "clone", "--quiet", "--local", "--no-hardlinks", str(ROOT), str(clone)],
+            ["git", "worktree", "add", "--detach", str(clone), "HEAD"],
             capture_output=True, text=True,
         )
         if r.returncode != 0:
-            print("clone 失败：" + (r.stderr or "").strip()[:300])
+            print("worktree 失败：" + (r.stderr or "").strip()[:300])
             return 1
 
         tracked = subprocess.run(["git", "ls-files"], cwd=clone, capture_output=True, text=True).stdout.split()
-        print(f"克隆里 {len(tracked)} 个文件（提交 {subprocess.run(['git','rev-list','--count','HEAD'], cwd=clone, capture_output=True, text=True).stdout.strip()}）")
+        print(f"HEAD 检出 {len(tracked)} 个文件（提交 {subprocess.run(['git','rev-list','--count','HEAD'], cwd=clone, capture_output=True, text=True).stdout.strip()}）")
 
         for rel in REQUIRED:
             if not (clone / rel).is_file():
-                problems.append(f"克隆里缺少 {rel}")
+                problems.append(f"检出里缺少 {rel}")
 
         scripts = sorted((clone / "scripts").glob("*.py"))
         for script in scripts:
@@ -73,8 +75,11 @@ def main() -> int:
             summary = tail[-1] if tail else (r.stderr or "").strip()[:200]
             print(f"{name}: exit={r.returncode} | {summary}")
             if r.returncode != 0:
-                problems.append(f"克隆里 {name} 没通过：{summary}")
+                problems.append(f"检出里 {name} 没通过：{summary}")
     finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(clone)], cwd=ROOT,
+                       capture_output=True)
+        subprocess.run(["git", "worktree", "prune"], cwd=ROOT, capture_output=True)
         shutil.rmtree(work, ignore_errors=True)
 
     print()
@@ -83,7 +88,7 @@ def main() -> int:
     if problems:
         print(f"{len(problems)} 个问题")
         return 1
-    print("干净克隆可以直接用")
+    print("提交检出的这份可以直接用")
     return 0
 
 
