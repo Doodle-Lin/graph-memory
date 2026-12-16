@@ -234,6 +234,16 @@ def main():
                   "CLI 写入也落了库且只有一条")
         else:
             print("SKIP  CLI 未构建，跳过兜底路径检查")
+
+        # 畸形的 Content-Length 不该把进程弄死：原来是 vec![0u8; N]，一个假头就能 OOM abort。
+        bad = subprocess.run([str(MCP)], input=b"Content-Length: 999999999999\r\n\r\n",
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env=env, timeout=30)
+        bad_text = bad.stdout.decode("utf-8", "replace")
+        check("Content-Length" in bad_text and "上限" in bad_text,
+              "畸形 Content-Length 被拒绝并说明原因")
+        check(bad.returncode == 0,
+              f"拒绝之后进程正常退出而不是崩溃（returncode={bad.returncode}）")
     finally:
         svc.terminate()
         try:

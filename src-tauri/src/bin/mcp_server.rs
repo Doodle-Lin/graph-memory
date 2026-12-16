@@ -28,6 +28,9 @@ fn trunc(s: impl AsRef<str>, n: usize) -> String {
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// stdin 上一帧的上限：畸形的 Content-Length 不能让一次分配把进程弄死。
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
 // Instance discovery is shared with the hook CLI so both always resolve the same work library.
@@ -658,8 +661,28 @@ fn main() {
 
         // 检测 Content-Length 分帧
         if line.to_lowercase().starts_with("content-length:") {
-            let content_length: usize = line[15..].trim().parse().unwrap_or(0);
-            if content_length == 0 { continue; }
+            // 不设上限的话，一个畸形的头（比如 999999999999）会让 vec![0u8; N] 直接 OOM abort——
+            // 这不是"请求失败"，是进程没了。上限取 8 MiB：真实消息远小于这个量级。
+            let raw = line[15..].trim().to_string();
+            let content_length: usize = match raw.parse::<usize>() {
+                Ok(n) if n > 0 && n <= MAX_FRAME_BYTES => n,
+                _ => {
+                    log::error!("[mcp] bad Content-Length {:?}", raw);
+                    let err = serde_json::json!({
+                        "jsonrpc": "2.0", "id": serde_json::Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": format!(
+                                "Content-Length {:?} 不是有效数字，或超过上限 {} 字节；为避免一次分配把进程弄死，本次退出，宿主重启即可",
+                                raw, MAX_FRAME_BYTES
+                            )
+                        }
+                    });
+                    let _ = writeln!(stdout, "{}", err);
+                    let _ = stdout.flush();
+                    break;
+                }
+            };
             // 读空行(\r\n)
             let mut crlf = String::new();
             let _ = reader.read_line(&mut crlf);
