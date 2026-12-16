@@ -127,7 +127,7 @@ window.roundtable = (() => {
       const expanded = !!view.querySelector("#rtAuto[open]");
       view.innerHTML=`<section class="panel rt-summary">
         <div class="rt-heading"><div><span class="chip stage">${labels[b.phase]}</span>第 ${b.round} 轮</div>
-        <div>${closed?'<button class="btn" id="rtNew">新一轮协作</button>':'<button class="btn primary" id="rtJoin">复制邀请指令</button>'}</div></div>
+        <div>${closed?'<button class="btn" id="rtNew">新一轮协作</button>':'<button class="btn primary" id="rtJoin">复制邀请指令</button> <button class="btn" id="rtStop">终止本次</button>'}</div></div>
         <h2>${esc(b.goal)}</h2>
         ${b.criteria.length?`<div class="sub">完成条件 · ${b.criteria.map(c=>esc(c.text)).join(" / ")}</div>`:""}
         ${b.phase==="stopped"?"":`<div class="rt-track">${order.map((s,i)=>`<span class="${i<=order.indexOf(b.phase)?"past":""}">${labels[s]}</span>`).join("")}</div>`}
@@ -140,10 +140,9 @@ window.roundtable = (() => {
         <div class="sbody"><b>${esc(pending)}</b>
         ${b.members.map(memberRow).join("")}
         ${b.phase==="propose"&&online>=2?'<button class="btn" id="rtBegin">立即开始互评</button>':""}
-        <p class="sub">${closed?"旧轮次的讨论与成果保留在项目目录。":b.phase==="propose"?"满 "+b.seats+" 人后再等 30 秒。人数不限，同一邀请可发给更多会话。":"新成员可随时参与讨论和成果复核。恢复时沿用原化名。"}</p>
+        <p class="sub">${closed?"旧轮次的讨论与成果保留在项目目录。":(b.phase==="propose"?"满 "+b.seats+" 人后再等 30 秒。人数不限，同一邀请可发给更多会话。":"新成员可随时参与讨论和成果复核。恢复时沿用原化名。")+"每个项目同时只进行一次协作。"}</p>
         ${closed?"":'<button class="btn" id="rtNote">补充意见</button> '}
         <button class="btn" id="rtOpen">${b.phase==="ready"?"打开成果":"协作目录"}</button>
-        ${closed?"":'<button class="rowact" id="rtStop">停止</button>'}
         ${closed || !b.runner?"":`<details id="rtAuto" class="advanced-setup" ${expanded?"open":""}>
           <summary>终端自动参与</summary>
           <p>复制命令前缀，在本机终端末尾加上你的 AI 命令。工具需从标准输入读任务，仅输出 JSON。每个成员单独打开一个终端。</p>
@@ -185,7 +184,7 @@ window.roundtable = (() => {
         catch{prompt("复制同一份邀请指令",text);}
       };
       $("#rtNote").onclick=()=>formDialog({title:"补充意见",hint:"所有成员都可在看板中看到",fields:[{name:"text",label:"意见或新约束",type:"textarea",required:true}],submitLabel:"发送",onSubmit:async v=>paint(await call("note",v))});
-      $("#rtStop").onclick=()=>confirmDialog({title:"停止本次协作？",body:"停止收取新回复，保留已有讨论和成果。",okLabel:"停止",onOk:async()=>paint(await call("stop"))});
+      $("#rtStop").onclick=()=>confirmDialog({title:"终止本次协作？",body:"停止收取新回复，保留已有讨论和成果。每个项目同时只进行一次协作，终止后可以立即发起下一条。",okLabel:"终止",onOk:async()=>paint(await call("stop"))});
     }
     async function poll(){
       if(!view.isConnected)return;
