@@ -422,6 +422,49 @@ ADOPT_UPDATE = r"""
       ok(res.indexOf("更新了标记段") >= 0, "P5 并说明只改标记段");
 """
 
+DIALOGS = r"""
+      var pr = await post("/api/v2/projects", { name: "弹窗演练", workspaces: [{ path: "__WS_A__", role: "main" }] });
+      var t1 = await post("/api/v2/tasks", { project_id: pr.id, title: "把登录页换成新设计并接上错误态与埋点", goal: "减少首次登录放弃率", stage: "实现", state: "doing", next_step: "接上接口错误态" });
+      await refresh(); location.hash = "#/p/" + pr.id;
+      await until(function () { return !!q("#btnRecord"); }, 10000);
+      await wait(400);
+
+      function fits(name) {
+        var d = q(".dialog");
+        if (!d) { ok(false, name + "：弹窗没出现"); return; }
+        var r = d.getBoundingClientRect();
+        var okBox = r.left >= -1 && r.top >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
+        ok(okBox, name + " 完整在视口里（left " + Math.round(r.left) + ", top " + Math.round(r.top) + ", right " + Math.round(r.right) + "/" + window.innerWidth + ", bottom " + Math.round(r.bottom) + "/" + window.innerHeight + "）");
+        // 底部按钮必须看得见，否则这条路在窄屏上等于没有
+        var btns = [].slice.call(d.querySelectorAll("footer .btn"));
+        var hidden = btns.filter(function (b) { var br = b.getBoundingClientRect(); return br.bottom > window.innerHeight + 1 || br.right > window.innerWidth + 1 || br.width === 0; });
+        ok(btns.length > 0 && hidden.length === 0, name + " 底部 " + btns.length + " 个按钮都在视口内");
+        // 内容比视口高时，应当是弹窗内部在滚，而不是把底部按钮顶出屏幕
+        var body = d.querySelector(".body");
+        if (body) {
+          var scrolls = body.scrollHeight > body.clientHeight + 1;
+          ok(true, name + " 内容区" + (scrolls ? ("可滚（" + body.scrollHeight + " > " + body.clientHeight + "）") : "放得下") + "，底部始终可见");
+        }
+      }
+
+      q("#btnRecord").click();
+      await until(function () { return q("#modal").classList.contains("on"); }, 8000);
+      await wait(500);
+      fits("R1 记录状态");
+      q("#dialog [data-close]").click(); await wait(400);
+
+      q("#btnNewTask").click();
+      await until(function () { return q("#modal").classList.contains("on"); }, 8000);
+      await wait(500);
+      fits("R2 新建任务");
+      q("#dialog [data-close]").click(); await wait(400);
+
+      q("#btnAdopt").click();
+      await until(function () { return (q("#dialog").innerText || "").indexOf("接入前的预览") >= 0; }, 10000);
+      await wait(500);
+      fits("R3 接入预览");
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -441,6 +484,8 @@ SCENARIOS = [
     ("P 接入更新", ADOPT_UPDATE, ("__WS_A__",)),
     # Chrome headless 最小窗口宽度是 500：要更小的请求都只给 500，再小的截图是被裁的
     ("Q 500px（Chrome 下限）", NARROW.replace("__NARROW__", "true"), ("__WS_A__",), "500,1000"),
+    ("R 弹窗 @500x900", DIALOGS, ("__WS_A__",), "500,900"),
+    ("S 弹窗 @500x460（矮窗口）", DIALOGS, ("__WS_A__",), "500,460"),
 ]
 
 
