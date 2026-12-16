@@ -44,6 +44,9 @@ if ($Remove) {
 }
 
 New-Item -ItemType Directory -Force (Split-Path $target -Parent) | Out-Null
-Copy-Item -LiteralPath $source -Destination $target -Force
+# 强制 LF：sh 钩子带 CRLF 会以 "command not found" 失败，而且只在别人机器上才会出现。
+# .gitattributes 已经保证检出后是 LF，这里再兜一次，防止复制的源本身被改成 CRLF。
+$text = [IO.File]::ReadAllText($source, [Text.Encoding]::UTF8) -replace "`r`n", "`n"
+[IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "已安装 pre-commit：提交前会跑 check-docs 与 check-repo（约 3 秒，失败则拦下提交）"
 Write-Host "临时跳过：git commit --no-verify"
