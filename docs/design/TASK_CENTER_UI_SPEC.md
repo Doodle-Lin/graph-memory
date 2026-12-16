@@ -249,4 +249,4 @@
 - **启动入口**：仓库根目录的 `start-task-center.cmd`（或 `scripts/start-task-center.ps1`）。它自己找二进制、挑空闲端口、等 `service.json` 就绪再开浏览器。手工敲 `graph-memory-service` 会失败——二进制在 `src-tauri\target\debug\` 下，不在 PATH 里；另外 PowerShell 5.1 读无 BOM 的 .ps1 会按 ANSI 解析中文，脚本必须存成 UTF-8 with BOM。
 - **开发期控件不在界面上**：信息密度的"全量对照"仍是 URL 钩子（`#/?density=full`），空态预览是 `#/?empty=1`，接口自检是 `#/?selftest=1`。**用户可见的密度开关**（舒适/紧凑）在设置页，属于使用者偏好，存本机 `localStorage`。
 - 门禁口径：新增或修改界面行为时，先在本文件里找到对应的一行；找不到就先补一行，再改代码。**"看起来对"不算通过**，必须有截图 / DOM 断言 / 接口核对中的至少一种证据，并写清数据形状与视口。
-- 可复现的验证入口：`scripts/verify-task-center.py`（三期能力 + 新用户路径）、`scripts/verify-task-mcp.py`（MCP 协议层）、`scripts/verify-first-run-ui.py` 与 `verify-ui-flows.py`（真浏览器）、`scripts/verify-v1-memories.py`、`cargo test --lib`。条数以各脚本输出为准。
+- 可复现的验证入口：`scripts/verify-task-center.py`（三期能力 + 新用户路径）、`scripts/verify-task-mcp.py`（MCP 协议层）、`scripts/verify-first-run-ui.py` / `verify-ui-flows.py` / `verify-offline-recovery.py` / `verify-v1-memories.py`（真浏览器）、`cargo test --lib`、`check-docs` / `check-repo` / `check-clone`（仓库自检）。条数以各脚本输出为准。
