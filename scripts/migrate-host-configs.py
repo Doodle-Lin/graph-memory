@@ -14,7 +14,8 @@ import time
 
 APPLY = "--apply" in sys.argv
 HOME = pathlib.Path.home()
-REPO = pathlib.Path("E:/workspace/graph-memory")
+# 从脚本位置推仓库根：写死绝对路径换个 checkout 就跑不了（check-repo 会拦这个）
+REPO = pathlib.Path(__file__).resolve().parent.parent
 NEW_MCP = REPO / "src-tauri/target/debug/mcp_server.exe"
 NEW_SVC = REPO / "src-tauri/target/debug/graph-memory-service.exe"
 DATA_DIR = pathlib.Path.home() / "AppData/Local/GraphMemory/workspace-v1"

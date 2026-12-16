@@ -15,7 +15,7 @@ SCRIPTS = ROOT / "scripts"
 IMPORT_RE = re.compile(r"^\s*(?:import\s+([A-Za-z_][\w.]*)|from\s+([A-Za-z_][\w.]*)\s+import)", re.M)
 
 # 盘符路径。首字符限定为字母/数字/下划线/汉字，避免把文档里的 `s:\-|]` 之类当成路径。
-DRIVE_PATH = re.compile(r"[A-Za-z]:\\[A-Za-z0-9_\u4e00-\u9fff.][^\s\"'`|<>,;)]*")
+DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/][A-Za-z0-9_\u4e00-\u9fff.][^\s\"'`|<>,;)]*")
 
 
 def is_comment(line: str) -> bool:
@@ -37,7 +37,7 @@ def scan_paths(path: Path, repo_root: Path) -> tuple[list[str], list[str]]:
             continue
         for m in DRIVE_PATH.finditer(line):
             p = m.group(0)
-            low = p.lower()
+            low = p.replace("/", "\\").lower()  # 候选路径也要归一，否则 E:/... 与 E:\... 比不出相等
             if low.startswith(root):
                 problems.append(f"{path.name}:{i} 写死了本机仓库路径：{p}")
             elif "\\users\\" in low:
