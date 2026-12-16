@@ -6,6 +6,7 @@
 后面的场景就会卡在"点了没反应"上——那不是产品的问题。
 """
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import ui_harness as d
 
@@ -638,19 +639,28 @@ def seed_stale_block(data, ws, ws2):
     (ws / ".mcp.json").write_text('{"mcpServers": {"taskcenter": {"command": "x"}}}\n', encoding="utf-8")
 
 
+def run_one(spec):
+    """跑单个场景。每个场景自带服务/数据/浏览器，所以可以并行——只是 harness 文件名必须唯一。"""
+    name, js, needs, *rest = spec
+    window_size = rest[0] if rest else "1440,1000"
+    if needs:
+        def builder(ctx, js=js):
+            return js.replace("__WS_A__", ctx["ws"]).replace("__WS_B__", ctx["ws2"])
+        body = builder
+    else:
+        body = js
+    seed = seed_stale_block if name.startswith("P ") else None
+    lines, note = d.run(body, budget_ms=120000, window_size=window_size, seed=seed)
+    return name, lines, note
+
+
 def main() -> int:
     all_lines, failures = [], 0
-    for name, js, needs, *rest in SCENARIOS:
-        window_size = rest[0] if rest else "1440,1000"
-        if needs:
-            def builder(ctx, js=js):
-                out = js.replace("__WS_A__", ctx["ws"]).replace("__WS_B__", ctx["ws2"])
-                return out
-            body = builder
-        else:
-            body = js
-        seed = seed_stale_block if name.startswith("P ") else None
-        lines, note = d.run(body, budget_ms=120000, window_size=window_size, seed=seed)
+    # 串行要 8x 秒；这些场景彼此不共享任何东西，并行把反馈时间压到 1/3 左右。
+    workers = max(1, min(3, len(SCENARIOS)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(run_one, SCENARIOS))
+    for name, lines, note in results:
         print(f"— {name}")
         if note:
             print("  FAIL  " + note)

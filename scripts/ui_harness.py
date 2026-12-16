@@ -123,7 +123,9 @@ def run(js_body, budget_ms: int = 40000, keep: bool = False, seed=None, window_s
         js_body = js_body({"ws": str(ws).replace("\\", "\\\\"), "ws2": str(ws2).replace("\\", "\\\\")})
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    harness = WEB / "_ui-harness.html"
+    # 每次运行用独立文件名：两个场景同时跑（并行）会互相覆盖同一份 harness，
+    # 症状是断言串到别人的场景里，或者 web/ 里留下一个残留文件。
+    harness = WEB / f"_ui-harness-{work.name}.html"
     harness.write_text(
         (WEB / "index.html").read_text(encoding="utf-8").replace("</body>", wrap(js_body) + "</body>"),
         encoding="utf-8",
@@ -146,7 +148,7 @@ def run(js_body, budget_ms: int = 40000, keep: bool = False, seed=None, window_s
             [
                 chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-crash-reporter",
                 f"--user-data-dir={work / 'chrome'}", f"--window-size={window_size}",
-                f"--virtual-time-budget={budget_ms}", "--dump-dom", f"{base}/_ui-harness.html",
+                f"--virtual-time-budget={budget_ms}", "--dump-dom", f"{base}/{harness.name}",
             ],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240,
         ).stdout or ""
