@@ -23,7 +23,9 @@ regression_snapshots/
 web/_*.html
 *.orig
 *.rej
-_*.py
+# 诊断脚本只写在 scripts/ 下。这条原来是无前缀的 _*.py（全局），曾把共享驱动 ui_harness.py
+# 一起忽略掉，症状是"本地能跑、别人克隆下来跑不了"。收窄到 scripts/ 后，别处漏写同名模块也能被发现。
+scripts/_*.py
 *_test.py
 *_debug.py
 benchmark_report*.json

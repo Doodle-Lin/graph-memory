@@ -110,7 +110,22 @@ def main() -> int:
                 checked += 1
                 break
 
-    # 3) verify-all 里编排的脚本必须存在
+    # 3) .gitignore 的作用域：诊断脚本只在 scripts/ 下忽略。
+    # 这条防的是真实事故：全局 _*.py 曾把共享驱动 ui_harness.py 一起忽略，
+    # 结果本地一切正常、别人克隆下来 import 失败。
+    def ignored(rel: str) -> bool:
+        r = subprocess.run(["git", "check-ignore", "-q", "--no-index", rel], cwd=ROOT,
+                           capture_output=True)
+        return r.returncode == 0
+
+    checked += 1
+    if not ignored("scripts/_diag.py"):
+        problems.append(".gitignore 没再忽略 scripts/_*.py：诊断脚本会被一起提交")
+    checked += 1
+    if ignored("web/_shared.py") or ignored("src-tauri/_shared.py"):
+        problems.append(".gitignore 的 _*.py 规则又变回全局了：scripts/ 之外的共享模块会被静默忽略")
+
+    # 4) verify-all 里编排的脚本必须存在
     all_ps1 = SCRIPTS / "verify-all.ps1"
     if all_ps1.is_file():
         text = all_ps1.read_text(encoding="utf-8")
