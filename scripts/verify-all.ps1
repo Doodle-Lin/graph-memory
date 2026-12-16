@@ -127,6 +127,9 @@ if (-not $SkipDocs) {
   Run-Step "check-repo" "脚本依赖都已入库；没有写死本机路径" {
     & $py (Join-Path $PSScriptRoot "check-repo.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
   }
+  Run-Step "check-hook" "提交钩子装了没有、装的是不是仓库里这份" {
+    & $py (Join-Path $PSScriptRoot "check-hook.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
+  }
   Run-Step "check-clone" "从提交 clone 一份出来，确认别人拿到也能用" {
     & $py (Join-Path $PSScriptRoot "check-clone.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
   }

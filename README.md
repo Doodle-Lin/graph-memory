@@ -80,9 +80,21 @@ python scripts/verify-offline-recovery.py  # 服务先坏后好，页面自己�
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
 python scripts/check-repo.py          # 依赖都已入库 + 没有写死本机路径（防止"本地能跑、别人不能跑"）
 python scripts/check-clone.py         # 从提交 clone 一份，跑 check-repo / check-docs / 语法编译
+python scripts/check-hook.py          # 提交钩子装了没有、装的是不是仓库里这份
 ```
 
 各脚本的断言条数每轮都会变，**以它自己打印的 `N/N 通过` 为准**——文档里不写死会漂的数字。
+
+### 让检查在提交时自动跑
+
+```powershell
+.\scripts\install-git-hooks.ps1          # 装 pre-commit：提交前跑 check-docs + check-repo（约 3 秒）
+.\scripts\install-git-hooks.ps1 -Check   # 只看装没装、是不是仓库里那份
+.\scripts\install-git-hooks.ps1 -Remove  # 卸载
+```
+
+完整的九项（约一分钟）仍在 `verify-all.ps1` 里：钩子只放"几秒能跑完、失败一定是真问题"的检查。
+临时跳过：`git commit --no-verify`。
 
 `-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天；确认旧构建无所谓就加 `-AllowStaleBuild`。
 
