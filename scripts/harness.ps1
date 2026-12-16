@@ -1,5 +1,10 @@
-﻿<#
+<#
 Graph Memory — E2E Harness
+
+【v1 时代的端到端脚本，手工运行；不在 verify-all 里】
+它跑的是桌面端 + /api/import 那套 v1 链路，需要先构建桌面版（scripts/build-desktop.ps1）。
+任务中心（v2）的验证在 scripts/verify-*.py 与 verify-all.ps1 里，与这个脚本无关。
+保留它是因为 v1 桌面版仍在发布；文档 docs/HARNESS.md 仍指向它。
 
 用途:一条命令启动桌面应用、自动发现端口、跑全链路断言、捕获前端 JS 错误、清理退出。
 退出码:0 = 全部通过,1 = 有失败。可直接用于 CI / 回归。

@@ -1,4 +1,4 @@
-﻿# One-line work log from any agent shell.
+# One-line work log from any agent shell.
 #
 # Fills in what the shell already knows — the working directory, the host, the session id — so the
 # caller only has to pass the conclusion. In a DSH session the host and session come from the
@@ -42,8 +42,15 @@ function Resolve-Cli {
     }
     $beside = Join-Path $PSScriptRoot 'graph-memory-cli.exe'
     if (Test-Path -LiteralPath $beside) { return $beside }
-    $packaged = Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts\desktop\graph-memory-cli.exe'
-    if (Test-Path -LiteralPath $packaged) { return $packaged }
+    # 发布目录有几种历史名字（desktop 是现在的，另两个是特定轮次的临时目录）。
+    # 原来只写了 desktop 一个，而 build-desktop 并不产出 cli，所以这条兜底永远不会命中。
+    $root = Split-Path $PSScriptRoot -Parent
+    foreach ($name in @('desktop', 'ci-desktop', 'desktop-p6a')) {
+        $packaged = Join-Path $root "artifacts\$name\graph-memory-cli.exe"
+        if (Test-Path -LiteralPath $packaged) { return $packaged }
+    }
+    $debugCli = Join-Path $root 'src-tauri\target\debug\graph-memory-cli.exe'
+    if (Test-Path -LiteralPath $debugCli) { return $debugCli }
     $found = Get-Command 'graph-memory-cli' -ErrorAction SilentlyContinue
     if ($found) { return $found.Source }
     return ''

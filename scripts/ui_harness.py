@@ -188,7 +188,3 @@ def report(lines: list[str], note: str = "") -> int:
     print(f"{len(lines)}/{len(lines)} 通过")
     return 0
 
-
-def api(base_needed: bool = True):
-    """给需要在 Python 侧核对结果的场景用（当前未使用，保留接口）。"""
-    return json

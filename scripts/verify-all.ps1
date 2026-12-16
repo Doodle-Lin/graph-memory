@@ -112,6 +112,9 @@ if (-not $SkipUi) {
   Run-Step "verify-ui-flows" "其余界面行为：键盘 / 恢复 / 解绑 / 周报 / 批量接入" {
     & $py (Join-Path $PSScriptRoot "verify-ui-flows.py") 2>&1 | Select-Object -Last 30 | ForEach-Object { "  " + $_ }
   }
+  Run-Step "verify-offline-recovery" "服务先坏后好：页面自己恢复（假服务 503 → 正常）" {
+    & $py (Join-Path $PSScriptRoot "verify-offline-recovery.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+  }
   Run-Step "verify-v1-memories" "v1 记忆卡（只读、撤回的不展示）" {
     & $py (Join-Path $PSScriptRoot "verify-v1-memories.py") 2>&1 | Select-Object -Last 12 | ForEach-Object { "  " + $_ }
   }

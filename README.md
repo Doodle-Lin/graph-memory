@@ -76,6 +76,7 @@ python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口�
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
 python scripts/verify-v1-memories.py  # v1 记忆卡只读展示
+python scripts/verify-offline-recovery.py  # 服务先坏后好，页面自己恢复（用假服务夹具）
 python scripts/check-docs.py          # 文档自检：表格完整、链接有效、围栏成对
 python scripts/check-repo.py          # 依赖都已入库 + 没有写死本机路径（防止"本地能跑、别人不能跑"）
 python scripts/check-clone.py         # 从提交 clone 一份，跑 check-repo / check-docs / 语法编译

@@ -1,6 +1,12 @@
-﻿#!/usr/bin/env pwsh
+#!/usr/bin/env pwsh
 <#
     P0-D 独立端到端验收脚本（黑盒）。
+
+    【手工运行；没有接进 verify-all / CI】
+    原因：它需要先构建桌面版（scripts/build-desktop.ps1），而任务中心那套验证
+    （scripts/verify-*.py、verify-all.ps1）刻意不依赖桌面构建。
+    改动这里请手工跑一遍：又是 `-SyntaxOnly` 先自检，再跑完整模式。
+
     契约：docs/design/USABILITY_P0.md（唯一来源）。
 
     安全/稳妥约定（Python 式）：
