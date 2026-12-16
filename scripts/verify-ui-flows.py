@@ -119,7 +119,13 @@ NARROW = r"""
       await post("/api/v2/projects", { name: "没有任务的项目", workspaces: [] });
       var t1 = await post("/api/v2/tasks", { project_id: p1.id, title: "把登录页换成新设计并接上错误态与埋点", goal: "减少首次登录放弃率", stage: "实现", state: "doing", next_step: "接上接口错误态" });
       await post("/api/v2/log", { task_id: t1.id, summary: "骨架完成，等接口联调", actor: "human", state: "doing", event_id: "nw:1" });
-      function over() { var de = document.documentElement; return de.scrollWidth - window.innerWidth; }
+      // 真正的横向溢出发生在滚动容器 main 里：documentElement 不会变宽，
+      // 所以只量它会在窄屏"看起来正常"而按钮其实被裁掉。
+      function over() {
+        var m = document.querySelector("main");
+        if (!m) { var de = document.documentElement; return de.scrollWidth - window.innerWidth; }
+        return Math.max(m.scrollWidth - m.clientWidth, document.documentElement.scrollWidth - window.innerWidth);
+      }
       // 先把新项目读进内存，否则跳过去会被 viewProject 弹回走廊——上一版就是这么假通过的
       await refresh(); await wait(800);
       var routes = [["#/", "走廊"], ["#/p/" + p1.id, "项目页"], ["#/report", "报告"], ["#/settings", "设置"]];
@@ -433,6 +439,8 @@ SCENARIOS = [
     ("N 颜色之外有文字", COLORNOTONLY, None),
     ("O 规模 200", SCALE, None),
     ("P 接入更新", ADOPT_UPDATE, ("__WS_A__",)),
+    # Chrome headless 最小窗口宽度是 500：要更小的请求都只给 500，再小的截图是被裁的
+    ("Q 500px（Chrome 下限）", NARROW.replace("__NARROW__", "true"), ("__WS_A__",), "500,1000"),
 ]
 
 

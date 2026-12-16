@@ -370,3 +370,10 @@ body.compact .grouplbl{margin:14px 0 6px}
 
 /* 面板标题默认 capitalize，会把 "v1" 渲染成 "V1"；产品名不该被样式改写。 */
 .panel h3.plaincase { text-transform: none; }
+
+/* 窄屏：项目页头部改为上下排。否则标题压缩、按钮被挤出可视区（被 main 的 overflow 裁掉，
+   连横向滚动都不出现——看起来"没溢出"，其实是点不到）。 */
+@media (max-width: 640px) {
+  .phead { flex-direction: column; align-items: stretch; }
+  .phead .hacts { justify-content: flex-start; }
+}
