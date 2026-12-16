@@ -47,11 +47,21 @@ def scan_paths(path: Path, repo_root: Path) -> tuple[list[str], list[str]]:
     return problems, notes
 
 
+_ALLL = None
+
+
+def tracked_all() -> list[str]:
+    """一次取回全部跟踪文件（仓库相对路径，正斜杠）。"""
+    global _ALLL
+    if _ALLL is None:
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout
+        _ALLL = [line.strip() for line in out.splitlines() if line.strip()]
+    return _ALLL
+
+
 def tracked(path: Path) -> bool:
     rel = path.relative_to(ROOT).as_posix()
-    r = subprocess.run(["git", "ls-files", "--error-unmatch", rel], cwd=ROOT,
-                       capture_output=True, text=True)
-    return r.returncode == 0
+    return rel in tracked_all()
 
 
 def local_module(name: str) -> Path | None:
@@ -61,6 +71,16 @@ def local_module(name: str) -> Path | None:
         if cand.is_file():
             return cand
     return None
+
+
+# 调试残留：这些东西不该进版本库。ignore 规则挡不住 `git add -f`，
+# 而它们一旦入库，别人克隆下来就多一个来路不明的文件。
+LEFTOVER_PATTERNS = [
+    (re.compile(r"^web/_[-A-Za-z0-9_.]*\.html$"), "网页 harness 探针（运行产物）"),
+    (re.compile(r"(^|/)scripts/_[-A-Za-z0-9_.]*\.py$"), "临时诊断脚本"),
+    (re.compile(r"\.(orig|rej|bak)$"), "冲突/备份残留"),
+    (re.compile(r"(^|/)__pycache__/"), "Python 字节码目录"),
+]
 
 
 def main() -> int:
@@ -82,7 +102,15 @@ def main() -> int:
             if not tracked(mod):
                 problems.append(f"{script.name} 依赖 {mod.name}，但它没有被 git 跟踪（可能被 .gitignore 忽略）")
 
-    # 2) verify-all 里编排的脚本必须存在
+    # 2) 调试残留不许入库
+    for rel in sorted(tracked_all()):
+        for pattern, why in LEFTOVER_PATTERNS:
+            if pattern.search(rel):
+                problems.append(f"{rel} 是{why}，不该提交（git rm --cached 后删掉本地文件）")
+                checked += 1
+                break
+
+    # 3) verify-all 里编排的脚本必须存在
     all_ps1 = SCRIPTS / "verify-all.ps1"
     if all_ps1.is_file():
         text = all_ps1.read_text(encoding="utf-8")

@@ -18,7 +18,7 @@
 | `verify-ui-flows.py` | 键盘、恢复、解绑、周报、批量接入、窄窗口、对比度、规模 | 界面 |
 | `verify-offline-recovery.py` | 服务先坏后好时页面自己恢复（自动重试），不需要人点 | 界面 + 假服务夹具 |
 | `verify-v1-memories.py` | v1 记忆卡只读 | 界面 |
-| `check-docs.py` / `check-repo.py` | 文档表格/链接；依赖入库与机器路径 | 仓库 |
+| `check-docs.py` / `check-repo.py` | 文档表格/链接（含"链接指向未入库文件"）；依赖入库、机器路径、**调试残留不许入库** | 仓库 |
 | `check-clone.py` | 从提交 clone 一份，确认"别人拿到也能跑" | 仓库 |
 
 `verify-offline-recovery.py` 的夹具是 `scripts/fake-late-service.py`：它静态托管 `web/`，前 3 次 `/api/*` 请求返回 503，之后给固定空库。真服务一启动就是好的，模拟不出"先坏后好"，所以这个夹具不是摆设。**它的反向验证是关掉自动重试**：临时去掉 `web/app.js` 里 `if (!LIVE.on) scheduleStaleRetry();` 那一行，页面应当停在演示横幅、"没人点任何按钮，页面自己连上了"那条断言变红——如果它照样绿，说明测的不是自动恢复。
@@ -54,7 +54,7 @@
 | 截图裁剪 ≠ 布局溢出 | 拿被裁的截图判断横向溢出，容易把裁剪当 bug，改 CSS 白忙 | 先量截图真实宽度，再量滚动容器：本产品溢出发生在 `main`，看 `main.scrollWidth > main.clientWidth`；`documentElement.scrollWidth` 只会给出视口宽度，看不出 `main` 里的溢出 |
 | 清理死代码后"删对了没有" | diff 看不出删掉的代码还被谁引用，只跑一条断言也发现不了 | 先记录基线（如 164/164、121 passed），每改一处重跑整套；红了只回退那一处，不要一次删一片再回头定位 |
 | PowerShell 内联中文 | `-Command` 里中文被编码破坏，字符串解析失败 | 中文脚本写成 `.ps1`/`.py` 文件（`.ps1` 用 UTF-8 **带 BOM**） |
-| `git` 忽略规则 | `_*.py` 把共享驱动一起忽略了，本地能跑、克隆就挂 | `check-repo.py` 断言"被 import 的模块必须入库" |
+| `git` 忽略规则 | `_*.py` 把共享驱动一起忽略了，本地能跑、克隆就挂 | `check-repo.py` 断言"被 import 的模块必须入库"；反向的坑（`web/_*.html` 这类运行产物没被忽略，`git add -A` 会一起提交）也由它拦 |
 | 类名/大小写 | 走廊横幅是 `.hbanner`，离线横幅是 `.banner`；面板标题 CSS 是 `capitalize`，`v1` 渲染成 `V1` | 断言前先看真实 DOM；文本比较大小写不敏感 |
 | 程序化 `focus()` | 不触发 `:focus-visible` | 可见性和规则分开验；按钮只能验规则，这条局限写进验收表 |
 

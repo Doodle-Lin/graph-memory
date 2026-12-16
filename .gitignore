@@ -19,7 +19,10 @@ venv/
 # 回归快照(本地对比用,不提交)
 regression_snapshots/
 
-# 临时文件
+# 临时文件（web/ 下的 harness 探针是脚本运行时生成的，别提交）
+web/_*.html
+*.orig
+*.rej
 _*.py
 *_test.py
 *_debug.py
