@@ -12,7 +12,7 @@
 | 什么时候 | 调什么 | 关键参数 |
 | --- | --- | --- |
 | 开工前 | `task_resolve` | `cwd`（当前目录）；不填用进程 cwd |
-| 不知道该写哪条 | `task_list` | `project_id`；`include_done` 才返回已完成/已放弃 |
+| 不知道该写哪条 | `task_list` | `project_id`、`state`（可选）；要连已完成/已放弃一起看，用 `task_resolve` 的 `include_done` |
 | 干完一段 | `task_log` | `task_id`、`summary`、`state`、`next_step`（阻塞时 `blockers`） |
 | 发现新工作 | `task_set` | `project_id`、`title`、`goal`（必填）；改已有任务要带 `expected_version` |
 | 写日报/周报 | `work_report` | `from`、`to`（YYYY-MM-DD，含当天） |

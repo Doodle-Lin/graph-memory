@@ -41,9 +41,11 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 graph-memory-cli task adopt --all --dry-run   # 给所有项目落接入文件（AGENTS.md / CLAUDE.md / .mcp.json）
 ```
 
+（`graph-memory-cli` 在 `src-tauri\target\debug\`，这份 checkout 里不在 PATH；下面几处同名命令同理，或把该目录加进 PATH。）
+
 ### 4. 干活，然后写回
 
-MCP server（`mcp_server.exe`，`GM_MEMORY_V1=1`）带 5 个任务工具：`task_resolve` / `task_list` / `task_set` / `task_log` / `work_report`。干完一段活调 `task_log` 写一条（一句事实 + 一个状态 + 一句下一步）。指令与好/坏示例见 [任务中心技能](skills/task-center/SKILL.md)。
+MCP server（`mcp_server.exe`）带 5 个任务工具：`task_resolve` / `task_list` / `task_set` / `task_log` / `work_report`（`GM_MEMORY_V1=1` 只切记忆作用域模式，任务工具两种模式都暴露）。干完一段活调 `task_log` 写一条（一句事实 + 一个状态 + 一句下一步）。指令与好/坏示例见 [任务中心技能](skills/task-center/SKILL.md)。
 
 ### 5. 看报告
 
@@ -53,22 +55,23 @@ MCP server（`mcp_server.exe`，`GM_MEMORY_V1=1`）带 5 个任务工具：`task
 
 ```powershell
 graph-memory-cli task doctor
-# ✓ 服务 / ✓ 任务库 / ✓ hook 脚本 / ✓ hook 已配置 / ✓ 会话观测 / ✓ 项目接入
-# 不通过的项会直接告诉你怎么办；界面设置页里也有同一份结论
+# ✓ 数据目录 / ✓ 任务库 / ✓ hook 脚本 / ✓ hook 已配置 / ✓ 会话观测 / ✓ 项目接入
+# 服务连不上时先打「✗ 服务」并说明怎么起服务；带「！」的项不影响能用，只影响可观测性
 ```
 
 ## 验证（改完代码跑这个）
 
 ```powershell
 .\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
-.\scripts\rebuild.ps1                 # 重建三个二进制；被占用时它会告诉你谁占着
-.\scripts\clean-dev.ps1                # 列出可清理的临时目录与构建缓存，-Apply 才删
+.\scripts\verify-all.ps1 -SkipUi      # 也可 -SkipRust / -SkipDocs 只跳过某一类；-Python 指定解释器
+.\scripts\rebuild.ps1                 # 重建二进制；被占用时它会告诉你谁占着
+.\scripts\clean-dev.ps1               # 列出可清理的临时目录（构建缓存要 -IncludeBuildCache），-Apply 才删
 ```
 
 单独跑：
 
 ```powershell
-python scripts/verify-task-mcp.py     # MCP 五个工具（真走 stdio）
+python scripts/verify-task-mcp.py     # MCP 五个任务工具（真走 stdio）
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
@@ -80,7 +83,7 @@ python scripts/check-clone.py         # 从提交 clone 一份，跑 check-repo 
 
 各脚本的断言条数每轮都会变，**以它自己打印的 `N/N 通过` 为准**——文档里不写死会漂的数字。
 
-`-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天。
+`-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天；确认旧构建无所谓就加 `-AllowStaleBuild`。
 
 ## 旧数据（v1 记忆库）
 
@@ -169,7 +172,7 @@ graph-memory-cli task import-logs --from v1 --project <id> --dry-run   # 先把 
 
 1. **桌面**【数据备份与恢复】面板：显示当前工作库目录与计数；导出备份、校验备份、恢复到空目录（`apply` 前二次确认，明示当前工作库不会被写入/覆盖/合并/删除）；目标文件已存在时界面直接拒绝，绝不覆盖。
 2. **命令行**：`graph-memory-backup export --data-dir DIR --output FILE.gmbackup`、`verify FILE.gmbackup`、`restore --input FILE.gmbackup --data-dir EMPTY_DIR [--dry-run]`。详见[备份文档](docs/BACKUP.md)。
-3. **发布包**：`scripts/package-release.ps1` 产出 `artifacts/release/graph-memory-<版本>-win-x64/` 与同名 ZIP（含 4 个可执行文件、`VERSION.txt`、`SHA256SUMS.txt`）；`scripts/verify-release.ps1` 校验版本一致性、哈希、ZIP 解压后 smoke 与真实 export→verify→restore 往返。当前版本 **1.0.0**，解压即用、无需安装。
+3. **发布包**：`scripts/package-release.ps1` 产出 `artifacts/release/graph-memory-<版本>-win-x64/` 与同名 ZIP（含桌面端与全部服务/命令行二进制、`VERSION.txt`、`SHA256SUMS.txt`）；`scripts/verify-release.ps1` 校验版本一致性、哈希、ZIP 解压后 smoke 与真实 export→verify→restore 往返。当前版本 **1.0.0**，解压即用、无需安装。
 
 恢复只写入**空的** `--data-dir`，不会覆盖现有工作库；需要把备份并回现有库时请人工核对记录 ID 与版本（合并式恢复仍未实现）。
 

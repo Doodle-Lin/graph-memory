@@ -5,10 +5,12 @@
 
 ## 1. 一个必须先满足的前提
 
-MCP server（`mcp_server.exe`）只是个转发层，它要知道**服务在哪**：
+MCP server（`mcp_server.exe`）只是个转发层，它要知道**服务在哪**（同一套解析在 `managed_api_base`，见 `src-tauri/src/service_discovery.rs`）：
 
 - 认 `GM_API_URL`（首选）；
-- 没有它时退回 `~/.graph-memory/port` 里的旧端口，或**自己拉起一个服务**。
+- 没有它时按 `GM_SERVICE_DIR` 找 `service.json`（不设就用默认的 `%LOCALAPPDATA%\GraphMemory\workspace-v1`），核对 `instance_id` / `protocol_version` / `data_dir` 一致后才用；
+- 再退回 `~/.graph-memory/port` 里的旧端口（最后兜底 `127.0.0.1:9121`）；
+- 都没有就用 `GM_SERVICE_EXE`（不设则用同目录的 `graph-memory-service.exe`）**自己拉起一个服务**。
 
 实测过的坑：宿主不传 `GM_API_URL` 时，`task_resolve` 会连到**另一个（通常是空的）实例**，表现是"未匹配到项目"——看起来像工具坏了，其实是连错了库。所以下面每种宿主都写了怎么把 `GM_API_URL` 传进去。
 
@@ -30,13 +32,17 @@ graph-memory-cli task adopt --project <项目 id> --dry-run   # 先看会写什�
 graph-memory-cli task adopt --project <项目 id>             # 真写
 ```
 
+（`graph-memory-cli` 在仓库的 `src-tauri\target\debug\`，这份 checkout 里不在 PATH；本文其它命令同此。）
+
 它做三件事，规则都是"不破坏已有内容"：
 
 | 文件 | 行为 |
 | --- | --- |
-| `AGENTS.md`（Codex 读） | 没有就新建；已有则**追加**带标记的一段；标记已存在则跳过 |
+| `AGENTS.md`（Codex 读） | 没有就新建（`created`）；已有文件则**追加**带标记的一段（`appended`）；标记段与当前指令一致就跳过（`exists`）；指令文案更新过则**只刷新两个标记之间**的内容（`updated`，段外不动）；标记不完整则不改（`exists`） |
 | `CLAUDE.md`（Claude Code 读） | 同上 |
 | `.mcp.json`（Claude Code 项目级 MCP） | 没有就新建（含 `GM_API_URL` / `GM_MEMORY_V1` / `GM_ACTOR`）；**已存在则不动**，只打印需要你手动合并的片段 |
+
+两个 md 文件在"读取与写入之间"被人改过时报 `changed` 并不覆盖，重跑一次即可。
 
 实测（隔离目录，2026-11-26）：
 
@@ -45,6 +51,8 @@ graph-memory-cli task adopt --project <项目 id>             # 真写
 === 真跑 ===      三个文件都在，AGENTS.md 第一行仍是原来那句话
 === 再跑 ===      exists ×3，标记出现次数 = 1（没有重复追加），.mcp.json 未被改动并打印合并片段
 ```
+
+补充实测（2026-12-16，隔离服务 + 临时目录，同一命令）：全新目录 → `created` ×3；再跑 → `exists` ×3；把标记段换成旧文案再跑 → `AGENTS.md` 报 `updated`（段外内容没动）；第三次 → `exists`。
 
 ## 3. Claude Code（**已实测跑通**）
 
