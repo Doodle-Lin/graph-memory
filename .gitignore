@@ -25,6 +25,8 @@ regression_snapshots/
 
 # 临时文件（web/ 下的 harness 探针是脚本运行时生成的，别提交）
 web/_*.html
+# 外部会话在本仓库跑验证时留下的临时套件根（进程已清，证据文件仍在原地）
+.tmp-verify/
 *.orig
 *.rej
 # 诊断脚本只写在 scripts/ 下。这条原来是无前缀的 _*.py（全局），曾把共享驱动 ui_harness.py
