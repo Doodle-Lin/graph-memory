@@ -1601,7 +1601,7 @@ function openRenameProject(p) {
 
 /* 批量接入：先对每个项目做 dry-run 汇总，确认后才写。
    库里导入十几个项目时，一个个点「接入」不现实——但一次写十几个目录更要点得明白。 */
-const ADOPT_STATUS = { created: "将新建", exists: "已存在", appended: "将追加", merged: "需合并", conflict: "冲突" };
+const ADOPT_STATUS = { created: "将新建", exists: "已存在", appended: "将追加", updated: "将更新", changed: "未改动", merged: "需合并", conflict: "冲突", skipped: "跳过", failed: "失败" };
 
 async function openBulkAdopt() {
   if (!LIVE.on) { toast("演示模式：批量接入需要连上服务"); return; }
@@ -1868,11 +1868,12 @@ async function openAdopt(p) {
 
 function showAdoptPreview(p, res) {
   const actions = res.actions || [];
-  const willWrite = actions.filter(a => a.status === "created" || a.status === "appended");
+  // updated 也要算"将要写入"：否则标记段过期的项目在界面上永远点不到确认按钮。
+  const willWrite = actions.filter(a => a.status === "created" || a.status === "appended" || a.status === "updated");
   const rows = actions.map(a => {
     const label = {
-      created: "将新建", appended: "将追加", exists: "已存在（不改动）",
-      changed: "跳过（刚刚被改过）", skipped: "跳过", failed: "会失败"
+      created: "将新建", appended: "将追加", updated: "将更新标记段",
+      exists: "已存在（不改动）", changed: "跳过（刚刚被改过）", skipped: "跳过", failed: "会失败"
     }[a.status] || a.status;
     // 服务端对"新建"给的原因就是"新建"，别在预览里重复一遍
     const extra = a.reason && a.reason !== "新建" && a.reason !== label ? ` · ${esc(a.reason)}` : "";
@@ -1883,7 +1884,7 @@ function showAdoptPreview(p, res) {
   $("#dialog").innerHTML = `
     <header><b>接入前的预览 · ${esc(p.name)}</b><button class="btn" data-close>Esc</button></header>
     <div class="body">
-      <div class="fhint">写进去的是"什么时候该记录状态"的指令，AI 靠它才知道要写回。已有文件只追加带标记的一段，不覆盖你的内容。</div>
+      <div class="fhint">写进去的是"什么时候该记录状态"的指令，AI 靠它才知道要写回。已有文件只追加带标记的一段；标记段过期时只更新段内内容，段外不动。</div>
       ${rows || `<div style="color:var(--ink3);font-size:12.5px">这个项目还没有绑定工作区，先绑一个文件夹。</div>`}
       ${snippet ? `<div class="fhint">项目里已有 <code>.mcp.json</code>，不会改动；需要合并这段：</div>
         <pre class="md" style="max-height:200px">${esc(JSON.stringify(snippet.snippet, null, 2))}</pre>` : ""}
@@ -1914,7 +1915,8 @@ function showAdoptResult(p, res) {
   const actions = res.actions || [];
   const rows = actions.map(a => {
     const statusText = {
-      created: "新建", appended: "追加", exists: "已存在（未改动）",
+      created: "新建", appended: "追加", updated: "已更新标记段",
+      exists: "已存在（未改动）", changed: "未改动（文件刚被改过）",
       skipped: "跳过", failed: "失败"
     }[a.status] || a.status;
     const detail = a.reason && a.reason !== statusText ? ` · ${esc(a.reason)}` : "";

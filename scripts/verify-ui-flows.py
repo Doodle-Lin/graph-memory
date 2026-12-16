@@ -396,6 +396,26 @@ SCALE = r"""
       ok(viewBox.scrollHeight > 15000, "O5 内容区真的滚起来了（scrollHeight " + viewBox.scrollHeight + "px，200 行）");
 """
 
+ADOPT_UPDATE = r"""
+      // 预置一份"标记段过期"的 AGENTS.md，再走界面接入：应显示将更新 / 已更新
+      var pr = await post("/api/v2/projects", { name: "更新演练", workspaces: [{ path: "__WS_A__", role: "main" }] });
+      await refresh(); location.hash = "#/p/" + pr.id;
+      // 等按钮出现再点：项目页是异步渲染的，固定 sleep 在虚拟时间下可能等于没等
+      ok(await until(function () { return !!q("#btnAdopt"); }, 10000), "P0 项目页渲染出接入按钮");
+      q("#btnAdopt").click();
+      await until(function () { return (q("#dialog").innerText || "").indexOf("接入前的预览") >= 0; }, 10000);
+      var prev = q("#dialog").innerText;
+      ok(prev.indexOf("将更新标记段") >= 0, "P1 预览显示「将更新标记段」");
+      ok(prev.indexOf("updated") < 0, "P2 预览里没有裸露的英文状态");
+      ok(!!q("#doAdopt"), "P3 有过期段落时确认按钮存在（否则这条路点不下去）");
+      q("#doAdopt").click();
+      for (var i = 0; i < 25; i++) { await wait(300); if ((q("#dialog").innerText || "").indexOf("接入 AI 工具") >= 0) break; }
+      await wait(800);
+      var res = q("#dialog").innerText;
+      ok(res.indexOf("已更新标记段") >= 0, "P4 结果弹窗显示「已更新标记段」");
+      ok(res.indexOf("更新了标记段") >= 0, "P5 并说明只改标记段");
+"""
+
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("B 恢复被放弃的任务", REVIVE, None),
@@ -412,7 +432,21 @@ SCENARIOS = [
     ("M 对比度·其它页", CONTRAST2, ("__WS_A__",)),
     ("N 颜色之外有文字", COLORNOTONLY, None),
     ("O 规模 200", SCALE, None),
+    ("P 接入更新", ADOPT_UPDATE, ("__WS_A__",)),
 ]
+
+
+MARKER_BEGIN = "<!-- task-center:begin（本段由任务中心生成，可整段删除或改写） -->"
+MARKER_END = "<!-- task-center:end -->"
+
+
+def seed_stale_block(data, ws, ws2):
+    """三个文件都预置好，且标记段都是旧的：
+    这样"这次要写入的"就只有 updated——否则 created 会顺带给出确认按钮，测不出问题。"""
+    stale = f"# 我的项目\n\n自己的说明，不许动。\n\n{MARKER_BEGIN}\n旧的接入说明（缺状态词汇）\n{MARKER_END}\n"
+    (ws / "AGENTS.md").write_text(stale, encoding="utf-8")
+    (ws / "CLAUDE.md").write_text(stale, encoding="utf-8")
+    (ws / ".mcp.json").write_text('{"mcpServers": {"taskcenter": {"command": "x"}}}\n', encoding="utf-8")
 
 
 def main() -> int:
@@ -426,7 +460,8 @@ def main() -> int:
             body = builder
         else:
             body = js
-        lines, note = d.run(body, budget_ms=120000, window_size=window_size)
+        seed = seed_stale_block if name.startswith("P ") else None
+        lines, note = d.run(body, budget_ms=120000, window_size=window_size, seed=seed)
         print(f"— {name}")
         if note:
             print("  FAIL  " + note)
