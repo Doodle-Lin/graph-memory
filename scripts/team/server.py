@@ -1,5 +1,6 @@
 """Serve the project UI and relay task operations to the local Rust service."""
 import argparse
+import hashlib
 import http.client
 import json
 import mimetypes
@@ -18,6 +19,33 @@ import staff
 ROOT = Path(__file__).resolve().parents[2]
 lock = threading.RLock()
 errors = {}
+
+
+def code_stamp():
+    """前门自己的代码指纹：连同它 import 的模块一起算。
+
+    一个仍在存活的旧实例不会因为源码更新而获得新行为——它跑的是启动那
+    一刻的字节码。所以「复用还是替换」只能以代码是否相同为准，而不是
+    进程是否活着：昨天就有一个旧实例把新加的员工入口挡了一下午。"""
+    digest = hashlib.sha256()
+    for name in ("server.py", "roundtable.py", "staff.py", "join.py"):
+        digest.update((rt.HERE / name).read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def retire_stale(info):
+    """结束仍在跑旧代码的自家前门。
+
+    只杀记录在案的 pid，并且先核对进程名还是 python：编号会被系统复用，
+    锁还被占着本身就是「它活着」的旁证，但多一道核对总比误杀强。"""
+    pid = info.get("pid")
+    if not isinstance(pid, int) or pid == os.getpid():
+        return
+    # 用字节比较：tasklist 在中文系统输出 GBK，按文本解码会先崩在解码上
+    row = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],
+                         capture_output=True).stdout
+    if b"python" in row.lower() and b"graph-memory-service" not in row.lower():
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
 
 
 def backend(path, payload=None):
@@ -282,14 +310,32 @@ if __name__=="__main__":
     import msvcrt
     guard = (cache/"server.lock").open("a+b")
     guard.seek(0)
+    stamp = code_stamp()
+    acquired = False
     try:
         msvcrt.locking(guard.fileno(),msvcrt.LK_NBLCK,1)
+        acquired = True
     except OSError:
-        url = rt.read(cache/"ui.json")["url"]
-        rt.require(re.fullmatch(r"http://127\.0\.0\.1:\d+/",url),"本地地址无效")
-        if not args.no_browser:
-            webbrowser.open(url)
-        raise SystemExit(0)
+        try:
+            info = rt.read(cache/"ui.json")
+        except (OSError, ValueError):
+            info = {}
+        if info.get("code") == stamp:
+            url = info.get("url","")
+            rt.require(re.fullmatch(r"http://127\.0\.0\.1:\d+/",url),"本地地址无效")
+            if not args.no_browser:
+                webbrowser.open(url)
+            raise SystemExit(0)
+        # 记录在案的实例跑的是旧代码：替换它，而不是把用户送回旧界面。
+        retire_stale(info)
+        for _ in range(60):
+            try:
+                msvcrt.locking(guard.fileno(),msvcrt.LK_NBLCK,1)
+                acquired = True
+                break
+            except OSError:
+                time.sleep(.5)
+    rt.require(acquired,"上一个界面进程没有退出，请在任务管理器结束 python 进程后重试")
     ensure_backend()
     try:
         server = ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
@@ -297,7 +343,7 @@ if __name__=="__main__":
         server = ThreadingHTTPServer(("127.0.0.1",0),Handler)
     address = "127.0.0.1:"+str(server.server_port)
     url = "http://"+address+"/"
-    rt.write(cache/"ui.json",{"url":url,"pid":os.getpid()})
+    rt.write(cache/"ui.json",{"url":url,"pid":os.getpid(),"code":stamp})
     print(url,flush=True)
     threading.Thread(target=watch,daemon=True).start()
     if not args.no_browser:
