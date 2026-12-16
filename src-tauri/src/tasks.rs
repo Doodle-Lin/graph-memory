@@ -1016,9 +1016,11 @@ impl TaskStore {
 
     // ---------- 会话观测：谁开了、干了没写、什么时候断的 ----------
 
-    /// 最长前缀匹配，和 `/resolve` 同一套规则。
-    fn project_for_path(&self, path: &str) -> TResult<Option<(String, String, String)>> {
-        let target = normalized_directory(path);
+    /// 目录 → 项目：最长工作区前缀胜出，只在路径分隔符边界比较。
+    /// `/resolve` 与 session_open 共用这份实现(以前各写一份,改一处忘另一处就会漂移)。
+    /// 返回 `(project_id, 归一后的工作区路径, 项目名)`；没有匹配返回 None，不猜。
+    fn workspace_match(&self, directory: &str) -> TResult<Option<(String, String, String)>> {
+        let target = normalized_directory(directory);
         if target.is_empty() {
             return Ok(None);
         }
@@ -1047,7 +1049,7 @@ impl TaskStore {
         let session_id = required_text(&body, "session_id")?;
         let host = text(&body, "host");
         let cwd = text(&body, "cwd");
-        let resolved = self.project_for_path(&cwd)?;
+        let resolved = self.workspace_match(&cwd)?;
         let stamp = now();
         let (pid, name, ws) = match &resolved {
             Some((p, w, n)) => (Some(p.clone()), Some(n.clone()), Some(w.clone())),
@@ -2074,32 +2076,11 @@ impl TaskStore {
     /// Directory → project. Longest workspace prefix wins, on a path-separator boundary.
     /// No match returns `project_id: null` with an explicit reason: we never guess.
     fn resolve(&self, body: Value) -> TResult<Value> {
-        let target = normalized_directory(body["cwd"].as_str().unwrap_or(""));
-        if target.is_empty() {
+        let cwd = body["cwd"].as_str().unwrap_or("");
+        if normalized_directory(cwd).is_empty() {
             return Ok(json!({ "project_id": null, "reason": "cwd is empty" }));
         }
-        let mut st = self.db.prepare(
-            "SELECT w.project_id,w.path,p.name FROM t2_workspaces w
-             JOIN t2_projects p ON p.id=w.project_id",
-        )?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut best: Option<(String, String, String)> = None;
-        for row in rows {
-            let (project_id, path, name) = row?;
-            // 存量行可能带 Windows 扩展前缀;比较前两侧都归一。
-            let path = normalized_directory(&path);
-            let inside = target == path || target.starts_with(&format!("{path}/"));
-            if inside && best.as_ref().map_or(true, |b| path.len() > b.1.len()) {
-                best = Some((project_id, path, name));
-            }
-        }
-        match best {
+        match self.workspace_match(cwd)? {
             Some((project_id, path, name)) => Ok(json!({
                 "project_id": project_id, "name": name, "workspace": path,
                 "matched_by": "longest_workspace_prefix"

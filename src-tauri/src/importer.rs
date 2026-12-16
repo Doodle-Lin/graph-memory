@@ -94,10 +94,6 @@ fn is_noise(text: &str, min_len: usize) -> bool {
     false
 }
 
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339()
-}
-
 // ── Hermes ────────────────────────────────────────────────
 
 /// MEMORY.md / USER.md:§ 分隔条目
@@ -311,10 +307,6 @@ fn import_codex_from(engine: &mut GraphEngine, root: &std::path::Path) -> Import
         }
     }
     ImportResult { source: "codex".into(), total, errors }
-}
-
-pub fn import_all(engine: &mut GraphEngine) -> serde_json::Value {
-    import_all_with_opts(engine, false)
 }
 
 /// 导入所有来源。enrich=true 时,导入后立即补 embedding + auto_link 建边。

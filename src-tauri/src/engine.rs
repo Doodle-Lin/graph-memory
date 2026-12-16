@@ -50,7 +50,6 @@ pub struct RetrieveResult {
 }
 
 const DEDUP_THRESHOLD: f32 = 0.85;
-const MIN_SIM_THRESHOLD: f32 = 0.3;  // 准入阈值(用于 retrieve,基于原始 cosine)
 const AUTO_LINK_THRESHOLD: f32 = 0.5; // B1:auto_link 建边阈值(0.3→0.5,减少噪声边)
 const SEED_TOP_K: usize = 2;
 const RETRIEVAL_TOP_K: usize = 5;

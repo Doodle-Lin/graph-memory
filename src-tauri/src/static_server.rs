@@ -100,14 +100,6 @@ pub fn check_model_cached_internal() -> bool {
     onnx_blob.exists() && std::fs::metadata(&onnx_blob).map(|m| m.len() > 50_000_000).unwrap_or(false)
 }
 
-/// fastembed 缓存目录 (HF hub 格式)
-fn fastembed_cache_dir() -> PathBuf {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_default();
-    PathBuf::from(home).join(".cache/fastembed").join(MODEL_DIR_NAME)
-}
-
 /// 需要下载的文件列表: (local_path, remote_path, blob_hash)
 /// BAAI/bge-small-zh-v1.5 via Xenova/bge-small-zh-v1.5
 const MODEL_FILES: &[(&str, &str, &str)] = &[
@@ -610,12 +602,6 @@ fn trunc_str(s: impl AsRef<str>, n: usize) -> String {
     s.as_ref().chars().take(n).collect()
 }
 
-/// HTML 转义(防 XSS:搜索结果 innerHTML 拼接用户可控内容)
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-        .replace('"', "&quot;").replace('\'', "&#39;")
-}
-
 /// /api/refine 独立处理:LLM 调用不全程持有 Mutex
 /// 只在读取候选列表和写回结果时短暂加锁
 /// A5 修复:用 refine_in_progress 标志防止手动 refine 和 auto-refine 并发
@@ -921,35 +907,6 @@ fn handle_engine_api(
                 Err(err) => send_err(stream, 500, &err.to_string()),
             }
         }
-        return true;
-    }
-    if clean == "/api/import" && method == "POST" {
-        // 现由 handle_import 提前处理(见函数入口),这里不会到达。
-        // 保留分支以防逻辑改动后回到这里 —— 但 enrich 不再在请求内同步跑。
-        let source = parse_query_str(raw_query, "source", "all").to_string();
-        let result = match source.as_str() {
-            "all" => crate::importer::import_all_with_opts(&mut e, false),
-            "hermes" => {
-                let r = crate::importer::import_hermes(&mut e);
-                serde_json::json!({"total_nodes": r.total, "errors": r.errors,
-                    "message": format!("导入 {} 个节点", r.total)})
-            }
-            "claude" => {
-                let r = crate::importer::import_claude(&mut e);
-                serde_json::json!({"total_nodes": r.total, "errors": r.errors,
-                    "message": format!("导入 {} 个节点", r.total)})
-            }
-            "codex" => {
-                let r = crate::importer::import_codex(&mut e);
-                serde_json::json!({"total_nodes": r.total, "errors": r.errors,
-                    "message": format!("导入 {} 个节点", r.total)})
-            }
-            other => {
-                send_err(stream, 400, &format!("unknown source: {}", other));
-                return true;
-            }
-        };
-        send_json(stream, result);
         return true;
     }
     // POST /api/enrich —— 手动触发补全 embedding + auto_link(模型就绪后调用)
