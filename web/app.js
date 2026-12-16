@@ -15,7 +15,6 @@ const fmt = (d) => {
   if (h < 24) return h + " 小时前";
   return Math.round(h/24) + " 天前";
 };
-const dstr = (d) => d.toISOString().slice(0,10);
 
 const PROJECTS = [
   {
@@ -360,7 +359,6 @@ const $ = (s, r=document) => r.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const P = (id) => PROJECTS.find(p => p.id === id);
 const currentProjectId = () => { const m = location.hash.match(/^#\/p\/([^/]+)/); return m ? m[1] : null; };
-const currentTaskId = () => { const m = location.hash.match(/^#\/p\/[^/]+\/t\/([^/]+)/); return m ? m[1] : null; };
 /* 项目"现在"这一行只反映还在跑的工作：放弃的任务和已完成的日志不该抢这个位置。 */
 const latestLog = (p) => {
   const live = p.tasks.filter(t => t.state !== "abandoned" && t.state !== "done");
@@ -385,6 +383,8 @@ const isStale = (p) => {
   return p.tasks.some(t => t.state === "doing") && days > 3;
 };
 const lastAt = (p) => { const l = latestLog(p); return l ? l.at : null; };
+/* 宿主 key → 显示名。走廊、缺口、报告 markdown 里各写过一遍，统一在这里，别再各自漂移。 */
+const hostLabel = (h) => (HOSTS[h] ? HOSTS[h].label : (h || "未知"));
 const hostDots = (hosts) => hosts.map(h => `<span class="dot" style="background:${HOSTS[h].color}" title="${HOSTS[h].label}"></span>`).join("");
 
 const STATE_LABEL = {doing:"进行中", blocked:"阻塞", done:"已完成", todo:"未开始", abandoned:"已放弃"};
@@ -447,7 +447,7 @@ function rowHtml(p, i, closed, droppedRow) {
   const staleNow = isStale(p) && staleDays >= 1;
   // 两档密度都要显示：紧凑模式走的是 pstage 模板，别让同一个事实只在一种密度下可见。
   const gapChip = p.gap
-    ? `<span class="chip danger" title="${esc((p.gap.reason || "") + " · 来源 " + (HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : p.gap.host || "未知") + " · " + fmt(new Date(p.gap.at)))}">有产出无记录</span>`
+    ? `<span class="chip danger" title="${esc((p.gap.reason || "") + " · 来源 " + hostLabel(p.gap.host) + " · " + fmt(new Date(p.gap.at)))}">有产出无记录</span>`
     : "";
   const chips = lean
     ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · 最后记录 ${staleDays} 天前` : ""}</span>${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}`
@@ -748,7 +748,7 @@ async function viewProject(pid, tid) {
               : `<div style="font-size:12px;color:var(--ink3)">还没有登记过会话。宿主没接 hook 时，界面无法判断"有产出没记录"——不是没进展，是看不见。</div>`}
             ${p.gap
               ? `<div class="kv"><span>仍然成立的缺口</span><b style="color:var(--danger,#b3261e)">有产出无记录</b></div>
-                 <div style="font-size:12px;color:var(--ink3);margin-top:4px;line-height:1.6">${esc(p.gap.reason || "")}<br>${esc(HOSTS[p.gap.host] ? HOSTS[p.gap.host].label : (p.gap.host || "未知"))} · ${fmt(new Date(p.gap.at))}</div>`
+                 <div style="font-size:12px;color:var(--ink3);margin-top:4px;line-height:1.6">${esc(p.gap.reason || "")}<br>${esc(hostLabel(p.gap.host))} · ${fmt(new Date(p.gap.at))}</div>`
               : p.lastSessionAt
                 ? `<div class="kv"><span>仍然成立的缺口</span><b>没有</b></div>`
                 : ""}
@@ -766,7 +766,7 @@ async function viewProject(pid, tid) {
                   : s.logsAfter ? "这次会话改了工作区没写；之后项目里另有记录，但不一定是补这一次"
                   : "改了工作区，没有写任何记录";
                 return `<div class="kv" title="${esc(tip)}">
-                <span>${fmt(new Date(s.at))} · ${esc(HOSTS[s.host] ? HOSTS[s.host].label : s.host)}</span>
+                <span>${fmt(new Date(s.at))} · ${esc(hostLabel(s.host))}</span>
                 <b style="${bad ? "color:var(--danger,#b3261e)" : ""}">${esc(label)}</b>
               </div>`; }).join("")}
             </div>` : ""}
@@ -916,7 +916,7 @@ async function viewProject(pid, tid) {
       fields: [
         { name: "title", label: "标题", required: true, placeholder: "这件事做什么" },
         { name: "goal", label: "目标", required: true, type: "textarea", rows: 2, placeholder: "为什么做这件事" },
-        { name: "stage", label: "阶段", type: "segments", options: ["设计", "实现", "验证", "发布"], value: "设计" },
+        { name: "stage", label: "阶段", type: "segments", options: TASK_STAGES, value: TASK_STAGES[0] },
         { name: "criteria", label: "完成条件", type: "textarea", rows: 3, placeholder: "一行一条", hint: "留空也可以，但收尾时就没有「怎么算做完」的判据，服务端也会拒绝直接标完成" }
       ],
       submitLabel: "建任务",
@@ -1189,17 +1189,17 @@ async function viewReport() {
   const dayOrder = Object.keys(dayBuckets).sort().reverse();
 
   const lineHtml = (e) => e.gap
-    ? `<div class="rline gap" title="${esc(e.reason)}"><span class="s">⚠ 有产出无记录</span><span class="rw">${esc(HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor)}</span></div>`
+    ? `<div class="rline gap" title="${esc(e.reason)}"><span class="s">⚠ 有产出无记录</span><span class="rw">${esc(hostLabel(e.actor))}</span></div>`
     : `<div class="rline" data-goto="#/p/${e.proj.id}/t/${e.task.id}" title="打开任务：${esc(e.task.title)}"><span class="s">${esc(e.summary)}</span><span class="rw">${esc(HOSTS[e.actor].label)}</span></div>${e.next ? `<div class="nx">→ ${esc(e.next)}</div>` : ""}`;
 
   // 复制出去的文本看不出"这是哪一周"，所以绝对区间 + 范围名都写上。
   let md = `# 工作报告 · ${pick.label}（${rangeLabel}）\n\n`;
   // 缺口在 markdown 里也要出现，否则复制出去的周报会把它吞掉。
   const mdLine = (e) => e.gap
-    ? `- ⚠ **有产出无记录**（${HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor}）${e.reason ? "：" + e.reason : ""}\n`
+    ? `- ⚠ **有产出无记录**（${hostLabel(e.actor)}）${e.reason ? "：" + e.reason : ""}\n`
     : `- **${e.proj.name}** [${HOSTS[e.actor].label}] ${e.summary}\n`;
   const mdLineProject = (e) => e.gap
-    ? `- ⚠ 有产出无记录（${HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor}）${e.reason ? "：" + e.reason : ""}\n`
+    ? `- ⚠ 有产出无记录（${hostLabel(e.actor)}）${e.reason ? "：" + e.reason : ""}\n`
     : `- [${HOSTS[e.actor].label}] ${e.summary}\n`;
   if (mode === "day") {
     dayOrder.forEach(d => {
@@ -1258,7 +1258,7 @@ async function viewReport() {
   dayOrder.forEach(d => {
     const kept = dayBuckets[d].filter(e => !rq || e.proj.name.toLowerCase().includes(rq));
     kept.forEach((e, i) => {
-      const host = HOSTS[e.actor] ? HOSTS[e.actor].label : e.actor;
+      const host = hostLabel(e.actor);
       dayRows.push(`
         <div class="rday"><div class="d">${i === 0 ? d.slice(5) : ""}</div><div class="c">
           ${e.gap
@@ -1614,6 +1614,10 @@ function openRenameProject(p) {
 
 /* 批量接入：先对每个项目做 dry-run 汇总，确认后才写。
    库里导入十几个项目时，一个个点「接入」不现实——但一次写十几个目录更要点得明白。 */
+// 会写盘的状态只在这里定义一次：批量接入与单项目预览必须用同一份，否则会出现
+// "预览说没有要写的、其实有" 这种只有批量路径才犯的错（曾经就漏过 updated）。
+const WRITABLE_STATUSES = ["created", "appended", "updated"];
+
 const ADOPT_STATUS = { created: "将新建", exists: "已存在", appended: "将追加", updated: "将更新", changed: "未改动", merged: "需合并", conflict: "冲突", skipped: "跳过", failed: "失败" };
 
 async function openBulkAdopt() {
@@ -1640,7 +1644,7 @@ async function openBulkAdopt() {
     }
   }
   const summary = Object.entries(totals).map(([k, v]) => `${ADOPT_STATUS[k] || k} ${v}`).join("，");
-  const willWrite = (totals.created || 0) + (totals.appended || 0);
+  const willWrite = WRITABLE_STATUSES.reduce((n, k) => n + (totals[k] || 0), 0);
   if (!willWrite) {
     confirmDialog({
       title: "批量接入 · 没有需要写的东西",
@@ -1882,7 +1886,7 @@ async function openAdopt(p) {
 function showAdoptPreview(p, res) {
   const actions = res.actions || [];
   // updated 也要算"将要写入"：否则标记段过期的项目在界面上永远点不到确认按钮。
-  const willWrite = actions.filter(a => a.status === "created" || a.status === "appended" || a.status === "updated");
+  const willWrite = actions.filter(a => WRITABLE_STATUSES.includes(a.status));
   const rows = actions.map(a => {
     const label = {
       created: "将新建", appended: "将追加", updated: "将更新标记段",
@@ -2201,10 +2205,10 @@ function openRecord(pid, tid) {
     syncState(); upd();
     if (b.dataset.s === "blocked") $("#rBlock").focus();
   });
-  ["rSum","rNext","rBlock"].forEach(id => { const el = $("#"+id); if (el) el.oninput = upd; });
-  ["rSum","rNext","rBlock"].forEach(id => { const el = $("#"+id); if (el) el.addEventListener("keydown", ev => {
-    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey || el.tagName !== "TEXTAREA")) { ev.preventDefault(); $("#rGo").click(); }
-  }); });
+  // 三个输入框同一套行为（更新调用预览 + Enter 提交）：写成一个循环，别让两条列表各自漂移。
+  ["rSum","rNext","rBlock"].forEach(id => { const el = $("#"+id); if (!el) return;
+    el.oninput = upd;
+    el.onkeydown = ev => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey || el.tagName !== "TEXTAREA")) { ev.preventDefault(); $("#rGo").click(); } }; });
   $("#rTask").onchange = () => {
     task = p.tasks.find(x => x.id === $("#rTask").value) || task;
     syncState(); upd();
