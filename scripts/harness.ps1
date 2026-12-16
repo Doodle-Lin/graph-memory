@@ -1,4 +1,4 @@
-<#
+﻿<#
 Graph Memory — E2E Harness
 
 【v1 时代的端到端脚本，手工运行；不在 verify-all 里】

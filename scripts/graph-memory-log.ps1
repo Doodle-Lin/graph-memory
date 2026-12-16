@@ -1,4 +1,4 @@
-# One-line work log from any agent shell.
+﻿# One-line work log from any agent shell.
 #
 # Fills in what the shell already knows — the working directory, the host, the session id — so the
 # caller only has to pass the conclusion. In a DSH session the host and session come from the
