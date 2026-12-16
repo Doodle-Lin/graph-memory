@@ -170,6 +170,13 @@ def employee(b,msg):
 
 def sync(path,b,api):
     base=room(b)
+    # 房间里的 SKILL.md 是入职时的快照：源协议更新后它不会自己变，而新入职的
+    # 成员只会读到房间里那份旧规则。发现不一致就刷新并留一条动态，让在场的人知道。
+    skill=base/"SKILL.md"
+    if not skill.is_file() or skill.read_bytes()!=(rt.HERE/"EMPLOYEE.md").read_bytes():
+        shutil.copyfile(rt.HERE/"EMPLOYEE.md",skill)
+        event(b,OWNER,"协议更新 · 房间规则已同步为最新版本")
+        rt.write(path,b)
     inbox=child(base,"inbox")
     for file in sorted(inbox.glob("*.json"))[:32]:
         if file.is_symlink() or not file.is_file() or not re.fullmatch(r"[\w-]{1,90}\.json",file.name):

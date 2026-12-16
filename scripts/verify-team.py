@@ -227,6 +227,12 @@ def engine_checks():
         check(len(once) == 1 and once[0]["task_id"] == "t1"
               and once[0]["summary"].startswith("子任务验收通过 · erin"),
               "回写：验收通过的子任务只记一次任务日志")
+
+        (room / "SKILL.md").write_text("过时的房间协议", encoding="utf8")
+        staff.sync(state, rt.read(state), api)
+        check((room / "SKILL.md").read_bytes() == (rt.HERE / "EMPLOYEE.md").read_bytes()
+              and any("协议更新" in e["text"] for e in rt.read(state)["events"]),
+              "协议：房间里的旧规则跟随源文件自动刷新，新入职者不会读到旧版")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

@@ -18,6 +18,8 @@ window.mountStaff=function(p,cols){
   }
   function renderStaff(b){
     if(!view.isConnected)return;
+    // 非常驻成员靠这条指令醒来：一轮办完名下全部待办，而不是每件事都叫一次
+    const wake=(n,tid)=>`请以员工「${n}」身份值守一轮：读取并遵循「${b.entry}」，查看 .task-center/employees/board.json，办完你名下全部 status=pending 的待办${tid?`（先办 ${tid}）`:""}，一次一件、从早到晚，按协议回复。没有常驻能力，结束时请如实说明，不要声称仍在监听。`;
     const key=JSON.stringify([b.events,b.warning,b.paused,b.tickets,b.lead,Object.entries(b.presence||{}).map(([k,v])=>[k,Math.floor(v/60)])]);
     if(key===last)return;
     last=key;
@@ -47,20 +49,20 @@ window.mountStaff=function(p,cols){
       <p>${esc(t.text)}</p>${t.reply?`<blockquote>${esc(t.reply)}</blockquote>`:""}
       ${t.reason?`<p>转交理由 · ${esc(t.reason)}</p>`:""}${t.decision?`<small>${esc(t.decision)}</small>`:""}
       ${t.status==="decision"?`<button class="btn" data-accept="${t.id}">采纳</button> <button class="btn" data-end="${t.id}">终止</button>`:""}
-      ${t.status==="pending"?`<button class="btn" data-cancel="${t.id}">终止本组</button>`:""}
+      ${t.status==="pending"?`<button class="btn" data-wake="${esc(t.actor)}|${t.id}">唤醒</button> <button class="btn" data-cancel="${t.id}">终止本组</button>`:""}
       </article>`).join("")||'<p class="sbody">先把员工邀请发给参与者。第一位加入的成员默认担任主 AI，可随时改派。</p>'}
       <h3>最近动态</h3>${b.events.slice(-20).reverse().map(e=>`<article class="rt-event"><strong>${esc(e.actor)}</strong> · ${esc(fmt(new Date(e.at)))}<p>${esc(e.text)}</p></article>`).join("")}</section>
       <aside><section class="panel"><h3>项目员工</h3><div class="sbody">
-      ${names.map((n,i)=>`<div class="rt-event"><b>${esc(n)}</b> ${n===b.lead?'<span class="chip stage">主 AI</span>':`<button class="btn" data-lead="${i}">设为主 AI</button>`}
+      ${names.map((n,i)=>`<div class="rt-event"><b>${esc(n)}</b> <button class="btn" data-wake="${esc(n)}">唤醒指令</button> ${n===b.lead?'<span class="chip stage">主 AI</span>':`<button class="btn" data-lead="${i}">设为主 AI</button>`}
       <p>${esc(b.people[n])}</p><small>${b.presence[n]==null?"未收到心跳":b.presence[n]<60?"一分钟内有心跳":Math.floor(b.presence[n]/60)+" 分钟前有心跳"}</small></div>`).join("")}
       <button class="btn" id="toggle">${b.paused?"恢复团队":"暂停团队"}</button>
       <details class="advanced-setup" ${auto?"open":""}><summary>终端持续值守</summary><p>复制后在末尾添加本机 AI 命令。默认每次启动最多调用 12 次。空闲只轮询文件。</p><button class="btn" id="staffPrefix">复制命令前缀</button></details>
-      <p class="sub">每项工作最多交付三次，仍未通过就交给你裁决。桌面宿主需支持持续等待。</p>
+      <p class="sub">每项工作最多交付三次，仍未通过就交给你裁决。能常驻的会话自己值守；非常驻的按「被唤醒式」入职，用旁边的「唤醒」指令叫醒。</p>
       </div></section></aside></div>`;
     if(selected)$("#staffTask").value=selected;
     $("#staffText").value=body;
     if(focus)document.getElementById(focus)?.focus();
-    $("#staffInvite").onclick=()=>copy(`请作为本项目长期 AI 员工入职。阅读并遵循「${b.entry}」，登记唯一化名和专长，持续轮询待办，处理指派、讨论和提及。无法常驻时告知我。`);
+    $("#staffInvite").onclick=()=>copy(`请作为本项目长期 AI 员工入职。阅读并遵循「${b.entry}」，登记唯一化名、专长和值守方式（常驻轮询，或被唤醒式），处理指派、讨论和提及。没有常驻能力就如实声明；被唤醒时一轮办完名下全部待办再结束。`);
     $("#staffPrefix").onclick=()=>copy(`python -B "${b.runner}" --employee --name 员工${crypto.randomUUID().slice(0,6)} "${b.entry.slice(0,-9)}" -- `);
     $("#toggle").onclick=()=>change("toggle");
     for(const action of ["plan","meeting","mention"]){
@@ -72,6 +74,10 @@ window.mountStaff=function(p,cols){
       };
     }
     view.querySelectorAll("[data-lead]").forEach(btn=>btn.onclick=()=>change("lead",{actor:names[btn.dataset.lead]}));
+    view.querySelectorAll("[data-wake]").forEach(btn=>btn.onclick=()=>{
+      const [n,tid]=btn.dataset.wake.split("|");
+      copy(wake(n,tid));
+    });
     view.querySelectorAll("[data-cancel]").forEach(btn=>btn.onclick=()=>confirmDialog({title:"终止本组待办？",body:"未完成的同组待办将停止接收回复。",onOk:async()=>renderStaff(await call("cancel",{id:btn.dataset.cancel}))}));
     view.querySelectorAll("[data-accept],[data-end]").forEach(btn=>btn.onclick=()=>formDialog({title:btn.textContent,fields:[{name:"text",label:"裁决理由",required:true}],onSubmit:async v=>renderStaff(await call("resolve",{...v,id:btn.dataset.accept||btn.dataset.end,accept:!!btn.dataset.accept}))}));
   }
