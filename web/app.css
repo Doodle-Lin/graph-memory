@@ -427,3 +427,162 @@ body.compact .grouplbl{margin:14px 0 6px}
   .phead { flex-direction: column; align-items: stretch; }
   .phead .hacts { justify-content: flex-start; }
 }
+
+/* ---------- AI 员工页（web/staff.js 新版） ----------
+   只追加，不改上面的规则。状态卡、单输入框、讨论聚合和动态流都用现有变量。 */
+.staff-page { display: block; margin-bottom: 18px; }
+.staff-auto {display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.staff-auto input {width:16px;height:16px;accent-color:var(--accent)}
+.staff-auto-state {font-size:12px;color:var(--ink3);margin:8px 0 0;line-height:1.6}
+.staff-results { margin-bottom: 16px; overflow-wrap: anywhere; }
+.staff-results .staff-itemact { margin: 6px 0; }
+.staff-page [data-download] { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.staff-page #inputNames { overflow-wrap: anywhere; }
+.staff-page details > summary { cursor: pointer; }
+
+/* 顶栏：团队状态 + 邀请员工 */
+.staff-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 18px; margin-bottom: 14px; }
+.staff-topmain { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.staff-count { font-size: 12.5px; color: var(--ink3); font-variant-numeric: tabular-nums; }
+.staff-topact { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+/* 邀请员工面板：工具逐行，未检测到的灰显 */
+.staff-hire { margin: 0 0 14px; }
+.staff-hire[hidden] { display: none; }
+.staff-hire .sbody { display: flex; flex-direction: column; gap: 12px; }
+.staff-hire .hint { line-height: 1.65; }
+.staff-hire .hint b { color: var(--ink2); font-weight: 600; }
+.staff-tools { display: flex; flex-direction: column; gap: 8px; }
+.staff-tool { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface2); }
+.staff-tool.off { opacity: .55; }
+.staff-toolhead { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.staff-toolhead b { font-weight: 600; }
+.staff-cmd { display: block; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--ink2); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.staff-toolact { display: flex; gap: 8px; flex-wrap: wrap; }
+.staff-toolact .btn { padding: 5px 10px; font-size: 12px; }
+.staff-toolnote { font-size: 11.5px; line-height: 1.6; color: var(--ink3); }
+.staff-toolnote.warn { color: var(--warn); background: var(--warn2); border: 1px solid #f0e3c4; border-radius: 6px; padding: 5px 8px; }
+.staff-hired { margin: 0; font-size: 12px; line-height: 1.6; color: var(--accent); background: var(--accent2); border: 1px solid #cfe3db; border-radius: 7px; padding: 7px 10px; }
+.staff-hirefoot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* 输入区：一个 textarea + 一个发送 */
+.staff-compose { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; margin-bottom: 14px; }
+.staff-compose .field { gap: 6px; }
+.staff-taskfield { max-width: 360px; }
+.staff-inputwrap { position: relative; }
+.staff-inputwrap textarea { width: 100%; min-height: 82px; }
+.staff-suggest { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 12; display: flex; flex-direction: column; gap: 1px; max-height: 220px; overflow: auto; background: var(--surface); border: 1px solid var(--line2); border-radius: 8px; box-shadow: 0 8px 22px rgba(20,20,20,.12); padding: 4px; }
+.staff-suggest[hidden] { display: none; }
+.staff-opt { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border-radius: 6px; font-size: 13px; color: var(--ink2); text-align: left; }
+.staff-opt:hover, .staff-opt.on { background: var(--accent2); color: var(--ink); }
+.staff-opt .optname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staff-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.staff-intent { flex: none; font-size: 12px; line-height: 1.5; color: var(--ink3); background: var(--surface2); border: 1px solid var(--line2); border-radius: 20px; padding: 3px 10px; white-space: nowrap; }
+.staff-intent.meeting { color: var(--accent); background: var(--accent2); border-color: #cfe3db; }
+.staff-intent.mention { color: var(--warn); background: var(--warn2); border-color: #f0e3c4; }
+.staff-hintsline { font-size: 11.5px; color: var(--ink4); }
+.staff-actions #staffSend { margin-left: auto; }
+.staff-warn { margin: 0; font-size: 12px; line-height: 1.65; color: var(--danger); background: var(--danger2); border: 1px solid #f1d7d4; border-radius: 7px; padding: 7px 10px; }
+.staff-note { margin: 0; font-size: 12px; line-height: 1.65; color: var(--warn); background: var(--warn2); border: 1px solid #f0e3c4; border-radius: 7px; padding: 7px 10px; }
+.staff-slash { font-size: 12px; color: var(--ink3); background: var(--surface2); border: 1px dashed var(--line2); border-radius: 7px; padding: 6px 10px; }
+.staff-slash[hidden] { display: none; }
+
+/* 动态流 + 侧栏 */
+.staff-grid { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 18px; align-items: start; }
+.staff-grid aside { display: grid; gap: 12px; min-width: 0; position: sticky; top: 0; }
+.staff-feedpanel { display: flex; flex-direction: column; min-width: 0; }
+.staff-feed { max-height: calc(100vh - 300px); min-height: 180px; overflow: auto; }
+.staff-feed > .rt-event { padding: 16px 18px; }
+.staff-empty { margin: 0; padding: 18px 18px 20px; font-size: 13px; line-height: 1.8; color: var(--ink3); }
+
+/* 单条派工/验收 */
+.staff-itemhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.staff-itemhead b { font-size: 13px; }
+.staff-attempt { font-size: 11.5px; color: var(--ink4); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.staff-itemhead time, .discussion .dhead time { margin-left: auto; font-size: 11.5px; color: var(--ink3); white-space: nowrap; }
+.staff-text { margin: 8px 0 0; font-size: 13px; line-height: 1.8; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.staff-meta { margin: 8px 0 0; font-size: 12px; line-height: 1.7; color: var(--ink3); overflow-wrap: anywhere; }
+.staff-reply { margin: 10px 0 0; background: var(--surface2); padding: 10px 12px; font-size: 12.5px; line-height: 1.75; color: var(--ink2); border-left: 3px solid var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; }
+.staff-details { margin-top: 10px; }
+.staff-details summary { cursor: pointer; font-size: 12px; color: var(--ink3); }
+.staff-details summary:hover { color: var(--accent); }
+.staff-details .staff-reply { margin-top: 8px; }
+.staff-itemact { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.staff-itemact:empty { display: none; }
+.staff-itemact .btn { padding: 5px 10px; font-size: 12px; }
+
+/* 讨论聚合卡 */
+.discussion .dhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dissue { margin: 8px 0 0; font-size: 13.5px; line-height: 1.8; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dreplies { display: flex; flex-direction: column; margin-top: 12px; border-top: 1px solid var(--line); }
+.dreply { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dreply:last-child { border-bottom: 0; padding-bottom: 2px; }
+.dwho { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink2); flex-wrap: wrap; }
+.dwho b { font-weight: 600; }
+.dwho .btn { margin-left: auto; padding: 3px 9px; font-size: 11.5px; }
+.dreply p { margin: 6px 0 0; font-size: 12.5px; line-height: 1.75; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.dreply.pending p { color: var(--ink4); }
+.dsum { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); padding: 10px 12px; }
+.dsum p { margin: 6px 0 0; font-size: 12.5px; line-height: 1.75; color: var(--ink2); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 上面的 .rt-event>div 是全局规则（display:flex + space-between + align:center），
+   会把讨论卡里的容器 div 也当成标题行：回复被居中、汇总被挤成一行。
+   这里用更高特异性把布局收回成纵向/左对齐。 */
+.staff-feed .dhead,
+.staff-feed .staff-itemhead,
+.staff-feed .staff-itemact { display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex-wrap: wrap; }
+.staff-feed .dreplies { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; flex-wrap: nowrap; }
+.staff-feed .dsum { display: block; }
+.staff-feed .staff-itemact:empty { display: none; }
+.staff-feed .dissue { color: var(--ink); }
+
+/* 成员卡 */
+.member { padding: 11px 13px; border-top: 1px solid var(--line); }
+.member:first-child { border-top: 0; }
+.mhead { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.mdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ink4); flex: none; }
+.mdot.on { background: #2f9e6f; box-shadow: 0 0 0 3px #e6f1ed; }
+.mname { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member .chip { font-size: 10.5px; padding: 1px 6px; }
+.staff-current,.staff-queue button {display:block;text-align:left;border:0;padding:5px 0;background:transparent;font:inherit;font-size:12px;line-height:1.6;color:var(--accent);overflow-wrap:anywhere}
+button.staff-current,.staff-queue button,.staff-queue summary {cursor:pointer}
+.staff-queue,.staff-load-label,.staff-capacity-note {color:var(--ink3);font-size:12px}
+.staff-capacity-note {margin:10px 14px 0}
+.staff-queue {margin:6px 0}
+.staff-queue button:hover,button.staff-current:hover {text-decoration:underline}
+.mmeta { margin-top: 4px; font-size: 11px; color: var(--ink4); }
+.msub { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.mact { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.mact .btn { padding: 4px 9px; font-size: 11.5px; }
+
+/* 系统动态：只放结构性事件，不重复回复全文 */
+.staff-log { display: flex; flex-direction: column; }
+.slog-row { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 1.6; color: var(--ink3); }
+.slog-row:first-child { border-top: 0; padding-top: 0; }
+.slog-row time { flex: none; color: var(--ink4); font-variant-numeric: tabular-nums; }
+.slog-row span { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 900px) {
+  .staff-grid { grid-template-columns: minmax(0,1fr); }
+  .staff-grid aside { grid-row: 1; position: static; }
+  .staff-feed { max-height: none; }
+  .staff-taskfield { max-width: 100%; }
+}
+@media (max-width: 640px) {
+  .staff-top { align-items: flex-start; }
+  .staff-topact { width: 100%; margin-left: 0; }
+  .staff-hintsline { display: none; }
+}
+
+/* 员工移出：成员卡动作区换行与窄屏兜底（只追加，不改上方规则） */
+.mact { row-gap: 6px; }
+.mact .btn { flex: 0 1 auto; max-width: 100%; }
+.mact .btn[data-remove] { color: var(--danger); border-color: #e8cdca; }
+.mact .btn[data-remove]:hover { color: #fff; background: var(--danger); border-color: var(--danger); }
+@media (max-width: 640px) {
+  .mact .btn { flex: 0 0 auto; }
+}
+@media (max-width: 420px) {
+  .mact .btn { flex: 1 1 auto; }
+  .mact .btn[data-remove] { flex: 0 0 auto; }
+}

@@ -422,6 +422,7 @@ impl TaskStore {
             ("POST", "/api/v2/tasks") => self.upsert_task(body),
             ("POST", "/api/v2/tasks/list") => self.list_tasks(body),
             ("POST", "/api/v2/log") => self.append_log(body),
+            ("POST", "/api/v2/memory/inject") => self.memory_inject(body),
             ("POST", "/api/v2/handoff") => self.handoff(body),
             ("POST", "/api/v2/evidence") => self.evidence(body),
             ("POST", "/api/v2/open-folder") => self.open_folder(body),
@@ -2393,6 +2394,131 @@ impl TaskStore {
         let mut full = response.clone();
         full["task"] = self.load_task(&task_id)?;
         Ok(full)
+    }
+
+    /// 成果回流：把一处交付（员工验收通过 / 圆桌 ready）的摘要写进 v1 记忆库，
+    /// 让「下次续接任务」时按项目检索能命中。
+    ///
+    /// 幂等靠 `(project_id, event_id)`：event_id 先占 v1 的 `work_events`（按
+    /// project_id 前缀区分，避免不同项目撞号），占不到就直接回 `injected=false`，
+    /// 绝不写第二条记忆。写库失败整体回滚，不留半截事件。
+    fn memory_inject(&mut self, body: Value) -> TResult<Value> {
+        let project_id = required_text(&body, "project_id")?;
+        let task_id = required_text(&body, "task_id")?;
+        let title = required_text(&body, "title")?;
+        let summary = required_text(&body, "summary")?;
+        let event_id = required_text(&body, "event_id")?;
+        if event_id.len() > 100
+            || !event_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(ApiError(400, "event_id 只允许字母、数字、下划线、连字符，且不超过 100 个字符".into()));
+        }
+        self.project_exists(&project_id)?;
+        // 记忆挂在哪个 v1 项目下：用 v2 项目名去匹配（和只读展示同一套规则）。
+        let name: String = self
+            .db
+            .query_row("SELECT name FROM t2_projects WHERE id=?", [&project_id], |r| r.get(0))?;
+        let v1_path = self.path.parent().map(|d| d.join("work-memory.db")).unwrap_or_default();
+        if !v1_path.is_file() {
+            return Err(ApiError(404, "找不到同目录下的 v1 库 work-memory.db".into()));
+        }
+        let mut v1 = Connection::open(&v1_path)?;
+        let mut v1_ids: Vec<String> = Vec::new();
+        {
+            let mut st = v1.prepare("SELECT id FROM work_projects WHERE name=?")?;
+            let mut it = st.query_map([&name], |r| r.get::<_, String>(0))?;
+            while let Some(row) = it.next() {
+                v1_ids.push(row?);
+            }
+        }
+        if v1_ids.is_empty() {
+            // v1 库还没有这个项目的登记：用 v2 工作区路径建一条，directory 取第一个绑定路径。
+            // 不阻塞回流——建不起来就 404，调用方自行降级。
+            let dir: String = self
+                .db
+                .query_row(
+                    "SELECT path FROM t2_workspaces WHERE project_id=? ORDER BY (role='main') DESC, path LIMIT 1",
+                    [&project_id], |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let v1_id = uuid::Uuid::new_v4().to_string();
+            v1.execute(
+                "INSERT INTO work_projects(id,name,directory,created_at) VALUES(?,?,?,?)",
+                params![v1_id, name, dir, now()],
+            )?;
+            v1_ids.push(v1_id);
+        }
+
+        // 项目级去重键：不同 v2 项目共用同一个 event_id 时不该互相挡住。
+        let dedupe_id = format!("{}|{}", project_id, event_id);
+        let request = json!({"memory_scope":"project","project_id":project_id,
+                             "task_id":task_id,"title":title,"content":summary,
+                             "event_id":event_id,"source":"team_inject"});
+        let raw_request = request.to_string();
+
+        let tx = v1.transaction().map_err(|e| ApiError(500, e.to_string()))?;
+        // 先查已占用的键：同内容重放直接认账，不同内容说明被别的成果占用了。
+        match tx.query_row(
+            "SELECT request FROM work_events WHERE event_id=?",
+            [&dedupe_id],
+            |r| r.get::<_, String>(0),
+        ) {
+            Ok(prior) if prior == raw_request => {
+                drop(tx);
+                return Ok(json!({"ok": true, "injected": false}));
+            }
+            Ok(_prior) => {
+                drop(tx);
+                return Err(ApiError(409, format!("event {event_id} 已被同项目的其他成果占用")));
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(e) => return Err(ApiError(500, e.to_string())),
+        }
+        let claimed = tx.execute(
+            "INSERT INTO work_events(event_id,request,response) VALUES(?,'','') ON CONFLICT DO NOTHING",
+            [&dedupe_id],
+        ).map_err(|e| ApiError(500, e.to_string()))?;
+        if claimed == 0 {
+            drop(tx);
+            return Ok(json!({"ok": true, "injected": false}));
+        }
+        let v1_id = v1_ids[0].clone();
+        let mem_id = uuid::Uuid::new_v4().to_string();
+        let stamp = now();
+        let content = format!("[成果回流] {title}\n{summary}");
+        let memory_body = json!({
+            "id": mem_id, "version": 1, "memory_scope": "project", "project_id": v1_id,
+            "title": title, "content": content, "kind": "note",
+            "source": format!("team_inject:{event_id}"), "conditions": "",
+            "evidence_type": "user_or_agent_statement", "origin_memory_id": Value::Null,
+            "created_at": stamp, "updated_at": stamp,
+            "retracted_at": Value::Null, "retract_reason": Value::Null, "work_log": Value::Null,
+        })
+        .to_string();
+        let response = json!({"ok": true, "injected": true, "memory_id": mem_id});
+        let response_raw = response.to_string();
+        let written = (|| -> Result<(), String> {
+            tx.execute("INSERT INTO work_memories(id,memory_scope,project_id,body) VALUES(?,?,?,?)",
+                       params![mem_id, "project", v1_id, memory_body]).map_err(|e| e.to_string())?;
+            tx.execute("INSERT INTO work_revisions(memory_id,version,body) VALUES(?,?,?)",
+                       params![mem_id, 1, memory_body]).map_err(|e| e.to_string())?;
+            tx.execute("UPDATE work_events SET request=?,response=? WHERE event_id=?",
+                       params![raw_request, response_raw, dedupe_id]).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        match written {
+            Ok(()) => {
+                tx.commit().map_err(|e| ApiError(500, e.to_string()))?;
+                Ok(response)
+            }
+            Err(e) => {
+                let _ = tx.rollback();
+                Err(ApiError(500, e))
+            }
+        }
     }
 
     fn event_response(&self, event_id: &str) -> TResult<Option<Value>> {

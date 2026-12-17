@@ -2,7 +2,7 @@
 
 **任务中心**以文件夹管理项目。在项目中设定目标，邀请不同工具里的 AI 共同提案、互评和修订，在报告中回顾进展。
 
-想让多个 AI 一起工作，双击 `start-task-center.cmd` → 从文件夹导入 → 协作 → 发起协作。将同一条邀请指令发给每个能读写项目文件的会话。项目页的「AI 员工」可以组一支跨任务的常驻团队：主 AI 拆解派工、验收交付，你只做最终裁决。详见[项目协作](docs/TEAM.md)。
+想让多个 AI 一起工作，双击 `start-task-center.cmd` → 从文件夹导入 → 协作 → 发起协作。将同一条邀请指令发给每个能读写项目文件的会话。项目页的「AI 员工」可以组一支跨任务的常驻团队：页面自动检测本机工具，一键启动常驻值守（不是子 agent）；主 AI 拆解派工、验收交付，你只做最终裁决。详见[项目协作](docs/TEAM.md)。
 
 - 真相源是本地库（`%LOCALAPPDATA%\GraphMemory\workspace-v1\tasks-v2.db`），界面、CLI、MCP 用**同一个库**
 - 状态只有五个字段：`state` / `stage` / `next_step` / `blockers` / `done_criteria`，**不存百分比**
@@ -37,7 +37,7 @@ cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --bin gra
 
 在项目页的「协作」中选已有任务或直接创建目标。每个成员独立提出完整方案，互评之后推选整合者，再由其他成员复核。协作期间保持启动窗口运行。后续几节介绍可选的自动记录，参加协作无需配置。
 
-也可以走「AI 员工」组一支跨任务的常驻团队：一次邀请，员工值守待办，主 AI 派工和验收，三次交付没通过或有争议时转给你裁决。见[项目协作](docs/TEAM.md) 的「项目员工」。
+也可以走「AI 员工」组一支跨任务的常驻团队：点「邀请员工」一键启动本机值守，或把邀请复制给已经开着的会话；一个输入框就能直接交代目标、`@员工名` 点名、`/讨论` 召集。主 AI 派工和验收，三次交付没通过或有争议时转给你裁决。见[项目协作](docs/TEAM.md) 的「项目员工」。
 
 ### 可选 · 让 AI 自动写回状态
 
@@ -82,6 +82,7 @@ graph-memory-cli task doctor
 python scripts/verify-task-mcp.py     # MCP 五个任务工具（真走 stdio）
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
 python scripts/verify-team.py        # AI 员工全链路 + 协作最小链路（真起服务，假终端值守）
+python scripts/verify-worktree.py    # 员工隔离 worktree 脚本（临时 git 仓库）
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
 python scripts/verify-v1-memories.py  # v1 记忆卡只读展示

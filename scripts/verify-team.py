@@ -7,15 +7,22 @@ A 段直测 staff.py 状态机与对抗输入；B 段真起 Rust 服务与 Pytho
 退出码：0 全过；1 有失败。
 """
 import argparse
+import itertools
 import json
+import os
+import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -24,6 +31,8 @@ SERVICE = REPO / "src-tauri" / "target" / "debug" / "graph-memory-service.exe"
 sys.path.insert(0, str(TEAM))
 import roundtable as rt  # noqa: E402
 import staff  # noqa: E402
+import worktree  # noqa: E402
+import join as joiner  # noqa: E402
 
 results = []
 ARGS = None
@@ -233,14 +242,908 @@ def engine_checks():
         check((room / "SKILL.md").read_bytes() == (rt.HERE / "EMPLOYEE.md").read_bytes()
               and any("协议更新" in e["text"] for e in rt.read(state)["events"]),
               "协议：房间里的旧规则跟随源文件自动刷新，新入职者不会读到旧版")
+        engine_contract_checks(root)
+        engine_criteria_checks(root)
+        engine_offboard_checks(root)
+        engine_discussion_checks(root)
+        engine_presence_checks(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def engine_criteria_checks(root):
+    """A 段补充：结构化验收标准 criteria 贯穿 plan→work→review。
+
+    独立子房间（contract3）隔离，不干扰 engine_checks / engine_contract_checks
+    里既有的断言顺序。
+    """
+    base = root / "contract3"
+    base.mkdir()
+    b = staff.create("p3", base)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "成员"})
+
+    # 1) dict assignment：work 带 criteria，review 透传
+    staff.manager(b, "plan", {"text": "结构化派工"})
+    plan = next(t for t in b["tickets"] if t["kind"] == "plan")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": {"job": "写页面",
+                                                "criteria": ["能渲染", "无报错"]}}})
+    work = next(t for t in b["tickets"] if t["kind"] == "work")
+    check(work.get("criteria") == ["能渲染", "无报错"],
+          "结构化验收：dict 分工的 criteria 随 work 待办落地")
+    staff.employee(b, {"actor": "bob", "id": work["id"], "text": "交付"})
+    review = next(t for t in b["tickets"] if t["kind"] == "review")
+    check(review.get("criteria") == ["能渲染", "无报错"],
+          "结构化验收：review 单透传 work 的 criteria，验收方有标准可对照")
+    staff.employee(b, {"actor": "alice", "id": review["id"], "text": "两条都满足", "verdict": "pass"})
+    check(work["status"] == "accepted" and work.get("criteria") == ["能渲染", "无报错"],
+          "结构化验收：通过后 work 采纳，criteria 字段不丢")
+
+    # 2) str assignment（旧格式）：不报错，criteria 为空
+    staff.manager(b, "plan", {"text": "旧格式派工"})
+    plan_old = next(t for t in b["tickets"] if t["kind"] == "plan" and t["status"] == "pending")
+    staff.employee(b, {"actor": "alice", "id": plan_old["id"], "text": "分工",
+                       "assignments": {"bob": "写样式"}})
+    work_old = next(t for t in b["tickets"] if t["kind"] == "work"
+                    and t["parent"] == plan_old["id"])
+    check(work_old.get("criteria") == [] and work_old["text"] == "写样式",
+          "结构化验收：旧格式字符串分工照常可用，criteria 记为空列表")
+
+    # 3) 非法 dict：整条被拒，看板不变
+    def snapshot():
+        return json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
+
+    staff.manager(b, "plan", {"text": "非法验收标准"})
+    plan_bad = next(t for t in b["tickets"] if t["kind"] == "plan" and t["status"] == "pending")
+    frozen = snapshot()
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_bad["id"], "text": "x",
+                                             "assignments": {"bob": {"job": "",
+                                                                     "criteria": ["a"]}}}),
+                 "job 需要非空字符串"),
+          "结构化验收：job 为空的 dict 分工被拒并说明格式")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_bad["id"], "text": "x",
+                                             "assignments": {"bob": {"job": "干",
+                                                                     "criteria": ["长" * 501]}}}),
+                 "单条不超过 500 字"),
+          "结构化验收：criteria 单条超 500 字被拒")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_bad["id"], "text": "x",
+                                             "assignments": {"bob": {"job": "干",
+                                                                     "criteria": [str(i) for i in range(11)]}}}),
+                 "最多 10 条"),
+          "结构化验收：criteria 超过 10 条被拒")
+    check(snapshot() == frozen, "结构化验收：非法标准被拒后看板完全不变")
+
+
+def engine_contract_checks(root):
+    """A 段补充：主 AI 主动召集、presence.at、ticket.updated、工具检测与事件去重。
+
+    用独立子房间隔离，避免给 engine_checks() 里既有的 59 条断言制造顺序依赖。
+    """
+    base = root / "contract"
+    base.mkdir()
+    b = staff.create("p2", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "成员"})
+
+    def snapshot():
+        return json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
+
+    frozen = snapshot()
+    check(raises(lambda: staff.employee(b, {"action": "meeting", "actor": "bob", "text": "越权开会"}),
+                 "仅主 AI 可以召集讨论"),
+          "主 AI 协议：非主 AI 写 action=meeting 被拒，原因写明仅主 AI 可以召集讨论")
+    check(snapshot() == frozen, "主 AI 协议：非主 AI 召集被拒后看板完全不变")
+
+    staff.manager(b, "toggle", {})
+    frozen = snapshot()
+    check(raises(lambda: staff.employee(b, {"action": "meeting", "actor": "alice", "text": "暂停开会"}),
+                 "团队已暂停"), "主 AI 协议：团队暂停时主 AI 的召集也被拒绝")
+    check(snapshot() == frozen, "主 AI 协议：暂停态召集被拒后看板完全不变")
+    staff.manager(b, "toggle", {})
+
+    plans_before = sum(1 for t in b["tickets"] if t["kind"] == "plan")
+    staff.employee(b, {"action": "meeting", "actor": "alice", "text": "议题：验收口径"})
+    opinions = [t for t in b["tickets"] if t["kind"] == "opinion"]
+    check(len(opinions) == 2 and {t["actor"] for t in opinions} == {"alice", "bob"}
+          and all(t["text"] == "议题：验收口径" and t["status"] == "pending" for t in opinions),
+          "主 AI 协议：action=meeting 给每位成员各一条意见待办，正文就是议题")
+    check(sum(1 for t in b["tickets"] if t["kind"] == "plan") == plans_before,
+          "主 AI 协议：召集讨论不生成 plan 待办")
+    check(any("召集讨论" in e["text"] for e in b["events"]),
+          "主 AI 协议：召集讨论在看板动态里留痕")
+
+    old_at = (datetime.now().astimezone() - timedelta(seconds=120)).isoformat(timespec="seconds")
+    rt.write(room / "presence" / "member-alice.json", {"at": old_at})
+    age = staff.activity(b).get("alice")
+    check(age is not None and abs(age - 120) <= 3,
+          "在线：presence 优先读文件里的 at，120 秒前写入读回约 120 秒（±3）")
+    rt.write(room / "presence" / "member-bob.json", {})
+    age = staff.activity(b).get("bob")
+    check(age is not None and age < 5,
+          "在线：presence 只有 {} 时回退文件 mtime，刚写的文件年龄小于 5 秒")
+
+    real_clock = staff.clock
+    start = datetime(2026, 1, 1, 0, 0, 0).astimezone()
+    seq = itertools.count()
+    staff.clock = lambda: (start + timedelta(seconds=next(seq))).isoformat(timespec="seconds")
+    try:
+        staff.manager(b, "plan", {"text": "更新字段验收"})
+        plan = next(t for t in b["tickets"] if t["kind"] == "plan")
+        check(bool(plan.get("updated")) and plan["updated"] >= plan["at"],
+              "更新时间：新待办同时记 at 与 updated，updated 不早于 at")
+        staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分给 bob",
+                           "assignments": {"bob": "做更新字段"}})
+        work = next(t for t in b["tickets"] if t["kind"] == "work")
+        check(bool(plan.get("updated")) and plan["updated"] >= plan["at"],
+              "更新时间：主 AI 回复规划后 updated 仍存在且不早于 at")
+        staff.employee(b, {"actor": "bob", "id": work["id"], "text": "做完了"})
+        review = next(t for t in b["tickets"] if t["kind"] == "review")
+        check(bool(work.get("updated")) and work["updated"] >= work["at"],
+              "更新时间：执行交付生成验收后 work.updated 仍存在且不早于 at")
+        staff.employee(b, {"actor": "alice", "id": review["id"], "text": "通过", "verdict": "pass"})
+        check(work["status"] == "accepted" and bool(work.get("updated"))
+              and work["updated"] >= work["at"],
+              "更新时间：验收通过采纳后 work.updated 存在且不早于 at")
+        staff.manager(b, "plan", {"text": "准备终止的派工"})
+        stopped_plan = next(t for t in b["tickets"]
+                            if t["kind"] == "plan" and t["text"] == "准备终止的派工")
+        staff.manager(b, "cancel", {"id": stopped_plan["id"]})
+        check(stopped_plan["status"] == "stopped" and bool(stopped_plan.get("updated"))
+              and stopped_plan["updated"] >= stopped_plan["at"],
+              "更新时间：终止后 updated 存在且不早于 at")
+    finally:
+        staff.clock = real_clock
+
+    long_text = "证据" * 110
+    staff.manager(b, "mention", {"text": "@bob 交长回复"})
+    mention = next(t for t in b["tickets"] if t["kind"] == "mention" and t["status"] == "pending")
+    staff.employee(b, {"actor": "bob", "id": mention["id"], "text": long_text})
+    reply_event = next(e for e in b["events"] if e.get("tid") == mention["id"])
+    check(reply_event["text"] == long_text[:200] + "…" and len(reply_event["text"]) == 201
+          and mention["reply"] == long_text,
+          "动态：回复事件带 tid 且正文截到 200 字，完整正文仍留在 ticket.reply（UI 去重依赖它）")
+
+    stub_tool = base / "stub-tool.py"
+    tool_env = json.dumps([
+        {"id": "stub", "label": "验收桩", "hint": "验收注入的假工具",
+         "path": sys.executable, "argv": [sys.executable, "-B", str(stub_tool)]},
+        {"id": "ghost", "label": "幽灵", "argv": [sys.executable],
+         "path": str(base / "no-such-tool.exe")},
+    ], ensure_ascii=False)
+    old_env = os.environ.get("GM_STAFF_TOOLS")
+    os.environ["GM_STAFF_TOOLS"] = tool_env
+    try:
+        tools = {t["id"]: t for t in staff.detect_tools()}
+        check(tools.get("stub", {}).get("available") is True
+              and tools["stub"]["path"] == sys.executable,
+              "工具：GM_STAFF_TOOLS 注入的 stub 被检测为 available，path 指向解释器")
+        check(tools.get("ghost", {}).get("available") is False,
+              "工具：路径不存在的工具如实标成不可用")
+        hired = staff.hire(b, "stub")
+        args = hired["args"]
+        argv = [sys.executable, "-B", str(stub_tool)]
+        check(Path(args[2]).name == "join.py" and args[3] == "--employee",
+              "一键入职：启动参数以 join.py --employee 开头")
+        check(str(room) in args and args[-len(argv):] == argv,
+              "一键入职：参数包含员工房间和注入的 stub argv")
+        check(hired["name"] not in b["people"] and hired["label"] == "验收桩"
+              and hired["name"].startswith("stub-"),
+              "一键入职：化名由工具 id 生成且不与已有成员撞名")
+        check(raises(lambda: staff.hire(b, "no-such-tool"), "未知工具"),
+              "一键入职：未知工具被拒绝")
+        check(raises(lambda: staff.hire(b, "ghost"), "未检测到 幽灵"),
+              "一键入职：检测到但不可用的工具被拒绝并说明原因")
+    finally:
+        if old_env is None:
+            os.environ.pop("GM_STAFF_TOOLS", None)
+        else:
+            os.environ["GM_STAFF_TOOLS"] = old_env
+
+
+def last_pending(b, kind):
+    """取最新一条指定类型且仍 pending 的待办；隔离房间里用它锁定刚创建的工单。"""
+    return next(t for t in reversed(b["tickets"])
+                if t["kind"] == kind and t["status"] == "pending")
+
+
+def engine_offboard_checks(root):
+    """A 段补充：移出普通成员、移除主 AI 改派、员工自助离职与 sync 回执。
+
+    每个场景使用独立子房间，只直调 staff.py 状态机，不干扰 engine_checks
+    既有的断言顺序，也不起服务、不碰真实项目数据。
+    """
+    # ---- 1) 移出普通成员：停待办、删 presence、留痕、保留历史
+    base = root / "offboard"
+    base.mkdir()
+    b = staff.create("p4", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "成员"})
+    staff.employee(b, {"action": "join", "actor": "carol", "text": "成员"})
+
+    rt.write(room / "presence" / "member-bob.json", {"at": rt.clock()})
+    rt.write(room / "presence" / "member-alice.json", {"at": rt.clock()})
+
+    staff.manager(b, "mention", {"text": "@bob 历史待办"})
+    history = last_pending(b, "mention")
+    staff.employee(b, {"actor": "bob", "id": history["id"], "text": "历史回复"})
+    staff.manager(b, "mention", {"text": "@bob 未完成待办"})
+    pending_mention = last_pending(b, "mention")
+    staff.manager(b, "plan", {"text": "派工给 bob"})
+    plan = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": "做乙"}})
+    pending_work = last_pending(b, "work")
+    output_file = room / "output" / pending_work["id"] / "keep.md"
+    output_file.parent.mkdir(parents=True)
+    output_file.write_text("保留成果", encoding="utf-8")
+
+    before_ids = [t["id"] for t in b["tickets"]]
+    staff.manager(b, "remove", {"actor": "bob", "text": "调整"})
+
+    check(set(b["people"]) == {"alice", "carol"} and b["lead"] == "alice",
+          "移出：普通成员从 people 移除，主 AI 与其余成员不受影响")
+    check(all(t["status"] == "stopped" and t.get("reason") == "调整"
+              for t in (pending_mention, pending_work)),
+          "移出：名下 pending 待办全部停止并记录原因")
+    check([t["id"] for t in b["tickets"]] == before_ids
+          and history["status"] == "done" and history.get("reply") == "历史回复"
+          and output_file.is_file(),
+          "移出：历史 tickets、已完成记录与 output 交付全部保留")
+    check(not (room / "presence" / "member-bob.json").exists()
+          and (room / "presence" / "member-alice.json").is_file(),
+          "移出：被移出者的 presence 文件删除，其他成员的 presence 保留")
+    removed_event = b["events"][-1]
+    check(removed_event["actor"] == staff.OWNER
+          and removed_event["text"].startswith("移出成员 · bob")
+          and "主 AI 仍为 alice" in removed_event["text"]
+          and "原因：调整" in removed_event["text"],
+          "移出：看板动态记「移出成员」，写明旧主 AI 与移出原因")
+
+    frozen = json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
+    check(raises(lambda: staff.manager(b, "remove", {"actor": "ghost", "text": "x"}), "员工不存在")
+          and raises(lambda: staff.manager(b, "remove", {}), "员工不存在"),
+          "移出：移除不存在或未指定的员工报「员工不存在」")
+    check(json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True) == frozen,
+          "移出：不存在的员工被拒后看板完全不变")
+
+    # ---- 1b) 普通成员（成果作者）离队：pending review 停止、work 转人工裁决
+    base = root / "author-leave"
+    base.mkdir()
+    b = staff.create("p4b", base)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "作者"})
+    staff.manager(b, "plan", {"text": "派工给作者"})
+    plan_a = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan_a["id"], "text": "分工",
+                       "assignments": {"bob": "交成果"}})
+    author_work = last_pending(b, "work")
+    staff.employee(b, {"actor": "bob", "id": author_work["id"], "text": "成果已交"})
+    author_review = next(t for t in b["tickets"] if t["kind"] == "review"
+                         and t["parent"] == author_work["id"])
+    check(author_review["status"] == "pending" and author_review["actor"] == "alice"
+          and author_work["status"] == "done",
+          "作者离队准备：bob 已交付，验收单 pending 挂在主 AI alice 名下")
+    staff.manager(b, "remove", {"actor": "bob", "text": "转岗"})
+    check(b["lead"] == "alice" and "bob" not in b["people"]
+          and author_review["status"] == "stopped"
+          and author_review.get("reason") == staff.LEAD_LEFT
+          and author_work["status"] == "decision"
+          and author_work.get("reason") == staff.LEAD_LEFT_WORK,
+          "作者离队：普通成员离队时其待验收成果停止验收并转人工 decision")
+
+    # ---- 1c) 作者已不在 people 但验收单仍 pending（旧看板/竞态）：
+    # 直接让主 AI 判 change 也不能抛半状态，应把成果转人工裁决。
+    base = root / "review-gone"
+    base.mkdir()
+    b = staff.create("p4c", base)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "作者"})
+    staff.manager(b, "plan", {"text": "派工给将离队作者"})
+    plan_g = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan_g["id"], "text": "分工",
+                       "assignments": {"bob": "交成果"}})
+    gone_work = last_pending(b, "work")
+    staff.employee(b, {"actor": "bob", "id": gone_work["id"], "text": "成果已交"})
+    gone_review = next(t for t in b["tickets"] if t["kind"] == "review"
+                       and t["parent"] == gone_work["id"])
+    del b["people"]["bob"]
+    before_count = len(b["tickets"])
+    try:
+        staff.employee(b, {"actor": "alice", "id": gone_review["id"],
+                           "text": "退回修改", "verdict": "change"})
+        handled, detail = True, ""
+    except Exception as exc:  # noqa: BLE001 - 失败信息带进断言，不中断整套验收
+        handled, detail = False, "（%s: %s）" % (type(exc).__name__, exc)
+    check(handled and gone_review["status"] == "done" and gone_work["status"] == "decision"
+          and gone_work.get("reason") == "作者已不在团队，请人工裁决",
+          "作者离队：旧验收单直接判 change 时转人工裁决，不抛错也不留半状态" + detail)
+    check(len(b["tickets"]) == before_count,
+          "作者离队：退回已离队作者时不生成新的返工待办")
+
+    # ---- 2) 移除主 AI：改派、review 自验冲突、逐级清空与重新入职
+    base = root / "lead"
+    base.mkdir()
+    b = staff.create("p5", base)
+    room = staff.room(b)
+    for name, role in (("alice", "主 AI"), ("bob", "成员"), ("carol", "成员")):
+        staff.employee(b, {"action": "join", "actor": name, "text": role})
+        rt.write(room / "presence" / ("member-" + name + ".json"), {"at": rt.clock()})
+
+    staff.manager(b, "plan", {"text": "计划甲"})
+    pending_plan = last_pending(b, "plan")
+
+    staff.manager(b, "meeting", {"text": "议题一"})
+    for t in [t for t in b["tickets"] if t["kind"] == "opinion"]:
+        staff.employee(b, {"actor": t["actor"], "id": t["id"], "text": "意见"})
+    pending_summary = last_pending(b, "summary")
+
+    staff.manager(b, "plan", {"text": "派工丙"})
+    plan_c = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan_c["id"], "text": "分工",
+                       "assignments": {"carol": "做丙"}})
+    carol_work = last_pending(b, "work")
+    staff.employee(b, {"actor": "carol", "id": carol_work["id"], "text": "丙交付"})
+    review_c = next(t for t in b["tickets"] if t["kind"] == "review"
+                    and t["parent"] == carol_work["id"])
+
+    staff.manager(b, "plan", {"text": "派工乙"})
+    plan_b = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan_b["id"], "text": "分工",
+                       "assignments": {"bob": "做乙"}})
+    bob_work = last_pending(b, "work")
+    staff.employee(b, {"actor": "bob", "id": bob_work["id"], "text": "乙交付"})
+    review_b = next(t for t in b["tickets"] if t["kind"] == "review"
+                    and t["parent"] == bob_work["id"])
+
+    staff.manager(b, "mention", {"text": "@bob 保留一"})
+    bob_keep = last_pending(b, "mention")
+    staff.manager(b, "mention", {"text": "@carol 保留二"})
+    carol_keep = last_pending(b, "mention")
+
+    check(pending_plan["status"] == "pending" and pending_plan["actor"] == "alice"
+          and pending_summary["status"] == "pending" and pending_summary["actor"] == "alice"
+          and review_c["status"] == "pending" and review_c["actor"] == "alice"
+          and review_b["status"] == "pending" and review_b["actor"] == "alice",
+          "移出主 AI 准备：alice 名下同时挂着 pending 的 plan、summary 与两张 review")
+    before_ids = [t["id"] for t in b["tickets"]]
+    staff.manager(b, "remove", {"actor": "alice"})
+
+    check(b["lead"] == "bob" and set(b["people"]) == {"bob", "carol"},
+          "移除主 AI：按加入顺序把主 AI 改派给下一位成员 bob")
+    check(pending_plan["actor"] == "bob" and pending_plan["status"] == "pending"
+          and pending_summary["actor"] == "bob" and pending_summary["status"] == "pending",
+          "移除主 AI：pending 的 plan 与 summary 改派给新主 AI")
+    check(review_c["actor"] == "bob" and review_c["status"] == "pending",
+          "移除主 AI：成果作者不是新主 AI 的 pending review 改派给新主 AI")
+    check(review_b["status"] == "stopped" and review_b.get("reason") == staff.LEAD_LEFT
+          and bob_work["status"] == "decision" and bob_work.get("reason") == staff.LEAD_LEFT_WORK,
+          "移除主 AI：新主 AI 自己成果的 review 停止，对应 work 转人工 decision")
+    check(bob_keep["status"] == "pending" and carol_keep["status"] == "pending",
+          "移除主 AI：其他成员的 pending 待办不受影响")
+    check([t["id"] for t in b["tickets"]] == before_ids,
+          "移除主 AI：全部历史 tickets 保留，只改状态不删记录")
+    check(not (room / "presence" / "member-alice.json").exists()
+          and (room / "presence" / "member-bob.json").is_file()
+          and (room / "presence" / "member-carol.json").is_file(),
+          "移除主 AI：只删除离队者的 presence，其余成员在线记录保留")
+    lead_event = b["events"][-1]
+    check(lead_event["actor"] == staff.OWNER
+          and lead_event["text"].startswith("移出成员 · alice")
+          and "主 AI 由 alice 变更为 bob" in lead_event["text"],
+          "移除主 AI：动态写清主 AI 由 alice 变更为 bob")
+
+    staff.manager(b, "remove", {"actor": "bob"})
+    check(b["lead"] == "carol" and set(b["people"]) == {"carol"},
+          "移除主 AI：新主 AI bob 离队后，主 AI 继续按加入顺序交给 carol")
+    check(pending_plan["actor"] == "carol" and pending_summary["actor"] == "carol"
+          and review_c["status"] == "stopped" and carol_work["status"] == "decision",
+          "移除主 AI：接任者 carol 的成果不能自验，review 停止、work 转人工裁决")
+
+    staff.manager(b, "remove", {"actor": "carol"})
+    check(b["lead"] == "" and b["people"] == {},
+          "移除主 AI：最后一名成员移除后 lead 为空、成员为空")
+    check(pending_plan["status"] == "stopped" and pending_plan.get("reason") == staff.DEFAULT_REASON
+          and pending_summary["status"] == "stopped"
+          and pending_summary.get("reason") == staff.DEFAULT_REASON,
+          "移除主 AI：无人接手时 pending 待办全部停止并记默认原因")
+    check("主 AI 待定（无其他成员）" in b["events"][-1]["text"],
+          "移除主 AI：最后一人离队时动态标明主 AI 待定（无其他成员）")
+
+    staff.employee(b, {"action": "join", "actor": "carol", "text": "重新入职"})
+    check(b["lead"] == "carol" and set(b["people"]) == {"carol"}
+          and sum(1 for t in b["tickets"] if t["kind"] == "summary") == 1
+          and pending_plan["status"] == "stopped",
+          "重新入职：0 人团队重新 join 的人成为主 AI，同名可再入职且旧待办不复活、不重复汇总")
+
+    # ---- 3) 员工自助离职：暂停期间也允许，事件与暂停态都正确
+    base = root / "leave"
+    base.mkdir()
+    b = staff.create("p6", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "成员"})
+    rt.write(room / "presence" / "member-bob.json", {"at": rt.clock()})
+    staff.manager(b, "mention", {"text": "@bob 离职前待办"})
+    pending_mention = last_pending(b, "mention")
+    staff.manager(b, "toggle", {})
+    staff.employee(b, {"action": "leave", "actor": "bob", "text": "不干了"})
+
+    check(b["paused"] is True and "bob" not in b["people"] and b["lead"] == "alice",
+          "自助离职：暂停期间员工仍可离职，主 AI 与其余成员不变")
+    check(pending_mention["status"] == "stopped" and pending_mention.get("reason") == "不干了",
+          "自助离职：名下 pending 待办停止并记录离职原因")
+    check(not (room / "presence" / "member-bob.json").exists(),
+          "自助离职：presence 文件同步删除")
+    leave_event = b["events"][-1]
+    check(leave_event["actor"] == "bob" and leave_event["text"].startswith("离职 · bob")
+          and "主 AI 仍为 alice" in leave_event["text"]
+          and "原因：不干了" in leave_event["text"],
+          "自助离职：动态以离职员工名义记「离职」，不写成发起人移出")
+    frozen = json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
+    check(raises(lambda: staff.employee(b, {"action": "leave", "actor": "bob",
+                                            "text": "再走一次"}), "尚未加入团队"),
+          "自助离职：已离队成员再次 leave 报「尚未加入团队」")
+    check(json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True) == frozen,
+          "自助离职：重复离职被拒后看板完全不变")
+
+    # ---- 4) 回执路径：inbox 自助离职经 staff.sync 生效并回执 ok
+    base = root / "leave-sync"
+    base.mkdir()
+    b = staff.create("p7", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "成员"})
+    rt.write(room / "presence" / "member-bob.json", {"at": rt.clock()})
+    staff.manager(b, "mention", {"text": "@bob 待办"})
+    pending_mention = last_pending(b, "mention")
+    state = base / "state.json"
+    rt.write(state, b)
+    msg_name = uuid.uuid4().hex + ".json"
+    rt.write(room / "inbox" / msg_name, {"action": "leave", "actor": "bob", "text": "家里有事"})
+    staff.sync(state, rt.read(state), lambda kind, body: {"ok": True})
+    after = rt.read(state)
+    receipt = rt.read(room / "receipts" / msg_name)
+    stopped = next(t for t in after["tickets"] if t["id"] == pending_mention["id"])
+    check(receipt.get("status") == "ok" and not (room / "inbox" / msg_name).exists(),
+          "自助离职：inbox 消息经 sync 处理，回执 status=ok 且信件被消费")
+    check("bob" not in after["people"] and after["lead"] == "alice"
+          and stopped["status"] == "stopped" and stopped.get("reason") == "家里有事",
+          "自助离职：sync 受理后成员移除、pending 待办停止并留原因")
+    check(not (room / "presence" / "member-bob.json").exists()
+          and after["events"][-1]["text"].startswith("离职 · bob"),
+          "自助离职：sync 受理后 presence 删除并记离职事件")
+
+
+def engine_discussion_checks(root):
+    """A 段补充：讨论进行中成员被移出/离职后的意见收敛与 summary 生成。"""
+    def meeting_room(name, project):
+        base = root / name
+        base.mkdir()
+        b = staff.create(project, base)
+        for who in ("alice", "bob", "carol"):
+            staff.employee(b, {"action": "join", "actor": who, "text": "成员"})
+        staff.manager(b, "meeting", {"text": "议题-" + name})
+        opinions = {t["actor"]: t for t in b["tickets"] if t["kind"] == "opinion"}
+        return b, opinions
+
+    def summaries(b, group):
+        return [t for t in b["tickets"] if t["kind"] == "summary" and t["group"] == group]
+
+    # 1) 其余成员都已回复，bob 被移出后立刻收敛出 summary
+    b, opinions = meeting_room("disc-remove", "p8")
+    group = opinions["alice"]["group"]
+    staff.employee(b, {"actor": "alice", "id": opinions["alice"]["id"], "text": "甲意见"})
+    staff.employee(b, {"actor": "carol", "id": opinions["carol"]["id"], "text": "丙意见"})
+    check(summaries(b, group) == [], "讨论收敛：还有人未回复时不提前生成 summary")
+    staff.manager(b, "remove", {"actor": "bob", "text": "调整"})
+    result = summaries(b, group)
+    check(len(result) == 1 and result[0]["actor"] == "alice"
+          and result[0]["status"] == "pending" and result[0]["text"] == "议题-disc-remove"
+          and opinions["bob"]["status"] == "stopped" and opinions["bob"].get("reason") == "调整",
+          "讨论收敛：pending 意见的成员被移出后，其余意见收齐即给主 AI 生成 summary")
+
+    # 2) 还有 carol 未回复：bob 离职后暂不 summary，carol 回复后才生成
+    b, opinions = meeting_room("disc-leave", "p9")
+    group = opinions["alice"]["group"]
+    staff.employee(b, {"actor": "alice", "id": opinions["alice"]["id"], "text": "甲意见"})
+    staff.employee(b, {"action": "leave", "actor": "bob", "text": "先走"})
+    check(summaries(b, group) == [] and opinions["bob"]["status"] == "stopped",
+          "讨论收敛：成员离职后仍有未回复者时暂不生成 summary")
+    staff.employee(b, {"actor": "carol", "id": opinions["carol"]["id"], "text": "丙意见"})
+    result = summaries(b, group)
+    check(len(result) == 1 and result[0]["actor"] == "alice"
+          and result[0]["status"] == "pending" and result[0]["text"] == "议题-disc-leave",
+          "讨论收敛：最后一位成员回复后 summary 才出现并落在主 AI 名下")
+
+    # 3) 主 AI 自己的意见还 pending 时被移出：summary 应交给新主 AI
+    b, opinions = meeting_room("disc-lead", "p10")
+    group = opinions["alice"]["group"]
+    staff.employee(b, {"actor": "bob", "id": opinions["bob"]["id"], "text": "乙意见"})
+    staff.employee(b, {"actor": "carol", "id": opinions["carol"]["id"], "text": "丙意见"})
+    staff.manager(b, "remove", {"actor": "alice"})
+    result = summaries(b, group)
+    check(b["lead"] == "bob" and len(result) == 1 and result[0]["actor"] == "bob"
+          and result[0]["status"] == "pending"
+          and opinions["alice"]["status"] == "stopped",
+          "讨论收敛：主 AI 带着未回复意见被移出时，summary 交给新主 AI")
+
+    # 4) 发起人取消讨论组：未回复意见停止，并补出 summary（原先 cancel 不补汇总）
+    b, opinions = meeting_room("disc-cancel", "p11")
+    group = opinions["alice"]["group"]
+    staff.employee(b, {"actor": "alice", "id": opinions["alice"]["id"], "text": "甲意见"})
+    staff.manager(b, "cancel", {"id": opinions["bob"]["id"]})
+    result = summaries(b, group)
+    check(opinions["bob"]["status"] == "stopped" and opinions["carol"]["status"] == "stopped"
+          and opinions["alice"]["status"] == "done",
+          "取消讨论：终止本组时未回复的意见全部停止，已回复意见保留")
+    check(len(result) == 1 and result[0]["actor"] == "alice"
+          and result[0]["status"] == "pending" and result[0]["text"] == "议题-disc-cancel"
+          and any(e["text"].startswith("终止本组待办") for e in b["events"]),
+          "取消讨论：取消后补齐 summary 给主 AI，并记终止事件")
+
+
+def engine_presence_checks(root):
+    """A 段补充：join.py 的 presence token 协议（直接测 beat / owns_presence）。
+
+    真实进程层面的「同名新进程接管 / 记录被删后退出」在 B 段用真实 join.py 验证；
+    这里锁住判断函数本身：旧 token 不能覆盖新记录，记录缺失或成员离队即失效。
+    """
+    base = root / "presence-token"
+    base.mkdir()
+    b = staff.create("p12", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "成员"})
+    rt.write(room / "board.json", staff.public(b))
+    token_a = "a" * 32
+    token_b = "b" * 32
+
+    check(joiner.beat(room, "bob", token_a, claim=True) is True
+          and rt.read(room / "presence" / "member-bob.json").get("token") == token_a
+          and bool(rt.read(room / "presence" / "member-bob.json").get("at")),
+          "在线记录：join.beat claim=True 写入 at 与进程 token")
+    check(joiner.owns_presence(room, "bob", token_a) is True
+          and joiner.owns_presence(room, "bob", token_b) is False,
+          "在线记录：owns_presence 只认当前 token")
+    check(joiner.beat(room, "bob", token_b) is False
+          and rt.read(room / "presence" / "member-bob.json").get("token") == token_a,
+          "在线记录：旧 token 再 beat 不覆盖新记录并返回 False")
+    rt.write(room / "presence" / "member-bob.json", {"at": rt.clock(), "token": token_b})
+    check(joiner.owns_presence(room, "bob", token_a) is False
+          and joiner.beat(room, "bob", token_a) is False,
+          "在线记录：token 被替换后旧进程的 owns_presence/beat 都判定失效")
+    (room / "presence" / "member-bob.json").unlink()
+    check(joiner.owns_presence(room, "bob", token_b) is False
+          and joiner.beat(room, "bob", token_b) is False,
+          "在线记录：记录被删除后 owns_presence/beat 返回 False，值守应退出")
+    staff.manager(b, "remove", {"actor": "bob"})
+    rt.write(room / "board.json", staff.public(b))
+    check(joiner.beat(room, "bob", token_b, claim=True) is False,
+          "在线记录：已离队成员不能重新 claim 在线记录")
+
+
+# ---------------------------------------------------------------- A 段：记忆上下文（T2）
+import memory_ctx  # noqa: E402
+
+
+def memory_ctx_checks():
+    """A 段：员工值守的项目记忆上下文。
+
+    用临时 http.server 当假 Rust 服务，只测 memory_ctx.gather 的检索、
+    降级与交付物扫描；不需要真服务、不起前门。
+    """
+    import threading
+
+    entries = [
+        {"task_id": "t1", "at": "2026-12-16T12:1%d:00" % i, "actor": "项目团队",
+         "summary": "日志%d" % (7 - i)} for i in range(7)
+    ] + [{"task_id": "t9", "at": "2026-12-16T12:00:30", "actor": "项目团队",
+           "summary": "别家任务"}]
+    fake = {"/api/v2/tasks/list": {"tasks": [{"id": "t1", "title": "验收任务",
+                                             "goal": "记忆上下文验收目标", "state": "doing"}]},
+            "/api/v2/report": {"entries": entries, "gaps": []}}
+
+    class Fake(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            key = self.path.split("?")[0]
+            body = json.dumps(fake.get(key, {}), ensure_ascii=False).encode()
+            code = 200 if key in fake else 404
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tempfile.mkdtemp(prefix="gm-team-memctx-"))
+    data = root / "data"
+    data.mkdir()
+    (data / "service.json").write_text(json.dumps(
+        {"api_url": "http://127.0.0.1:%d" % port}), encoding="utf-8")
+    empty = root / "empty"
+    empty.mkdir()
+    old = os.environ.get("GM_DATA_DIR")
+    try:
+        os.environ["GM_DATA_DIR"] = str(data)
+        room = root / "room"
+        out = room / "output"
+        out.mkdir(parents=True)
+        for name, delay in (("aa11", 0), ("bb22", 0.2), ("cc33", 0.4)):
+            d = out / name
+            d.mkdir()
+            (d / "note.md").write_text(name + " 的交付内容", encoding="utf-8")
+            time.sleep(delay)
+        # Windows 的 mtime 分辨率不够，0.2 秒的间隔会被抹平；显式错开 3 秒。
+        now = time.time()
+        for i, name in enumerate(("aa11", "bb22", "cc33")):
+            os.utime(out / name, (now + i, now + i))
+        cur = "ee44"
+        b = {"project_id": "p1"}
+        work = {"kind": "work", "task": "t1", "id": cur}
+
+        mem = memory_ctx.gather(b, work, room)
+        check(mem.get("task_goal") == "记忆上下文验收目标",
+              "记忆：work 工单取到当前任务的 goal")
+        check(mem.get("logs") == ["日志7", "日志6", "日志5", "日志4", "日志3"],
+              "记忆：logs 只含本任务条目，按时间倒序取最近 5 条")
+        check([d["name"] for d in mem.get("recent_deliveries", [])] == ["cc33", "bb22", "aa11"],
+              "记忆：recent_deliveries 按 mtime 取最近 3 个交付目录，排除当前工单")
+        check(mem["recent_deliveries"][0].get("snippet") == "cc33 的交付内容",
+              "记忆：交付摘要取首个文件前 200 字")
+
+        check(memory_ctx.gather(b, {"kind": "mention", "task": "t1", "id": cur}, room) == {},
+              "记忆：work/review 之外的 kind 不检索，返回空")
+        check(memory_ctx.gather(b, {"kind": "work", "task": "", "id": cur}, room) == {},
+              "记忆：没挂任务的工单不检索，返回空")
+
+        os.environ["GM_DATA_DIR"] = str(empty)
+        check(memory_ctx.gather(b, work, room) == {},
+              "记忆：数据目录里没 service.json 时静默降级为空")
+        os.environ["GM_DATA_DIR"] = str(data)
+        (data / "service.json").write_text(
+            json.dumps({"api_url": "http://127.0.0.1:1"}), encoding="utf-8")
+        clean_room = root / "cleanroom" / "output"
+        clean_room.mkdir(parents=True)
+        check(memory_ctx.gather(b, work, clean_room) == {},
+              "记忆：服务连不上时静默降级为空")
+        (data / "service.json").write_text(
+            json.dumps({"api_url": "http://127.0.0.1:%d" % port}), encoding="utf-8")
+    finally:
+        if old is None:
+            os.environ.pop("GM_DATA_DIR", None)
+        else:
+            os.environ["GM_DATA_DIR"] = old
+        server.shutdown()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- C 段：worktree 工具
+WORKTREE_DROP_ENV = {
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES",
+    "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_EXTERNAL_DIFF",
+    "GIT_EDITOR", "GIT_PAGER", "GIT_SEQUENCE_EDITOR", "GIT_SSH_VARIANT",
+}
+
+
+def _git_run(cwd, *args):
+    """在临时仓库里跑 git；与 worktree.py 一样丢掉可能重定向仓库的 GIT_* 环境。"""
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in WORKTREE_DROP_ENV
+           and not key.upper().startswith("GIT_CONFIG_")}
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", env=env)
+
+
+def _cleanup_tree(path):
+    """删临时目录；Windows 上 git 只读文件/残留句柄失败时放开写权限再试一次。"""
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        def retry(func, target, _exc):
+            try:
+                os.chmod(target, stat.S_IWRITE)
+                func(target)
+            except OSError:
+                pass
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=retry)
+            else:
+                shutil.rmtree(path, onerror=retry)
+        except OSError as exc:
+            print("清理：worktree 临时目录清理失败：%s（%s）" % (path, exc), flush=True)
+            return False
+    return not path.exists()
+
+
+def worktree_checks():
+    """C 段：临时 git 仓库验收 worktree.py 的 create/list/status/remove。
+
+    只建临时仓库，不碰本仓库与真实项目；另用一条总 check 调 scripts/verify-worktree.py
+    跑完整自测，避免把整套断言复制进本脚本。
+    """
+    if not shutil.which("git"):
+        print("SKIP  未找到 git 命令，跳过 worktree 验收；请安装 Git 后重试", flush=True)
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="gm-team-worktree-"))
+    try:
+        repo = tmp / "repo"
+        repo.mkdir()
+        init = _git_run(repo, "init", "-q")
+        _git_run(repo, "config", "user.name", "Team Verifier")
+        _git_run(repo, "config", "user.email", "team@example.com")
+        _git_run(repo, "config", "commit.gpgsign", "false")
+        (repo / "README.md").write_text("# worktree verify\n", encoding="utf-8")
+        (repo / "sub").mkdir()
+        (repo / "sub" / "keep.txt").write_text("keep", encoding="utf-8")
+        # 故意不写 .gitignore：create 应自动让 .task-center 被忽略，主工作区不脏。
+        _git_run(repo, "add", "README.md", "sub/keep.txt")
+        commit = _git_run(repo, "commit", "-q", "-m", "init")
+        prepared = init.returncode == 0 and commit.returncode == 0
+        check(prepared, "worktree：临时 git 仓库初始化并提交初始版本")
+        if not prepared:
+            return
+        base_head = _git_run(repo, "rev-parse", "HEAD").stdout.strip()
+
+        plain = tmp / "plain"
+        plain.mkdir()
+        keep = plain / "keep.txt"
+        keep.write_text("keep", encoding="utf-8")
+        non_git = raises(lambda: worktree.create(str(plain), "t1", "alice"), "仅支持 git 项目")
+        check(non_git and not (plain / ".task-center").exists()
+              and keep.read_text(encoding="utf-8") == "keep",
+              "worktree：非 git 目录 create 报错「仅支持 git 项目」，不复制或创建目录")
+
+        subdir = repo / "sub"
+        sub_rejected = raises(lambda: worktree.create(str(subdir), "t1", "alice"),
+                              "git 仓库根目录")
+        check(sub_rejected and not (subdir / ".task-center").exists()
+              and raises(lambda: worktree.list_worktrees(str(subdir)), "git 仓库根目录"),
+              "worktree：--project 指向仓库子目录被拒绝，要求 git 仓库根")
+
+        # GIT_CONFIG_* 注入 hooksPath：worktree.py 必须丢弃这些环境变量，
+        # 不能借 post-checkout 等 hook 在创建 worktree 时执行外部命令。
+        hooks = tmp / "hooks"
+        hooks.mkdir()
+        hook_marker = tmp / "hook-ran.txt"
+        hook = hooks / "post-checkout"
+        hook.write_text("#!/bin/sh\necho hooked > \"" + hook_marker.as_posix() + "\"\n",
+                        encoding="utf-8", newline="\n")
+        os.chmod(hook, 0o755)
+        hook_env = dict(os.environ)
+        hook_env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                         "GIT_CONFIG_VALUE_0": str(hooks)})
+        control_wt = tmp / "hook-control-wt"
+        control = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-b", "test-hook-control",
+             "--", str(control_wt), "HEAD"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=hook_env)
+        control_ran = control.returncode == 0 and hook_marker.exists()
+        if control_wt.exists():
+            _git_run(repo, "worktree", "remove", "--force", "--", str(control_wt))
+        if _git_run(repo, "show-ref", "--verify", "--quiet",
+                    "refs/heads/test-hook-control").returncode == 0:
+            _git_run(repo, "branch", "-D", "test-hook-control")
+        if hook_marker.exists():
+            hook_marker.unlink()
+
+        ticket = "ab12cd34ef"
+        alias = "alice"
+        branch = "staff/ab12cd34-alice"
+        wt = repo / ".task-center" / "employees" / "worktrees" / ticket
+        config_keys = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
+        saved_config = {key: os.environ.get(key) for key in config_keys}
+        try:
+            for key in config_keys:
+                os.environ[key] = hook_env[key]
+            created = worktree.create(str(repo), ticket, alias)
+        finally:
+            for key, value in saved_config.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        check(control_ran and not hook_marker.exists(),
+              "worktree：GIT_CONFIG_* 注入 hooksPath 不触发 hook（裸 git 对照会触发）")
+        check(_git_run(repo, "status", "--porcelain").stdout.strip() == ""
+              and _git_run(repo, "check-ignore", "-q", ".task-center").returncode == 0,
+              "worktree：无 .gitignore 的仓库自动忽略 .task-center，主工作区保持干净")
+        check(Path(created["path"]).resolve() == wt.resolve() and wt.is_dir(),
+              "worktree：create 路径固定在 .task-center/employees/worktrees/<ticket>")
+        check(created["branch"] == branch
+              and _git_run(wt, "branch", "--show-current").stdout.strip() == branch
+              and _git_run(wt, "rev-parse", "HEAD").stdout.strip() == base_head,
+              "worktree：分支为 staff/<待办前8位>-<化名>，基准默认主工作区 HEAD")
+
+        listed = worktree.list_worktrees(str(repo))
+        check(isinstance(listed, list) and [item["ticket"] for item in listed] == [ticket]
+              and Path(listed[0]["path"]).resolve() == wt.resolve()
+              and listed[0]["branch"] == branch and listed[0]["head"] == base_head,
+              "worktree：list 只列本项目员工 worktree，条目含路径、分支与 HEAD")
+
+        st = worktree.status(str(repo), ticket)
+        check(Path(st["path"]).resolve() == wt.resolve() and st["branch"] == branch
+              and st["head"] == base_head and st["dirty"] is False,
+              "worktree：status 返回路径、分支、HEAD，干净 worktree 的 dirty=false")
+
+        marker = wt / "marker.txt"
+        marker.write_text("do not overwrite", encoding="utf-8")
+        duplicate = raises(lambda: worktree.create(str(repo), ticket, alias), "已存在")
+        check(duplicate and marker.is_file()
+              and marker.read_text(encoding="utf-8") == "do not overwrite",
+              "worktree：重复 create 报错且不覆盖已有目录内容")
+
+        blocked = raises(lambda: worktree.remove(str(repo), ticket), "移除 worktree 失败")
+        check(blocked and wt.is_dir(),
+              "worktree：有未提交文件的 worktree 默认 remove 被拒绝且目录保留")
+        removed = worktree.remove(str(repo), ticket, force=True)
+        check(removed.get("removed") is True and not wt.exists(),
+              "worktree：--force 移除 worktree 成功")
+        branch_kept = _git_run(repo, "show-ref", "--verify", "--quiet",
+                               "refs/heads/" + branch).returncode == 0
+        check(branch_kept, "worktree：remove 后分支仍保留（分支由使用方按需清理）")
+        check(worktree.list_worktrees(str(repo)) == [],
+              "worktree：remove 后 list 为空，主工作区不在员工 worktree 列表里")
+
+        # 完整自测作为一条总 check 引用，避免把整套断言搬进本脚本。
+        script = REPO / "scripts" / "verify-worktree.py"
+        try:
+            done = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script)],
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            done = None
+            detail = "（%s）" % exc
+        else:
+            detail = ""
+        text = ((done.stdout or "") + (done.stderr or "")) if done else ""
+        summary = text.strip().splitlines()[-1] if text.strip() else ""
+        matched = re.search(r"(\d+)/(\d+) 项通过", summary)
+        check(done is not None and done.returncode == 0 and matched is not None
+              and matched.group(1) == matched.group(2),
+              "worktree：verify-worktree.py 完整自测全过（%s）%s"
+              % (summary or "无输出", detail))
+    except Exception as exc:  # noqa: BLE001 - 临时仓库异常也要如实记失败并清理
+        check(False, "worktree：验收过程异常 %s: %s" % (type(exc).__name__, exc))
+    finally:
+        check(_cleanup_tree(tmp), "worktree：清理临时仓库目录")
 
 
 # ---------------------------------------------------------------- B 段：端到端
 STUB = r"""
 import json, sys
 ctx = json.loads(sys.stdin.read().strip().splitlines()[-1])
+if ctx.get("channel") == "roundtable":
+    # 圆桌通道：员工名不在 context 里（身份由值守进程写进消息本身），
+    # stub 用环境变量 GM_STUB_ACTOR 拿自己的化名来排除自己。
+    import os as _os
+    me = _os.environ.get("GM_STUB_ACTOR", "员工")
+    others = [m for m in (ctx.get("panel") or []) if m != me]
+    phase = ctx["phase"]
+    if phase == "propose":
+        msg = {"text": me + " 的独立提案"}
+    elif phase == "review":
+        msg = {"text": "互评", "feedback": {m: "意见" for m in others}}
+    elif phase == "revise":
+        msg = {"text": "回应", "replies": {m: "同意" for m in others},
+               "nominate": (ctx.get("panel") or [me])[0]}
+    elif phase == "draft":
+        msg = {"text": "草稿", "files": {"draft.md": "圆桌成果\n"}}
+    else:
+        assert ctx["events"] and ctx["files"]["draft.md"].strip()=="圆桌成果"
+        msg = {"text": "核对通过", "verdict": "pass"}
+    print(json.dumps(msg, ensure_ascii=False))
+    sys.exit(0)
 cur = ctx["current"]
 me = cur["actor"]
 others = [n for n in ctx["people"] if n != me]
@@ -248,6 +1151,9 @@ kind, text = cur["kind"], cur["text"]
 if kind == "plan":
     if "只讨论" in text:
         msg = {"text": "先听意见", "discuss": True}
+    elif "只派" in text:
+        target = text.rsplit("只派", 1)[1].strip()
+        msg = {"text": "分工如下", "assignments": {target: "完成 新成员链路"}}
     else:
         msg = {"text": "分工如下", "assignments": {n: "完成 " + text for n in others}}
 elif kind == "work":
@@ -272,10 +1178,52 @@ print(json.dumps(msg, ensure_ascii=False))
 """
 
 
+def kill_joins(room, names):
+    """只结束命令行同时带临时房间与测试化名的 join.py。
+
+    覆盖 /staff/hire 拉起、直接由验收启动以及已被移出/离职的测试值守。
+    按进程名全杀会误伤用户自己的 python，所以用「join.py + 临时房间 + 化名」
+    三重锁定；枚举或结束失败只打印，不能阻塞验收退出（房间删掉后它们也会
+    因读不到 board 自行退出）。
+    """
+    if not room or not names:
+        return
+    script = ("Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+              "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                             capture_output=True, timeout=30)
+        lines = out.stdout.replace(b"\x00", b"").decode("utf-8", "replace").splitlines()
+    except Exception as exc:  # noqa: BLE001 - 清理失败不能挡住验收结论
+        print("清理：无法枚举值守进程（不阻塞退出）：" + repr(exc), flush=True)
+        return
+    killed = []
+    for line in lines:
+        if "\t" not in line:
+            continue
+        head, cmd = line.split("\t", 1)
+        try:
+            pid = int(head.strip())
+        except ValueError:
+            continue
+        if pid == os.getpid() or "join.py" not in cmd:
+            continue
+        if str(room) not in cmd or not any(name in cmd for name in names):
+            continue
+        result = subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        print("清理：结束测试值守进程 pid=%s（taskkill=%s）" % (pid, result.returncode),
+              flush=True)
+        killed.append(pid)
+    if killed:
+        time.sleep(1)
+    else:
+        print("清理：没有发现仍在运行的测试值守进程（可能已自行退出）", flush=True)
+
+
 class Front:
     """Python 前门（server.py）+ Rust 任务服务的组合，负责 /staff/* 与 /roundtable/*。"""
 
-    def __init__(self, data_dir):
+    def __init__(self, data_dir, team_dir=TEAM):
         data_dir.mkdir(parents=True, exist_ok=True)
         rust = subprocess.Popen([str(SERVICE), "--data-dir", str(data_dir), "--port", "0"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -294,7 +1242,7 @@ class Front:
             raise RuntimeError("Rust 服务没起来")
         self.rust = rust
         self.port = free_port()
-        self.proc = subprocess.Popen([sys.executable, str(TEAM / "server.py"), "--data-dir", str(data_dir),
+        self.proc = subprocess.Popen([sys.executable, str(team_dir / "server.py"), "--data-dir", str(data_dir),
                                       "--port", str(self.port), "--no-browser"],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.base = self.proc.stdout.readline().decode("utf-8", "replace").strip()
@@ -336,8 +1284,21 @@ def e2e_checks():
     (folder / "README.md").write_text("# demo\n", encoding="utf-8")
     front = None
     runners = []
+    room = None
+    hired_names = []
+    # /staff/hire 的假工具只能从服务端进程的环境里读到；Front 启动前注入。
+    saved_env = {k: os.environ.get(k) for k in ("GM_STAFF_TOOLS", "GM_STAFF_NO_WINDOW","PYTHONIOENCODING")}
+    os.environ["PYTHONIOENCODING"]="utf-8"
+    os.environ["GM_STAFF_TOOLS"] = json.dumps([{
+        "id": "stub", "label": "验收桩", "hint": "验收注入的假工具",
+        "path": sys.executable, "argv": [sys.executable, "-B", str(stub)],
+    }], ensure_ascii=False)
+    os.environ["GM_STAFF_NO_WINDOW"] = "1"
     try:
-        front = Front(root / "data")
+        # 模拟协议升级只改临时副本，避免在线项目同步到测试用的协议。
+        sandbox_team=root/"scripts"/"team"
+        shutil.copytree(TEAM,sandbox_team,ignore=shutil.ignore_patterns("__pycache__"))
+        front = Front(root / "data",sandbox_team)
         made = front.call("/api/v2/projects/import", {"path": str(folder)})
         pid = made["project_id"]
         task = front.call("/api/v2/tasks", {"project_id": pid, "title": "员工验收任务",
@@ -353,16 +1314,40 @@ def e2e_checks():
         def staff_state():
             return front.call("/staff/state", {"project_id": pid})
 
-        def run(name):
-            runners.append(subprocess.Popen(
+        def run(name, extra_env=None):
+            # 每个值守进程要带自己的化名：stub 用它从 panel 里排除自己
+            # （review/revise 的 feedback/replies 不能写给本人）。
+            # 验收会反复跑派工/讨论/圆桌，远超手动命令默认的 12 次上限，
+            # 因此与一键入职一致传 --limit 0（不限次数），避免值守中途因
+            # 「已达调用上限」退出而让后续移出验证误以为是进程不退出。
+            env = dict(os.environ)
+            env["GM_STUB_ACTOR"] = name
+            if extra_env:
+                env.update(extra_env)
+            proc = subprocess.Popen(
                 [sys.executable, "-B", str(TEAM / "join.py"), "--employee", "--name", name,
-                 str(room), "--", sys.executable, "-B", str(stub)],
+                 "--limit", "0", str(room), "--", sys.executable, "-B", str(stub)],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                encoding="utf-8", errors="replace"))
+                encoding="utf-8", errors="replace", env=env)
+            runners.append(proc)
+            return proc
 
-        run("staffA")
+        def spawn_logged(name, command, log_name):
+            """起一个不占 stdout 管道的测试值守，输出落到房间 logs/ 便于断言。"""
+            env = dict(os.environ)
+            env["GM_STUB_ACTOR"] = name
+            log_path = room / "logs" / log_name
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "wb") as stream:
+                proc = subprocess.Popen(
+                    [sys.executable, "-B", str(TEAM / "join.py"), "--employee", "--name", name,
+                     "--limit", "0", str(room), "--", *command],
+                    stdout=stream, stderr=subprocess.STDOUT, env=env)
+            return proc, log_path
+
+        runner_a = run("staffA")
         wait(lambda: "staffA" in staff_state().get("people", {}), 30, "staffA 入职")
-        run("staffB")
+        runner_b = run("staffB")
         state = wait(lambda: staff_state() if len(staff_state().get("people", {})) >= 2 else None,
                      30, "staffB 入职")
         check(state["lead"] == "staffA", "值守：先入职的员工默认担任主 AI")
@@ -437,6 +1422,25 @@ def e2e_checks():
                                             "text": "@staffA @staffC 谁在"}).get("error")
               == "请用 @员工名 加空格指定已加入的员工", "边界：@不到的员工整条被拒")
 
+        # ---- SSE：状态变化推帧，不变不推
+        sse = urllib.request.urlopen(front.base + "/staff/events?project_id=" + pid, timeout=20)
+        first_line = sse.readline().decode("utf-8").strip()
+        check(first_line.startswith("data: {") and '"key"' in first_line,
+              "SSE：连接建立后先发当前状态指纹帧")
+        first_key = json.loads(first_line[5:])["key"]
+        front.call("/staff/mention", {"project_id": pid, "text": "@staffA SSE 探活"})
+        got = None
+        for _ in range(10):
+            line = sse.readline().decode("utf-8").strip()
+            if not line:
+                continue
+            if line.startswith("data:"):
+                got = json.loads(line[5:])["key"]
+                break
+        check(got is not None and got != first_key,
+              "SSE：看板状态变化后 10 秒内推新指纹帧，且指纹确实变了")
+        sse.close()
+
         # ---- 协作最小链路：start → propose → begin → stop
         front.call("/roundtable/start", {"project_id": pid, "seats": 2,
                                          "goal": "端到端最小协作", "criteria": "能停下来就算"})
@@ -447,14 +1451,315 @@ def e2e_checks():
         for actor in ("甲一", "乙二"):
             rt.write(inbox / (actor + "-p1.json"), {"actor": actor, "phase": "propose", "round": 1,
                                                     "text": actor + " 的独立提案"})
-        wait(lambda: len(front.call("/roundtable/state", {"project_id": pid})["members"]) == 2,
-             30, "提案登记")
+        # 值守中的员工（staffA/staffB）空闲时会自动加入进行中的圆桌（T1），
+        # 所以 members 可能多于手工注入的两人。断言只看甲一/乙二是否都登记，
+        # 不限定总数，避免与自动参与的员工互相干扰。
+        wait(lambda: {"甲一", "乙二"} <= set(front.call("/roundtable/state", {"project_id": pid})["members"]),
+             60, "提案登记")
         front.call("/roundtable/begin", {"project_id": pid, "id": rid})
         check(wait(lambda: front.call("/roundtable/state", {"project_id": pid}).get("phase"),
-                   30, "互评阶段") == "review", "协作：两份提案收齐后进入互评")
+                   60, "互评阶段") == "review", "协作：两份提案收齐后进入互评")
+
+        # 协议同步：改源 SKILL.md（与 server 共享同一份文件），watch 循环应把
+        # 房间里的快照刷新并留痕。测完立即还原源文件，不影响后续断言与生产。
+        src_skill = sandbox_team / "SKILL.md"
+        original_skill = src_skill.read_bytes()
+        room_skill = folder / ".task-center" / "rounds" / rid / "SKILL.md"
+        try:
+            check(room_skill.read_bytes() == original_skill,
+                  "协议同步：进入互评后房间里的仍是启动时的协议快照")
+            src_skill.write_bytes(b"\xe4\xb8\xb4\xe6\x97\xb6\xe5\x8d\x8f\xe8\xae\xae v2\n")
+            wait(lambda: room_skill.read_bytes() == b"\xe4\xb8\xb4\xe6\x97\xb6\xe5\x8d\x8f\xe8\xae\xae v2\n",
+                 30, "圆桌房间协议刷新")
+            state = front.call("/roundtable/state", {"project_id": pid})
+            check(any(e.get("phase") == "note" and "协议更新" in e.get("text", "")
+                      and e["actor"] == "项目发起人" for e in state["events"]),
+                  "协议同步：刷新在看板动态里留「协议更新」note 事件")
+            check(any(e.get("phase") == "note" and "协议更新" in e.get("text", "")
+                      and all(k in e for k in ("actor", "phase", "round", "at"))
+                      for e in state["events"]),
+                  "协议同步：note 事件结构与其余动态一致（actor/phase/round/at）")
+        finally:
+            src_skill.write_bytes(original_skill)
         front.call("/roundtable/stop", {"project_id": pid, "id": rid})
         check(front.call("/roundtable/state", {"project_id": pid})["phase"] == "stopped",
               "协作：发起人可以直接终止")
+
+        # ---- 圆桌×员工：值守中的员工空闲时自动参与协作，全程无需手工推进
+        front.call("/roundtable/start", {"project_id": pid, "seats": 2,
+                                         "goal": "员工自动参与的圆桌", "criteria": "到 ready 就算"})
+        wait(lambda: front.call("/roundtable/state", {"project_id": pid}).get("phase") == "propose",
+             30, "员工圆桌开始")
+        state = wait(lambda: front.call("/roundtable/state", {"project_id": pid})
+                     if set(front.call("/roundtable/state", {"project_id": pid})["members"])
+                     >= {"staffA", "staffB"} else None, 90, "两位值守员工自动提交提案")
+        check({"staffA", "staffB"} <= set(state["members"]),
+              "圆桌×员工：空闲值守员工自动登记为协作成员，化名沿用员工名")
+        state = wait(lambda: front.call("/roundtable/state", {"project_id": pid})
+                     if front.call("/roundtable/state", {"project_id": pid})["phase"] == "ready"
+                     else None, 180, "员工协作跑到 ready")
+        check(state["phase"] == "ready",
+              "圆桌×员工：propose→互评→修订→草稿→复核全程由值守进程自动完成")
+        rt_ready = next(p for p in (folder / ".task-center" / "rounds").iterdir()
+                        if p.is_dir() and (p / "board.json").is_file()
+                        and rt.read(p / "board.json").get("phase") == "ready")
+        check((rt_ready / "output" / "1" / "draft.md").is_file()
+              and "圆桌成果" in (rt_ready / "output" / "1" / "draft.md").read_text("utf-8"),
+              "圆桌×员工：writer 员工的交付文件落在协作 output/ 里")
+        front.call("/staff/mention", {"project_id": pid, "text": "@staffA 协作结束后确认"})
+        wait(lambda: any(t["kind"] == "mention" and t["status"] == "done" and "确认" in (t.get("reply") or "")
+                         for t in staff_state()["tickets"]), 60, "协作后工单回复")
+        check(True, "圆桌×员工：参与协作不阻塞员工自己的工单")
+
+        # ---- 一键入职：server 按 GM_STAFF_TOOLS 真拉起 join.py，跑一条新员工链路
+        before_people = set(staff_state()["people"])
+        check(any(t["id"] == "stub" and t["available"] for t in staff_state()["tools"]),
+              "入职：/staff/state 的 tools 含注入的 stub 且 available")
+        first = front.call("/staff/hire", {"project_id": pid, "tool": "stub"})
+        name1 = (first.get("hired") or {}).get("name")
+        check(isinstance(name1, str) and name1.startswith("stub-")
+              and name1 not in before_people
+              and (first.get("hired") or {}).get("label") == "验收桩",
+              "入职：/staff/hire 返回自动生成的化名和工具名，不与已有成员撞名")
+        hired_names.append(name1)
+        wait(lambda: name1 in staff_state()["people"], 60, "hire 第一位入职")
+        check("验收桩" in staff_state()["people"][name1],
+              "入职：新成员由 server 拉起的 join.py 自己登记，role 记着值守工具")
+        second = front.call("/staff/hire", {"project_id": pid, "tool": "stub"})
+        name2 = (second.get("hired") or {}).get("name")
+        check(isinstance(name2, str) and name2 != name1,
+              "入职：第二次 hire 生成不同的化名")
+        hired_names.append(name2)
+        wait(lambda: {name1, name2} <= set(staff_state()["people"]), 60, "两位 hire 成员登记")
+        wait(lambda: {name1, name2} <= set(staff_state()["presence"]), 60, "hire 成员心跳")
+        beats = staff_state()["presence"]
+        check(beats[name1] < 60 and beats[name2] < 60,
+              "入职：hire 起的常驻进程写 presence，两位新成员都在线")
+        ghost = front.call("/staff/hire", {"project_id": pid, "tool": "ghost"})
+        check(ghost.get("error") == "未知工具"
+              and {name1, name2} <= set(staff_state()["people"]),
+              "入职：/staff/hire 未知工具直接报错，不会登记或拉起进程")
+        check(any(e["text"].startswith("启动值守 · 验收桩 · ")
+                  for e in staff_state()["events"]),
+              "入职：看板记录启动值守事件，工具与化名对得上")
+        front.call("/staff/lead", {"project_id": pid, "actor": name1})
+        check(staff_state()["lead"] == name1, "入职：hire 成员可以被指定为主 AI")
+        front.call("/staff/plan", {"project_id": pid, "text": "新成员链路：只派 " + name2})
+        work = wait(lambda: next((t for t in staff_state()["tickets"] if t["kind"] == "work"
+                                  and t["actor"] == name2 and t["status"] == "accepted"), None),
+                    180, "hire 成员链路验收通过")
+        check(work["actor"] == name2 and work["status"] == "accepted",
+              "入职：hire 成员真实执行 work 待办并验收 accepted")
+
+        # ---- 成果回流：memory/inject 幂等与越权边界
+        inj = front.call("/api/v2/memory/inject", {"project_id": pid, "task_id": tid,
+                                                   "title": "回流测试", "summary": "幂等校验",
+                                                   "event_id": "mem-verify-1"})
+        check(inj.get("injected") is True, "回流：首次注入成功写进记忆库")
+        inj2 = front.call("/api/v2/memory/inject", {"project_id": pid, "task_id": tid,
+                                                    "title": "回流测试", "summary": "幂等校验",
+                                                    "event_id": "mem-verify-1"})
+        check(inj2.get("injected") is False, "回流：同 event_id 重放被幂等跳过，不产生第二条")
+        inj3 = front.call("/api/v2/memory/inject", {"project_id": "no-such-project",
+                                                    "task_id": tid, "title": "x",
+                                                    "summary": "y", "event_id": "mem-verify-2"})
+        check(bool(inj3.get("error")), "回流：不存在的项目被拒绝")
+        state = staff_state()
+        plan_ticket = next(t for t in state["tickets"]
+                           if t["kind"] == "plan" and "新成员链路" in t["text"])
+        review = next(t for t in state["tickets"]
+                      if t["kind"] == "review" and t["parent"] == work["id"])
+        check(plan_ticket["actor"] == name1 and plan_ticket["status"] == "done"
+              and review["actor"] == name1 and review.get("verdict") == "pass",
+              "入职：两位 hire 成员真实跑完 plan→work→review→pass，主 AI 与执行人都对得上")
+
+        # ---- 移出与自助离职：真实 stub 值守进程停止、state 与 presence 清理
+        # 先暂停，保证给被移出/离职成员造的待办不会被值守进程提前做完。
+        front.call("/staff/toggle", {"project_id": pid})
+        front.call("/staff/mention", {"project_id": pid, "text": "@staffA 移出前未完成待办"})
+        pending_a = next(t for t in staff_state()["tickets"] if t["kind"] == "mention"
+                         and t["actor"] == "staffA" and t["status"] == "pending")
+        removed = front.call("/staff/remove", {"project_id": pid, "actor": "staffA",
+                                               "text": "验收移出"})
+        check("error" not in removed and "staffA" not in removed.get("people", {})
+              and "staffA" not in removed.get("presence", {})
+              and removed.get("lead") == name1 and removed.get("paused") is True,
+              "移出：/staff/remove 后 state 的 people 与 presence 都不再有该员工")
+        stopped_a = next(t for t in removed["tickets"] if t["id"] == pending_a["id"])
+        check(stopped_a["status"] == "stopped" and stopped_a.get("reason") == "验收移出"
+              and any(e["text"].startswith("移出成员 · staffA")
+                      for e in removed.get("events", [])),
+              "移出：被移出员工的 pending 待办停止并留原因，看板记「移出成员」")
+        try:
+            wait(lambda: runner_a.poll() is not None, 30, "staffA 值守进程自行结束")
+            exited_a = runner_a.returncode == 0
+        except AssertionError:
+            exited_a = False
+        if not exited_a:
+            print("诊断：staffA 值守进程 returncode=%r" % runner_a.returncode, flush=True)
+        check(exited_a, "移出：被移出员工的 join.py 进程发现不在 people 后自行退出")
+        again = front.call("/staff/remove", {"project_id": pid, "actor": "staffA"})
+        check(again.get("error") == "员工不存在" and "staffA" not in staff_state()["people"],
+              "移出：重复移出同一员工报「员工不存在」，看板不变")
+
+        front.call("/staff/mention", {"project_id": pid, "text": "@staffB 离职前未完成待办"})
+        pending_b = next(t for t in staff_state()["tickets"] if t["kind"] == "mention"
+                         and t["actor"] == "staffB" and t["status"] == "pending")
+        leave_name = uuid.uuid4().hex + ".json"
+        rt.write(room / "inbox" / leave_name,
+                 {"action": "leave", "actor": "staffB", "text": "验收自助离职"})
+
+        def leave_applied():
+            receipt_file = room / "receipts" / leave_name
+            if not receipt_file.is_file():
+                return None
+            data = staff_state()
+            return data if "staffB" not in data["people"] else None
+
+        try:
+            state = wait(leave_applied, 30, "inbox 自助离职生效")
+            waited = True
+        except AssertionError:
+            state = staff_state()
+            waited = False
+        receipt_file = room / "receipts" / leave_name
+        receipt = rt.read(receipt_file) if receipt_file.is_file() else {}
+        check(receipt.get("status") == "ok"
+              and not (room / "inbox" / leave_name).exists(),
+              "离职：inbox 里的自助离职消息由 staff.sync 处理，回执 status=ok 且信件被消费")
+        stopped_b = next(t for t in state["tickets"] if t["id"] == pending_b["id"])
+        check(waited and "staffB" not in state["people"] and "staffB" not in state["presence"]
+              and state["lead"] == name1 and state["paused"] is True
+              and stopped_b["status"] == "stopped" and stopped_b.get("reason") == "验收自助离职"
+              and any(e["actor"] == "staffB" and e["text"].startswith("离职 · staffB")
+                      for e in state.get("events", [])),
+              "离职：sync 受理后成员与 presence 移除，待办停止留原因并记「离职」事件")
+        try:
+            wait(lambda: runner_b.poll() is not None, 30, "staffB 值守进程自行结束")
+            exited_b = runner_b.returncode == 0
+        except AssertionError:
+            exited_b = False
+        if not exited_b:
+            print("诊断：staffB 值守进程 returncode=%r" % runner_b.returncode, flush=True)
+        check(exited_b, "离职：被自助离职员工的 join.py 进程同样自行退出")
+        front.call("/staff/toggle", {"project_id": pid})
+
+        # ---- H1 圆桌拒收容错：坏 JSON stub 连续 3 次被拒后 join.py 仍存活
+        bad_stub = root / "bad_stub.py"
+        bad_stub.write_text("print('not-json')\n", encoding="utf-8")
+        bad_proc, bad_log = spawn_logged("badRt", [sys.executable, "-B", str(bad_stub)],
+                                         "badRt.log")
+        bad_rid = None
+        try:
+            wait(lambda: "badRt" in staff_state().get("people", {}), 30, "坏 stub 入职")
+            started_bad = front.call("/roundtable/start", {
+                "project_id": pid, "seats": 2, "goal": "坏 stub 圆桌拒收", "criteria": "进程存活"})
+            bad_rid = started_bad.get("id")
+            try:
+                wait(lambda: bad_log.is_file()
+                     and "同一项连续 3 次未完成" in bad_log.read_text("utf-8", "replace"),
+                     30, "坏 stub 圆桌连续三次被拒")
+            except AssertionError:
+                pass
+            log_text = bad_log.read_text("utf-8", "replace") if bad_log.is_file() else ""
+            check(bad_proc.poll() is None and log_text.count("未完成 圆桌") >= 3,
+                  "圆桌拒收：坏 JSON 连续 3 次被拒后 join.py 仍存活并跳过该项（不崩溃）")
+        finally:
+            if bad_proc.poll() is None:
+                bad_proc.terminate()
+            try:
+                bad_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                bad_proc.kill()
+            if bad_rid:
+                front.call("/roundtable/stop", {"project_id": pid, "id": bad_rid})
+            if "badRt" in staff_state().get("people", {}):
+                front.call("/staff/remove", {"project_id": pid, "actor": "badRt",
+                                             "text": "清理坏 stub"})
+
+        # ---- M2 presence token：同名新进程接管 / 记录被删除后旧进程退出
+        token_emp = "tokenEmp"
+        old_proc, old_log = spawn_logged(token_emp, [sys.executable, "-B", str(stub)],
+                                         "tokenEmp-old.log")
+        new_proc = None
+        try:
+            wait(lambda: token_emp in staff_state().get("people", {})
+                 and (room / "presence" / ("member-" + token_emp + ".json")).is_file(),
+                 30, "token 员工入职并写 presence")
+            presence_file = room / "presence" / ("member-" + token_emp + ".json")
+            first_presence = rt.read(presence_file)
+            check(bool(first_presence.get("token")) and bool(first_presence.get("at")),
+                  "在线记录：真实 join.py 写入的 presence 含 token 与 at")
+            new_proc, _new_log = spawn_logged(token_emp, [sys.executable, "-B", str(stub)],
+                                              "tokenEmp-new.log")
+
+            def presence_token():
+                try:
+                    return rt.read(presence_file).get("token")
+                except (OSError, ValueError):
+                    return None
+
+            try:
+                wait(lambda: presence_token() not in (None, first_presence["token"]),
+                     15, "同名新进程接管 presence token")
+                takeover_token = presence_token()
+                try:
+                    wait(lambda: old_proc.poll() is not None, 15, "旧 token 进程退出")
+                    old_exit = old_proc.returncode == 0
+                except AssertionError:
+                    old_exit = False
+                old_text = old_log.read_text("utf-8", "replace") if old_log.is_file() else ""
+                check(old_exit and "在线记录已被删除或接管" in old_text
+                      and takeover_token != first_presence["token"]
+                      and presence_token() == takeover_token
+                      and new_proc.poll() is None,
+                      "在线记录：同名新进程接管 token 后旧 join.py 退出且不覆盖新 token，新进程继续值守")
+            finally:
+                front.call("/staff/remove", {"project_id": pid, "actor": token_emp,
+                                             "text": "清理 token 员工"})
+                try:
+                    wait(lambda: new_proc.poll() is not None, 15, "接管后的新进程退出")
+                    new_exit = new_proc.returncode == 0
+                except AssertionError:
+                    new_exit = False
+                check(new_exit and not presence_file.exists(),
+                      "在线记录：成员被移出后新 join.py 退出，presence 文件被清理")
+        finally:
+            for proc in (old_proc, new_proc):
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+            for proc in (old_proc, new_proc):
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+
+        del_proc, del_log = spawn_logged("tokenDel", [sys.executable, "-B", str(stub)],
+                                         "tokenDel.log")
+        try:
+            wait(lambda: "tokenDel" in staff_state().get("people", {})
+                 and (room / "presence" / "member-tokenDel.json").is_file(),
+                 30, "tokenDel 入职并写 presence")
+            (room / "presence" / "member-tokenDel.json").unlink()
+            try:
+                wait(lambda: del_proc.poll() is not None, 15, "presence 被删除后进程退出")
+                del_exit = del_proc.returncode == 0
+            except AssertionError:
+                del_exit = False
+            del_text = del_log.read_text("utf-8", "replace") if del_log.is_file() else ""
+            check(del_exit and "在线记录已被删除或接管" in del_text,
+                  "在线记录：presence 文件被删除后 join.py 自行退出（不崩溃）")
+        finally:
+            if del_proc.poll() is None:
+                del_proc.terminate()
+            try:
+                del_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                del_proc.kill()
+            if "tokenDel" in staff_state().get("people", {}):
+                front.call("/staff/remove", {"project_id": pid, "actor": "tokenDel",
+                                             "text": "清理 tokenDel"})
     finally:
         for p in runners:
             p.terminate()
@@ -466,15 +1771,243 @@ def e2e_checks():
             except subprocess.TimeoutExpired:
                 p.kill()
             else:
-                if p.returncode not in (0, 1):
+                if p.returncode != 0:
                     print("值守进程异常退出：", out[-2000:] if out else "")
+        # 按「临时房间 + 化名」兜底清理，覆盖 hire、直接启动及已移出/离职的测试值守。
+        kill_joins(room, hired_names + ["staffA", "staffB", "badRt", "tokenEmp", "tokenDel"])
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         if not ARGS.keep:
             shutil.rmtree(root, ignore_errors=True)
 
 
+def managed_checks():
+    with tempfile.TemporaryDirectory() as tmp:
+        b=staff.create("personal",Path(tmp))
+        room=staff.room(b)
+        for name in ("Lead","Maker"):
+            staff.employee(b,dict(actor=name,action="join",text="常驻"))
+        staff.manager(b,"plan",dict(text="统计",managed=True,inputs={"data.csv":"a,b\n1,2"}))
+        def reply(**kw):
+            t=b["tickets"][-1]
+            staff.employee(b,dict(actor=t["actor"],id=t["id"],text="核算",**kw))
+        reply(action="blocked")
+        check(b["tickets"][-1]["status"]=="blocked","独立团队：缺少输入可明确报告受阻")
+        staff.manager(b,"retry",dict(id=b["tickets"][-1]["id"]))
+        reply(discuss=True)
+        for item in list(b["tickets"]):
+            if item["kind"]=="opinion":
+                staff.employee(b,dict(actor=item["actor"],id=item["id"],text="同意"))
+        check(raises(lambda:reply(assignments={"Maker":"计算"}),"验收标准"),"受控派工：拒绝缺少标准的任务")
+        reply(assignments={"Maker":{"job":"求和","criteria":["合计正确"]}})
+        work=b["tickets"][-1]
+        check(joiner.employee_context(room,b,work)["inputs"]["data.csv"].endswith("1,2"),
+              "独立团队：讨论后仍能读取原始数据")
+        check(raises(reply,"交付文件"),"执行：不能仅凭自述交付")
+        joiner.deliver(room,work["id"],{"bad.json":"{","bad.csv":"x,y\n0","bad.py":"if :"})
+        reply()
+        review=b["tickets"][-1]
+        ctx=joiner.employee_context(room,b,review)
+        check(len(joiner.ticket_reports(ctx,review))==3 and raises(lambda:reply(verdict="pass"),"格式"),
+              "验收：损坏的 JSON、CSV 和 Python 不能自动通过")
+        reply(verdict="change")
+        redo=b["tickets"][-1]
+        check(redo["criteria"]==work["criteria"] and redo["attempt"]==2,"返工：完整保留原验收标准")
+        joiner.deliver(room,redo["id"],{"result.json":'{"sum":3}',"a.py":"x=1","s.csv":"sum\n3"})
+        reply()
+        ctx=joiner.employee_context(room,b,b["tickets"][-1])
+        check("result.json" in ctx["files"] and "data.csv" in ctx["inputs"] and not joiner.ticket_reports(ctx,ctx["current"]),
+              "复验：可独立比对实际交付与原始数据")
+        check(raises(lambda:reply(verdict="pass"),"proof"),"验收：缺少逐项证据时拒绝通过")
+        path=room/"output"/redo["id"]/"result.json"
+        path.write_text("{}",encoding="utf8")
+        check(raises(lambda:reply(verdict="pass",proof=["3"]),"修改"),"验收：拒绝被替换的文件")
+        path.write_text('{"sum":3}',encoding="utf8")
+        reply(verdict="pass",proof=["1+2=3"])
+        check(redo["status"]=="accepted","独立团队：返工后验收并留存证据")
+
+
+def office_checks():
+    import office
+    import evidence
+    with tempfile.TemporaryDirectory() as tmp:
+        b=staff.create("personal",Path(tmp))
+        room=staff.room(b)
+        state=Path(tmp)/"state.json"
+        for actor in ("Lead","Maker","Peer"):
+            staff.employee(b,dict(actor=actor,action="join",text="值守"))
+        def tick():
+            rt.write(state,b)
+            staff.sync(state,b,None)
+        def reply(**kw):
+            t=b["tickets"][-1]
+            staff.employee(b,dict(actor=t["actor"],id=t["id"],text="已核对",**kw))
+        tick()
+        desks=[office.home_path(room,b,n) for n in b["people"]]
+        check(len(set(desks))==3 and all((d/"profile.json").exists() for d in desks),"工作区：每次入职均有独立目录")
+        for n in b["people"]:
+            joiner.beat(room,n,token=n,claim=True)
+        tick()
+        check(not staff.residents(b),"值守：一次心跳不等于通过验证")
+        for n,probe in b["probes"].items():
+            joiner.beat(room,n,token=n,ack=probe["challenge"])
+        tick()
+        check(len(staff.residents(b))==3,"值守：响应看板验证后才允许自动派工")
+        with joiner.occupied(room,"Peer","Peer","roundtable"):
+            check(staff.workload(b)["Peer"]["roundtable"] and staff.workload(b)["Peer"]["state"]=="busy",
+                  "负载：圆桌也占用执行名额")
+        staff.manager(b,"plan",dict(managed=True,text="测试工作区"))
+        tick()
+        reply(assignments={"Maker":{"job":"交付报告","criteria":["内容正确"]}})
+        tick()
+        work=b["tickets"][-1]
+        job=office.job_path(room,b,work)
+        check((job/"ticket.json").exists() and job.is_relative_to(desks[1]),"工作区：工单自动落到员工自己的目录")
+        joiner.deliver(room,"draft",{"report.md":"成果"},destination=job)
+        reply()
+        tick()
+        (job/"draft"/"report.md").write_text("后改",encoding="utf8")
+        check(evidence.verified(room,work)["report.md"]=="成果","工作区：草稿与待验收快照相互隔离")
+        reply(verdict="pass",proof=["实际内容匹配"])
+        (room/"output"/work["id"]/"report.md").write_text("替换",encoding="utf8")
+        check(evidence.verified(room,work)["report.md"]=="成果","归档：正式成果不受暂存区修改影响")
+        staff.manager(b,"toggle",{})
+        check(not staff.inspect_idle(b),"巡检：暂停期间不会调度")
+        staff.manager(b,"toggle",{})
+        staff.manager(b,"initiative",dict(enabled=False))
+        check(not staff.inspect_idle(b),"巡检：关闭后不会调度")
+        staff.manager(b,"initiative",dict(enabled=True))
+        tick()
+        scan=b["tickets"][-1]
+        ctx=joiner.employee_context(room,b,scan)
+        check(scan.get("proactive") and scan["actor"]=="Peer" and ctx["original"]["files"]["report.md"]=="成果",
+              "巡检：空闲后优先派给非原作者，读取正式快照")
+        check(not staff.inspect_idle(b),"巡检：待办期间不重复派工")
+        joiner.deliver(room,"draft",{"inspection.md":"已核查"},destination=office.job_path(room,b,scan))
+        reply()
+        tick()
+        reply(verdict="pass",proof=["已核查","有依据"])
+        tick()
+        check(scan["status"]=="accepted" and scan["release"]!=work["release"],"巡检：跟随独立验收与归档")
+        b["lastInspection"]="2000-01-01"
+        check(not staff.inspect_idle(b),"巡检：跨天不重复检查旧成果或巡检报告")
+        staff.manager(b,"plan",dict(managed=True,text="手动转交"))
+        reply(assignments={"Maker":{"job":"调整工作量","criteria":["保留标准"]}})
+        tick()
+        queued=b["tickets"][-1]
+        move=dict(actor="Peer",id=queued["id"])
+        with joiner.occupied(room,"Maker","Maker",queued["id"]):
+            check(raises(lambda:staff.manager(b,"transfer",move),"正在处理"),"调度：执行中不可转交")
+        with joiner.occupied(room,"Peer","Peer","roundtable"):
+            check(raises(lambda:staff.manager(b,"transfer",move),"空闲"),"调度：忙碌者不能接手")
+        staff.manager(b,"transfer",move)
+        replacement=b["tickets"][-1]
+        check(queued["status"]=="stopped" and replacement["actor"]=="Peer"
+              and replacement["criteria"]==queued["criteria"],"调度：转交保留验收标准并撤销原编号")
+        staff.manager(b,"cancel",dict(id=replacement["id"]))
+        staff.manager(b,"plan",dict(managed=True,text="自动转交"))
+        reply(assignments={"Maker":{"job":"文档","criteria":["有文件"]}})
+        reply(action="blocked",runnerFailure=True)
+        other=b["tickets"][-1]
+        check(other.get("handoff")=="Maker" and other["actor"]=="Peer" and other["criteria"]==["有文件"],
+              "接手：工具连续失败后改派给其他常驻员工")
+        reply(action="blocked",runnerFailure=True)
+        check(other["status"]=="blocked","接手：不来回转派")
+        check(len(evidence.signals({"bad.json":"{"},{"a.txt":"<<<<<<< merge","b.py":"# TODO"}))==3,
+              "巡检：输入格式、冲突标记和待办标记都有证据")
+        check((desks[1]/"memory"/(work["id"]+".json")).is_file(),"工作区：验收记录写入个人历史")
+        staff.manager(b,"plan",dict(managed=True,text="模拟失联"))
+        reply(assignments={"Maker":{"job":"测试掉线","criteria":["完成"]}})
+        tick()
+        missing=b["tickets"][-1]
+        (room/"presence"/"member-Maker.json").unlink()
+        tick()
+        check(missing["status"]=="pending","失联：短暂掉线不抢工单")
+        b["_watch"][missing["id"]]-=301
+        tick()
+        check(b["tickets"][-1].get("handoff")=="Maker" and missing["status"]=="stopped",
+              "失联：超时后自动转交，新旧工单分开")
+        staff.offboard(b,"Maker")
+        staff.employee(b,dict(action="join",actor="Maker",text="重新加入"))
+        check(office.home_path(room,b,"Maker")!=desks[1] and (room/"former"/desks[1].name/"jobs"/work["id"]).is_dir(),
+              "离职：旧工作区归档，同名新员工使用独立目录")
+        with tempfile.TemporaryDirectory() as old:
+            legacy=staff.create("personal",Path(old))
+            legacy.update(people={"old":"前版本","other":"前版本"},lead="old",
+                          tickets=[dict(id="b"*32,actor="old",kind="work",status="accepted",task="")])
+            staff.sync(Path(old)/"cache.json",legacy,None)
+            check(len(legacy["desks"])==2 and len(legacy["tickets"])==1,
+                  "升级：只创建旧员工目录，不重复派工或伪造历史归档")
+
+
+def desktop_wait_checks():
+    with tempfile.TemporaryDirectory() as tmp:
+        b=staff.create("personal",Path(tmp))
+        room=staff.room(b)
+        state=Path(tmp)/"state.json"
+        staff.employee(b,dict(actor="Desk",action="join",text="桌面值守"))
+        def tick():
+            rt.write(state,b)
+            staff.sync(state,b,None)
+        tick()
+        def start(*args):
+            return subprocess.Popen([sys.executable,"-B",str(TEAM/"join.py"),"--wait",
+                "--name","Desk","--seconds","10",*args,str(room)],stdout=subprocess.PIPE)
+        def poll_until(proc,cond):
+            try:
+                for _ in range(60):
+                    tick()
+                    if cond():
+                        return True
+                    time.sleep(.2)
+                return False
+            finally:
+                if proc.poll() is None and not cond():
+                    proc.terminate()
+                    proc.wait()
+        first=start()
+        assert poll_until(first,lambda:first.poll() is not None)
+        result=json.loads(first.communicate()[0])
+        check(result["status"]=="verify" and not staff.residents(b),"桌面等待：首次挑战未确认前不算在线")
+        proc=start("--session",result["session"],"--confirm",result["confirm"])
+        try:
+            assert poll_until(proc,lambda:staff.residents(b)==["Desk"])
+            check(proc.poll() is None,"桌面等待：确认后继续等待，不空转退出")
+            check(staff.workload(b)["Desk"]["state"]=="idle","负载：已验证且无待办时空闲")
+            staff.manager(b,"mention",dict(text="@Desk 核对新任务"))
+            staff.manager(b,"mention",dict(text="@Desk 第二件"))
+            tick()
+            answer=json.loads(proc.communicate(timeout=8)[0])
+            check(answer["status"]=="pending" and answer["tickets"]==[b["tickets"][-2]["id"]] and answer["queued"]==1,
+                  "桌面等待：一次只返回第一项，后续排队")
+            load=staff.workload(b)["Desk"]
+            check(load["state"]=="busy" and load["current"]==answer["tickets"][0]
+                  and load["queue"]==[b["tickets"][-1]["id"]],"负载：区分正在办理和排队工单")
+            staff.employee(b,dict(actor="Desk",id=load["current"],text="核对完毕"))
+            check(staff.workload(b)["Desk"]["state"]=="queued","负载：上一项结束不误报下一项已开始")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait()
+        file=room/"presence"/"member-Desk.json"
+        old=rt.read(file)
+        old["at"]="2000-01-01T00:00:00+00:00"
+        rt.write(file,old)
+        tick()
+        check(not staff.residents(b) and not b["probes"],"桌面等待：心跳过期撤销验证")
+
+
 def main():
+    desktop_wait_checks()
+    office_checks()
+    managed_checks()
     check(staff.LIMIT == 3, "约定：每项工作最多三次交付，与 EMPLOYEE.md 一致")
     engine_checks()
+    memory_ctx_checks()
+    worktree_checks()
     if not SERVICE.exists():
         print(f"缺少构建产物 {SERVICE}；B 段跳过，先 cargo build --bin graph-memory-service")
     else:

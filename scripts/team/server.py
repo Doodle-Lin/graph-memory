@@ -19,6 +19,11 @@ import staff
 ROOT = Path(__file__).resolve().parents[2]
 lock = threading.RLock()
 errors = {}
+# SSE：watch 每轮 sync 后把「项目状态指纹」记下来，订阅连接读到变化就立刻推一帧，
+# 页面从 3 秒轮询变成事件驱动；指纹没变不推，帧里只有 key，正文仍走 /staff/state。
+_sse_lock = threading.Lock()
+_sse_state = {}   # "staff:<pid>" / "rt:<pid>" -> sha256 前 16 位
+_sse_waiters = {} # key -> set of threading.Event
 
 
 def code_stamp():
@@ -28,7 +33,7 @@ def code_stamp():
     一刻的字节码。所以「复用还是替换」只能以代码是否相同为准，而不是
     进程是否活着：昨天就有一个旧实例把新加的员工入口挡了一下午。"""
     digest = hashlib.sha256()
-    for name in ("server.py", "roundtable.py", "staff.py", "join.py"):
+    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py"):
         digest.update((rt.HERE / name).read_bytes())
     return digest.hexdigest()[:16]
 
@@ -103,6 +108,8 @@ def save(b):
 def sync(b):
     if b["phase"] not in rt.END and rt.upgrade(b):
         b["published"]=False
+    if rt.resync_skill(b):
+        b["published"]=False
     if not b.get("published"):
         rt.publish(b)
         b["published"] = True
@@ -118,6 +125,15 @@ def sync(b):
                  event_id="review-"+b["id"]))
         b["logged"] = True
         save(b)
+        # 圆桌 ready 的成果回流：把最终摘要写进记忆库，event_id 幂等，
+        # 失败不阻塞协作主流程（下一轮 watch 也不再重发，因为 logged 已置位）。
+        try:
+            task_api("memory/inject", dict(project_id=b["project_id"],
+                                           task_id=b["task_id"], title=b["title"],
+                                           summary=summary[:350],
+                                           event_id="mem-review-"+b["id"]))
+        except Exception:
+            pass
 
 
 def watch():
@@ -127,6 +143,8 @@ def watch():
                 try:
                     staff.sync(path,rt.read(path),task_api)
                     errors.pop(path,None)
+                    staff_board=rt.read(path)
+                    sse_publish("staff:"+staff_board["project_id"],dict(staff.public(staff_board),workload=staff.workload(staff_board)))
                 except Exception as exc:
                     errors[path]=str(exc)
         for path in cache.glob("project-*.json"):
@@ -135,16 +153,102 @@ def watch():
                     b = rt.read(path)
                     sync(b)
                     errors.pop(path,None)
+                    sse_publish("rt:"+b["project_id"],
+                                {k:v for k,v in b.items() if k!="receipts"})
                 except Exception as exc:
                     errors[path] = str(exc)
         time.sleep(1)
+
+
+def sse_publish(key, state):
+    """watch 每轮后调用：状态指纹变了就唤醒订阅该 key 的所有 SSE 连接。"""
+    digest = hashlib.sha256(json.dumps(state, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    with _sse_lock:
+        if _sse_state.get(key) == digest:
+            return
+        _sse_state[key] = digest
+        events = list(_sse_waiters.get(key, ()))
+    for event in events:
+        event.set()
+
+
+def sse_handler(handler, key):
+    """一条 SSE 长连接：状态指纹变化推一帧；15 秒没变化发 keep-alive 注释行。
+
+    连接断开（浏览器关闭/网络抖动）时清理等待事件；页面侧断连超过 10 秒
+    会自动回退到轮询，所以这里不需要重连逻辑。
+    """
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Frame-Options", "DENY")
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    with _sse_lock:
+        event = threading.Event()
+        _sse_waiters.setdefault(key, set()).add(event)
+        initial = _sse_state.get(key)
+    try:
+        if initial is not None:
+            handler.wfile.write(('data: {"key":"%s"}\n\n' % initial).encode("utf-8"))
+            handler.wfile.flush()
+        while True:
+            if event.wait(20):
+                event.clear()
+                with _sse_lock:
+                    digest = _sse_state.get(key)
+                if digest is None:
+                    continue
+                handler.wfile.write(('data: {"key":"%s"}\n\n' % digest).encode("utf-8"))
+            else:
+                # 用 data 帧而不是注释：浏览器的 onmessage 才会被触发，
+                # 客户端据此刷新 SSE 存活计时；ping 不带 key，前端不触发重绘。
+                handler.wfile.write(b'data: {"ping":1}\n\n')
+            handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        with _sse_lock:
+            waiters = _sse_waiters.get(key)
+            if waiters:
+                waiters.discard(event)
+                if not waiters:
+                    _sse_waiters.pop(key, None)
 
 
 def employees(action,body):
     pid=body["project_id"]
     path=state_file(pid).with_name("employees-"+pid+".json")
     b=rt.read(path) if path.exists() else None
-    if action=="create" and not b:
+    hired=None
+    if pid=="personal":
+        rt.require(not body.get("task"),"独立团队不能关联项目任务")
+    if action=="folder":
+        rt.require(b,"请先创建团队")
+        base=staff.room(b)
+        name=body.get("actor")
+        if name is not None:
+            rt.require(isinstance(name,str) and name in b["people"],"员工不存在")
+            folder=staff.office.home_path(base,b,name)
+        else:
+            folder=staff.office.directory(base,"results")
+        os.startfile(folder)
+        return {"ok":True}
+    if action=="download":
+        rt.require(b,"请先创建团队")
+        t=staff.ticket(b,body.get("id"))
+        rt.require(t["kind"]=="work" and t.get("artifacts"),"没有可下载的文件")
+        files=staff.evidence.verified(staff.room(b),t)
+        name=body.get("name")
+        rt.require(isinstance(name,str) and name in files,"找不到交付文件")
+        return dict(text=files[name])
+    if action=="create" and not b and pid=="personal":
+        root=rt.child(cache,"personal")
+        root.mkdir(exist_ok=True)
+        b=staff.create(pid,root)
+        rt.write(path,b)
+        staff.sync(path,b,task_api)
+    elif action=="create" and not b:
         p=next((p for p in task_api("projects")["projects"] if p["id"]==pid),None)
         rt.require(p and p["status"]!="archived","请先恢复项目")
         spaces=[w for w in p["workspaces"] if w["role"]!="reference"]
@@ -155,16 +259,76 @@ def employees(action,body):
         staff.sync(path,b,task_api)
     elif action not in ("state","create"):
         rt.require(b,"请先创建团队")
-        if body.get("task"):
-            tasks=task_api("tasks/list",{"project_id":pid})["tasks"]
-            rt.require(any(t["id"]==body["task"] for t in tasks),"任务不属于该项目")
-        staff.manager(b,action,body)
+        if action=="hire":
+            # 只允许白名单里的工具；命令与参数都来自 staff.detect_tools()，
+            # 页面传进来的只有工具 id，不能拼任意命令。
+            rt.require((staff.room(b)/"board.json").is_file(),
+                       "员工看板不可用，请重新创建团队")
+            tool=staff.hire(b,body.get("tool"))
+            flags=subprocess.CREATE_NEW_CONSOLE if os.name=="nt" and not os.environ.get("GM_STAFF_NO_WINDOW") else 0
+            output=None
+            if os.environ.get("GM_STAFF_NO_WINDOW"):
+                # 无窗口模式（验收/排障）把子进程输出留在房间 logs/，否则失败只剩“没入职”。
+                logs=staff.room(b)/"logs"
+                logs.mkdir(exist_ok=True)
+                output=open(logs/(tool["name"]+".log"),"ab")
+            try:
+                subprocess.Popen(tool["args"], cwd=str(staff.room(b)),
+                                 creationflags=flags, close_fds=True,
+                                 stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                 # 让 join.py 里的 memory_ctx 能找到 task service；
+                                 # 不传的话它只会静默省略项目上下文。
+                                 env={**os.environ,"GM_DATA_DIR":str(data),
+                                      "PYTHONIOENCODING":"utf-8"})
+            except OSError as exc:
+                raise ValueError("启动值守失败：" + str(exc))
+            finally:
+                if output is not None:
+                    output.close()
+            staff.event(b,staff.OWNER,"启动值守 · "+tool["label"]+" · "+tool["name"])
+            hired=tool
+        else:
+            if body.get("task"):
+                tasks=task_api("tasks/list",{"project_id":pid})["tasks"]
+                rt.require(any(t["id"]==body["task"] for t in tasks),"任务不属于该项目")
+            staff.manager(b,action,body)
         rt.write(path,b)
         staff.sync(path,b,task_api)
+    # 成果回流：所有 action 统一在这里检查 work 工单是否新变 accepted，
+    # 用 b["injected_works"] 持久化已注入的工单 id（幂等兜底），
+    # 即使 join.py 直接改 board 导致 action=state 也逃不过。
+    if b and pid!="personal":
+        injected = set(b.get("injected_works") or [])
+        changed = False
+        for t in b.get("tickets", []):
+            if t.get("kind") != "work" or t.get("status") != "accepted":
+                continue
+            if t["id"] in injected:
+                continue
+            try:
+                task_api("memory/inject", dict(project_id=pid, task_id=t.get("task") or "",
+                                               title=t["text"][:48],
+                                               summary=(t.get("reply") or "")[:350],
+                                               event_id="mem-staff-"+t["id"]))
+            except Exception:
+                pass
+            injected.add(t["id"])
+            changed = True
+        if changed:
+            b["injected_works"] = sorted(injected)
+            rt.write(path, b)
     if not b:
         return {}
-    return dict(staff.public(b),entry=str(staff.room(b)/"SKILL.md"),
-                runner=str(rt.HERE/"join.py"),presence=staff.activity(b),warning=errors.get(path,""))
+    view=staff.public(b)
+    # state 只带最近 200 条动态：board.json 仍保留全量审计，页面不为此每 3 秒
+    # 拖一份无限增长的 JSON。讨论/工单仍在 tickets 里，最近动态足够 UI 用。
+    view["events"]=list(view.get("events",[]))[-200:]
+    result=dict(view,entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
+                runner=str(rt.HERE/"join.py"),presence=staff.activity(b),residents=staff.residents(b),
+                tools=staff.detect_tools(),warning=errors.get(path,""))
+    if hired:
+        result["hired"]=dict(name=hired["name"],label=hired["label"])
+    return result
 
 
 def collaboration(action, body):
@@ -249,6 +413,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         body = None
         path = self.path.split("?")[0]
+        # SSE 订阅：GET 长连接，不走 POST/Origin 校验，也不占全局锁（只读内存事件）。
+        if path == "/staff/events" and self.command == "GET":
+            pid = re.fullmatch(r"[\w-]{1,100}",
+                               self.path.split("project_id=")[1].split("&")[0]) if "project_id=" in self.path else None
+            if not pid:
+                return self.send_error(400)
+            return sse_handler(self, "staff:"+pid[0])
+        if path == "/roundtable/events" and self.command == "GET":
+            pid = re.fullmatch(r"[\w-]{1,100}",
+                               self.path.split("project_id=")[1].split("&")[0]) if "project_id=" in self.path else None
+            if not pid:
+                return self.send_error(400)
+            return sse_handler(self, "rt:"+pid[0])
         if self.command == "POST":
             if self.headers.get("Origin") != "http://"+address:
                 return self.send_error(403)

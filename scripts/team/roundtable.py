@@ -1,6 +1,7 @@
 """One project, one shared goal. Only the coordinator changes the board."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import time
@@ -80,6 +81,24 @@ def start(root, project, task, seats=2):
     shutil.copyfile(HERE/"SKILL.md", room/"SKILL.md")
     write(room/"goal.json", {k:b[k] for k in ("goal","title","criteria","seats","task_id")})
     return b
+
+
+def resync_skill(b):
+    """圆桌房间的 SKILL.md 是启动时的快照：协作协议更新后不会自己变，而
+    进行中的成员只会读到房间里那份旧规则。发现不一致就刷新并留一条动态，
+    与员工房间（staff.sync）同机制。返回 True 表示发生过刷新。
+    GM_SKILL_SRC 仅供验收脚本注入，生产不设，默认是 team 目录的 SKILL.md。
+    """
+    src = os.environ.get("GM_SKILL_SRC") or (HERE/"SKILL.md")
+    skill = folder(b)/"SKILL.md"
+    if not Path(src).is_file() or not skill.is_file():
+        return False
+    if skill.read_bytes() == Path(src).read_bytes():
+        return False
+    shutil.copyfile(src, skill)
+    b["events"].append(dict(actor="项目发起人", phase="note", round=b["round"],
+                            at=clock(), text="协议更新 · 房间规则已同步为最新版本"))
+    return True
 
 
 def publish(b):

@@ -6,7 +6,9 @@
 - `web/` 提供项目界面。`scripts/team/server.py` 复用本机 Rust 服务，转发任务请求并处理项目协作。直接使用 Rust 的 `--web-root` 只提供基础任务界面。
 - `src-tauri/src/tasks.rs` 管理 v2 项目、工作区、任务和日志。协作关联任务 ID，复核通过后追加日志。协作文件与任务库分别保存。
 - `scripts/team/roundtable.py` 处理发言和复核。每个项目当前会话的恢复数据在服务数据目录的 `roundtable/` 下，成员通过项目里的 `.task-center/rounds/` 交换文件。
+- 员工与协作已打通：值守中的员工空闲时自动参与进行中的圆桌（`join.py serve_roundtable`），成果验收通过或协作 ready 时摘要回流记忆库；界面员工页从 3 秒轮询升级为 SSE 推送、断流回退轮询。
 - `scripts/team/staff.py` 处理跨任务的项目员工：入职、派工、执行、验收与人工裁决。房间在项目里的 `.task-center/employees/`，终端值守复用 `join.py --employee`。
+- `scripts/team/memory_ctx.py` 给值守员工注入项目上下文（任务目标、最近日志、交付摘要）；`/api/v2/memory/inject`（`tasks.rs`）把验收通过/协作就绪的成果摘要幂等回流进 v1 记忆库。
 - Avalonia 桌面端与 v1 记忆库保留为旧版入口。项目资料可只读查阅匹配的历史记忆。
 
 - [使用与构建](README.md)

@@ -1,15 +1,92 @@
 """Persistent project employees. Each turn consumes one addressed ticket."""
+import evidence
+import office
 import copy
+import json
+import os
 import re
 import shutil
+import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 import roundtable as rt
 from roundtable import require, clean, clock, child
 
 OWNER = "项目发起人"
 LIMIT = 3
+# 离职/移出相关文案集中定义，事件与待办 reason 引用同一份，避免漂移。
+DEFAULT_REASON = "成员已离职"
+LEAD_LEFT = "原验收人离职"
+LEAD_LEFT_WORK = "原验收人离职，请人工裁决"
+# 本机可被 join.py 驱动的非交互命令。只检测、不执行；一键值守也只允许这些白名单。
+TOOLS = (
+    dict(id="dsh", label="DSH", argv=["dsh", "--profile", "headless", "-"],
+         hint="本机已登录的 DeepSeek Harness 无头会话"),
+    dict(id="claude", label="Claude Code", argv=["claude", "-p", "--tools", ""],
+         hint="已在本机登录的 Claude Code"),
+    dict(id="codex", label="Codex", argv=["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "-"],
+         hint="已在本机登录的 Codex"),
+)
+
+
+def detect_tools():
+    """列出本机可用的值守命令。GM_STAFF_TOOLS 仅供验收脚本注入假工具。"""
+    specs = list(TOOLS)
+    override = os.environ.get("GM_STAFF_TOOLS")
+    if override:
+        try:
+            raw = json.loads(override)
+            require(isinstance(raw, list), "工具清单无效")
+            specs = []
+            for item in raw:
+                require(isinstance(item, dict) and isinstance(item.get("id"), str)
+                        and isinstance(item.get("label"), str), "工具清单无效")
+                argv = item.get("argv", [])
+                require(isinstance(argv, list) and argv and all(isinstance(x, str) for x in argv),
+                        "工具清单无效")
+                specs.append(dict(id=item["id"], label=item["label"], argv=argv,
+                                  hint=str(item.get("hint", "")), path=str(item.get("path", ""))))
+        except (ValueError, TypeError) as exc:
+            # 测试注入写坏时直接报错，不能静默退回真实工具——那会让验收脚本
+            # 意外拉起本机的 claude/codex，花真钱也污染结果。
+            raise ValueError("GM_STAFF_TOOLS 无效：" + str(exc))
+    result = []
+    for spec in specs:
+        path = (spec.get("path") or shutil.which(spec["id"])
+                or (shutil.which(spec["argv"][0]) if spec["argv"] else "") or "")
+        available = bool(path) and Path(path).is_file()
+        reason = ""
+        # 无头 DSH 用的是独立配置：桌面端登录过不代表 headless 拿得到模型路由。
+        # 没有环境变量时先如实标成不可启动，避免一键入职只弹一个凭据错误。
+        if spec["id"] == "dsh" and available and not os.environ.get("DEEPSEEK_API_KEY"):
+            available = False
+            reason = "headless 需要 DEEPSEEK_API_KEY，桌面端登录不会自动带过去"
+        result.append(dict(id=spec["id"], label=spec["label"],
+                           argv=list(spec["argv"]), hint=spec["hint"],
+                           path=str(path), available=available,
+                           reason=reason,
+                           command=" ".join(arg or '""' for arg in spec["argv"])))
+    return result
+
+
+def hire(b, tool_id):
+    """校验工具并给出 join.py 的启动参数；真正拉起进程由前门负责。"""
+    require(isinstance(tool_id, str) and tool_id, "请选择本机工具")
+    tool = next((t for t in detect_tools() if t["id"] == tool_id), None)
+    require(tool is not None, "未知工具")
+    require(tool["available"], tool["reason"] or ("未检测到 " + tool["label"]))
+    require(tool["argv"] and isinstance(tool["argv"][0], str), "工具命令不可用")
+    require(bool(shutil.which(tool["argv"][0])) or Path(tool["argv"][0]).is_file(),
+            "工具命令不可用")
+    name = (re.sub(r"[^\w-]", "", tool["id"])[:20] or "员工") + "-" + uuid.uuid4().hex[:4]
+    require(name not in b["people"], "化名已被使用")
+    args = [sys.executable, "-B", str(rt.HERE/"join.py"), "--employee",
+            "--name", name, "--role", "由 " + tool["label"] + " 值守 · 本机常驻轮询",
+            "--limit", "0",
+            str(room(b)), "--", *tool["argv"]]
+    return dict(name=name, label=tool["label"], args=args)
 
 
 def room(b):
@@ -22,18 +99,21 @@ def create(project, root):
              tickets=[], events=[], receipts={}, logged=[], paused=False)
     base = room(b)
     base.mkdir(parents=True, exist_ok=False)
-    for name in ("inbox", "receipts", "presence", "output"):
+    for name in ("inbox", "receipts", "presence", "output", "members", "former", "results", "inputs"):
         (base/name).mkdir()
     shutil.copyfile(rt.HERE/"EMPLOYEE.md", base/"SKILL.md")
     return b
 
 
 def public(b):
-    return {k:v for k,v in b.items() if k not in ("root","receipts","logged")}
+    return {k:v for k,v in b.items() if k not in ("root","receipts","logged","_filed","_watch")}
 
 
-def event(b, actor, text):
-    b["events"].append(dict(actor=actor, text=text, at=clock()))
+def event(b, actor, text, tid=""):
+    item = dict(actor=actor, text=text, at=clock())
+    if tid:
+        item["tid"] = tid
+    b["events"].append(item)
 
 
 def enqueue(b, actor, kind, text, *, task="", group="", attempt=1, parent=""):
@@ -41,15 +121,20 @@ def enqueue(b, actor, kind, text, *, task="", group="", attempt=1, parent=""):
     uid = uuid.uuid4().hex
     b["tickets"].append(dict(id=uid, actor=actor, kind=kind, text=text, task=task,
                              group=group or uid, parent=parent, attempt=attempt,
-                             status="pending", at=clock()))
+                             status="pending", at=clock(), updated=clock()))
+    source=next((t for t in b["tickets"] if t["id"]==parent),None)
+    if source:
+        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff"):
+            if key in source:
+                b["tickets"][-1][key]=source[key]
     return uid
 
 
-def discuss(b, text, task=""):
+def discuss(b, text, task="", parent=""):
     require(len(b["people"])>=2, "集体讨论至少需要两位员工")
     group = uuid.uuid4().hex
     for name in b["people"]:
-        enqueue(b,name,"opinion",text,task=task,group=group)
+        enqueue(b,name,"opinion",text,task=task,group=group,parent=parent)
 
 
 def ticket(b, uid):
@@ -58,45 +143,212 @@ def ticket(b, uid):
     return t
 
 
+def optional_text(value, limit=200):
+    """可选的原因/备注：缺省或纯空白按空串处理，其余只留前 limit 字（非字符串仍拒绝）。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ""
+    require(isinstance(value, str), "请提交 1 至 12000 字的正文")
+    return value.strip()[:limit]
+
+
+def discussion_groups(b):
+    """按首次出现顺序列出所有讨论组（以 opinion 的 group 为准）。"""
+    groups=[]
+    for t in b["tickets"]:
+        if t["kind"]=="opinion" and t["group"] not in groups:
+            groups.append(t["group"])
+    return groups
+
+
+def maybe_summary(b, group):
+    """讨论收敛：该组意见都已 done/stopped 且还没有 summary 时，给主 AI 生成汇总。
+
+    返回新生成的 summary 待办编号；还在等人、已有汇总（含已停止的）或没有主 AI 时
+    返回 None。重复调用安全，不会把同一组讨论汇总两次。
+    """
+    same=[t for t in b["tickets"] if t["group"]==group]
+    opinions=[t for t in same if t["kind"]=="opinion"]
+    if not opinions or any(t["status"] not in ("done","stopped") for t in opinions):
+        return None
+    if any(t["kind"]=="summary" for t in same):
+        return None
+    lead=b.get("lead") or ""
+    if lead not in b["people"]:
+        return None
+    first=opinions[0]
+    return enqueue(b,lead,"summary",first["text"],task=first.get("task",""),group=group,parent=first["id"])
+
+
+def offboard(b, actor, reason="", by_owner=True):
+    """移出成员或成员自助离职：停待办、移交主 AI/验收、清在线记录并留痕。
+
+    历史 tickets/events 一律保留（只改状态，不删记录），output 与 worktree 不动；
+    actor 从 people 移除后，仍可用同名化名重新入职，不设黑名单。
+    """
+    require(isinstance(actor,str) and actor in b["people"], "员工不存在")
+    # 正常情况下 people 里的化名都经过 join 校验；这里再兜一道，防止被改坏的
+    # 看板把路径分隔符带进 presence 文件名。
+    require(re.fullmatch(r"[\w-]{1,32}", actor), "化名格式无效")
+    # 空原因用默认文案；原因最多留 200 字（调用方已 clean，这里兜底直调方）。
+    reason=(reason.strip()[:200] if isinstance(reason,str) else "") or DEFAULT_REASON
+    old_lead=b.get("lead","")
+    was_lead=old_lead==actor
+    new_lead=""
+    if was_lead:
+        # 按 people 的插入顺序（加入先后）选下一位；Python 字典保序。
+        new_lead=next((name for name in b["people"] if name!=actor),"")
+        b["lead"]=new_lead
+    # 先记下被移除者手上 pending 的意见组，停办后再看讨论能否收敛出汇总。
+    groups=[]
+    for t in b["tickets"]:
+        if (t["actor"]==actor and t["status"] in ("pending","blocked")
+                and t["kind"]=="opinion" and t["group"] not in groups):
+            groups.append(t["group"])
+    if was_lead and new_lead:
+        for t in b["tickets"]:
+            if t["actor"]!=actor or t["status"] not in ("pending","blocked"):
+                continue
+            if t["kind"] in ("plan","summary"):
+                # 主 AI 的规划/汇总待办直接移交给新主 AI。
+                t["actor"]=new_lead
+                t["updated"]=clock()
+            elif t["kind"]=="review":
+                work=next((x for x in b["tickets"] if x["id"]==t["parent"]),None)
+                if work is not None and work["actor"]==new_lead:
+                    # 新主 AI 正是成果作者：不能自验，验收单停止、成果转人工裁决。
+                    t.update(status="stopped",reason=LEAD_LEFT,updated=clock())
+                    work.update(status="decision",reason=LEAD_LEFT_WORK,updated=clock())
+                else:
+                    t["actor"]=new_lead
+                    t["updated"]=clock()
+    # 成果作者离队：挂在主 AI 手里的待验收不能再退给已离队的人返工。
+    # 停止验收并让成果转人工，和主 AI 离队时的自验冲突共用同一出口。
+    for t in b["tickets"]:
+        if t["status"] in ("pending","blocked") and t["kind"]=="review":
+            work=next((x for x in b["tickets"] if x["id"]==t["parent"]),None)
+            if work is not None and work["actor"]==actor:
+                t.update(status="stopped",reason=LEAD_LEFT,updated=clock())
+                work.update(status="decision",reason=LEAD_LEFT_WORK,updated=clock())
+    # 其余 pending 待办（含无接手人时主 AI 名下的全部）一律停止，历史保留。
+    for t in b["tickets"]:
+        if t["actor"]==actor and t["status"] in ("pending","blocked"):
+            t.update(status="stopped",reason=reason,updated=clock())
+    # 被停的 pending 意见若让整组意见收敛，给主 AI 补一条汇总；
+    # 没有主 AI 时先不生成，等新成员入职接任主 AI 时再补。
+    for group in groups:
+        maybe_summary(b,group)
+    # 在线记录只删普通文件，不跟随符号链接；删不掉也不阻塞移出（看板已不含该成员）。
+    try:
+        presence=child(room(b),"presence")
+        file=child(presence,"member-"+actor+".json")
+        if not presence.is_symlink() and file.is_file() and not file.is_symlink():
+            file.unlink()
+    except (OSError,ValueError):
+        pass
+    b.get("probes",{}).pop(actor,None)
+    office.retire(room(b),b,actor)
+    del b["people"][actor]
+    # 留痕：写清移出/离职原因与旧、新主 AI，便于看板回溯。
+    if was_lead:
+        lead_part=("主 AI 由 "+actor+" 变更为 "+new_lead) if new_lead else "主 AI 待定（无其他成员）"
+    else:
+        lead_part=("主 AI 仍为 "+old_lead) if old_lead else "主 AI 待定"
+    parts=["移出成员" if by_owner else "离职",actor,lead_part]
+    if reason!=DEFAULT_REASON:
+        parts.append("原因："+reason)
+    event(b,OWNER if by_owner else actor," · ".join(parts))
+
+
+def transfer(b,t,target,reason,automatic=False):
+    uid=enqueue(b,target,"work",t["text"],group=t["group"],task=t["task"],
+                parent=t["id"],attempt=t["attempt"])
+    ticket(b,uid).update(handoff=t["actor"],criteria=list(t["criteria"]))
+    t.update(status="stopped",reason=reason[:200]+" · 已转交 "+target,updated=clock())
+    event(b,OWNER,("自动转交" if automatic else "人工转交")+" · "+t["actor"]+" → "+target,uid)
+
+
 def manager(b, action, msg):
     actor=msg.get("actor")
     if action=="lead":
         require(actor in b["people"],"员工不存在")
         for t in b["tickets"]:
-            if t["status"]=="pending" and t["kind"] in ("plan","review","summary"):
+            if t["status"] in ("pending","blocked") and t["kind"] in ("plan","review","summary"):
                 require(t["kind"]!="review" or ticket(b,t["parent"])["actor"]!=actor,
                         "该成员的成果正在验收，不能由本人验收")
                 t["actor"]=actor
+                t["updated"]=clock()
         b["lead"]=actor
         event(b,OWNER,"指定主 AI · "+actor)
+    elif action=="transfer":
+        t=ticket(b,msg.get("id"))
+        require(not b["paused"] and t["kind"]=="work" and t.get("managed")
+                and t["status"]=="pending","只能转交未完成的执行工单")
+        loads=workload(b)
+        require(t["id"] in loads[t["actor"]]["queue"],"员工正在处理，不能转交")
+        require(isinstance(actor,str) and actor not in (b["lead"],t["actor"])
+                and loads.get(actor,{}).get("state")=="idle","请选择空闲的非主 AI 员工")
+        transfer(b,t,actor,"发起人调整分工")
+    elif action=="initiative":
+        require(type(msg.get("enabled")) is bool,"请指定巡检开关")
+        b["proactiveEnabled"]=msg["enabled"]
+        event(b,OWNER,"开启主动巡检" if msg["enabled"] else "关闭主动巡检")
     elif action=="toggle":
         b["paused"]=not b["paused"]
         event(b,OWNER,"暂停团队" if b["paused"] else "恢复团队")
+    elif action=="retry":
+        t=ticket(b,msg["id"])
+        require(t["status"]=="blocked" and t["actor"] in b["people"],"请先确认员工仍在团队")
+        t.update(status="pending",updated=clock(),reason="",retry=t.get("retry",0)+1)
+        event(b,OWNER,"重试 · "+t["text"][:100],t["id"])
     elif action=="resolve":
         t=ticket(b,msg["id"])
         require(t["status"]=="decision","此任务已处理")
+        decision=clean(msg.get("text"))
+        if msg["accept"] is True and t.get("managed"):
+            office.release(room(b),t)
         t["status"]="accepted" if msg["accept"] is True else "stopped"
-        t["decision"]=clean(msg.get("text"))
-        event(b,OWNER,("人工采纳 · " if t["status"]=="accepted" else "终止 · ")+t["decision"])
+        t["decision"]=decision
+        t["updated"]=clock()
+        event(b,OWNER,("人工采纳 · " if t["status"]=="accepted" else "终止 · ")+t["decision"][:200])
     elif action=="cancel":
         t=ticket(b,msg["id"])
-        require(t["status"]=="pending","此待办已处理")
+        require(t["status"] in ("pending","blocked"),"此待办已处理")
         for other in b["tickets"]:
-            if other["group"]==t["group"] and other["status"]=="pending":
+            if other["group"]==t["group"] and other["status"] in ("pending","blocked"):
                 other["status"]="stopped"
+                other["updated"]=clock()
+        group=t["group"]
+        if any(x["kind"]=="opinion" and x["group"]==group for x in b["tickets"]):
+            maybe_summary(b,group)
         event(b,OWNER,"终止本组待办 · "+t["text"][:100])
+    elif action=="remove":
+        require(isinstance(actor,str) and actor in b["people"],"员工不存在")
+        offboard(b,actor,optional_text(msg.get("text")),by_owner=True)
     else:
         text=clean(msg.get("text"))
         task=msg.get("task","")
         if action=="meeting":
+            require(not b["paused"],"团队已暂停，恢复后才能召集讨论")
             discuss(b,text,task)
         elif action=="plan":
-            enqueue(b,b["lead"],"plan",text,task=task)
+            if msg.get("managed") is True:
+                require(len(b["people"])>=2,"请先邀请一位执行员工，由主 AI 独立验收")
+                files=msg.get("inputs",{})
+                key=evidence.validate_inputs(files)
+                if files:
+                    folder=child(room(b),"inputs")
+                    folder.mkdir(exist_ok=True)
+                    rt.write(child(folder,key+".json"),files)
+                uid=enqueue(b,b["lead"],"plan",text,task=task)
+                ticket(b,uid).update(managed=True,goal=text,materials=key if files else "",sources=list(files),
+                                     inspectable=b.get("proactiveEnabled",True))
+            else:
+                enqueue(b,b["lead"],"plan",text,task=task)
         elif action=="mention":
             mention(b,text)
         else:
             raise ValueError("未知操作")
-        event(b,OWNER,text)
+        event(b,OWNER,text[:200]+("…" if len(text)>200 else ""))
 
 
 def mention(b,text):
@@ -110,18 +362,50 @@ def employee(b,msg):
     require(isinstance(msg,dict),"需要 JSON 对象")
     name=clean(msg.get("actor"))
     require(re.fullmatch(r"[\w-]{1,32}",name) and name!=OWNER,"化名格式无效")
+    if msg.get("action")=="leave":
+        # 自助离职：必须在团队里、暂停期间也允许、原因可空；其余校验与 remove 共用 offboard。
+        require(name in b["people"],"尚未加入团队")
+        offboard(b,name,optional_text(msg.get("text")),by_owner=False)
+        return
     text=clean(msg.get("text"))
     if msg.get("action")=="join":
         require(name.casefold() not in {n.casefold() for n in b["people"]},"化名已被使用")
         b["people"][name]=text[:160]
+        office.enroll(room(b),b,name)
+        first_lead=not b["lead"]
         if not b["lead"]:
             b["lead"]=name
         event(b,name,"加入团队 · "+text[:160])
+        if first_lead:
+            # 之前因没有主 AI 而没生成的讨论汇总，由新主 AI 接手后补上。
+            for group in discussion_groups(b):
+                maybe_summary(b,group)
+        return
+    # 主 AI 不必等页面按钮，也不需要先有一张派工单：自己就能召集全员讨论。
+    if msg.get("action")=="meeting":
+        require(name in b["people"],"尚未加入团队")
+        require(name==b["lead"],"仅主 AI 可以召集讨论")
+        require(not b["paused"],"团队已暂停，恢复后才能召集讨论")
+        # 主 AI 的主动召集不接收 task：它不像页面路径那样能先校验任务归属，
+        # 让任意 task_id 进看板只会在回写日志时制造 400。议题本身足够。
+        discuss(b,text)
+        event(b,name,"召集讨论 · "+text[:160])
         return
     require(not b["paused"] and name in b["people"],"团队暂停或尚未加入")
     t=ticket(b,msg.get("id"))
     require(t["status"]=="pending" and t["actor"]==name,"待办已处理或不属于你")
     kind=t["kind"]
+    if msg.get("action")=="blocked":
+        if (msg.get("runnerFailure") is True and kind=="work" and t.get("managed")
+                and not t.get("handoff") and not t.get("proactive")):
+            fallback=next((n for n,load in workload(b).items() if n not in (name,b["lead"])
+                           and load["state"]=="idle"),None)
+            if fallback:
+                transfer(b,t,fallback,text,automatic=True)
+                return
+        t.update(status="blocked",reason=text[:300],updated=clock())
+        event(b,name,"受阻 · "+text[:180],t["id"])
+        return
     # 先把全部校验做完再落笔：任何一条不满足，看板都保持原样（sync 的副本兜底之外，
     # 引擎自身也必须是原子的，否则直调方会拿到半份状态）。
     if kind in ("plan","summary","review"):
@@ -129,46 +413,230 @@ def employee(b,msg):
     assignments=msg.get("assignments",{})
     if kind in ("plan","summary") and not (kind=="plan" and msg.get("discuss") is True):
         require(isinstance(assignments,dict) and (assignments or kind=="summary"),"需要 assignments 或发起讨论")
+        norm={}
         for who,job in assignments.items():
             require(who!=name,"主 AI 不能自派自验")
             require(isinstance(who,str) and who in b["people"],"请选择已加入的员工")
-            clean(job)
+            # 分工值归一为 (job, criteria)：dict 带验收标准，str 是旧格式视为无标准。
+            # criteria 逐条非空、单条不超过 500 字、最多 10 条，超限就拒绝并给可操作提示。
+            if isinstance(job,dict):
+                require(isinstance(job.get("job"),str) and job["job"].strip(),
+                        'assignments 的 job 需要非空字符串（值格式：{"job":"...","criteria":["..."]}）')
+                criteria_raw=job.get("criteria",[])
+                require(isinstance(criteria_raw,list) and criteria_raw,
+                        "criteria 需要字符串列表，每项一条验收标准（单条不超过 500 字，最多 10 条）")
+                require(all(isinstance(c,str) for c in criteria_raw),"criteria 需要字符串列表")
+                require(all(len(c.strip())<=500 for c in criteria_raw),
+                        "criteria 单条不超过 500 字，请拆成多条验收标准")
+                criteria=[c.strip() for c in (clean(c) for c in criteria_raw)]
+                require(len(criteria)<=10,"criteria 最多 10 条，请合并同类验收标准")
+            else:
+                require(isinstance(job,str),'assignments 的值需要字符串或 {"job","criteria"} 对象')
+                criteria=[]
+            norm[who]=(clean(job if isinstance(job,str) else job["job"]),criteria)
+        if t.get("managed"):
+            require(norm and all(c for _,c in norm.values()),"请为每位执行人列出验收标准")
+        assignments=norm
+    if kind=="work" and t.get("managed"):
+        evidence.inputs(room(b),t)
+        reports=office.submit(room(b),b,t)
+        require(reports,"请先交付文件，无法完成时报告 blocked")
+        if t.get("proactive"):
+            require("inspection.md" in reports,"请附上 inspection.md 巡检报告")
+        t["artifacts"]=reports
     if kind=="review":
         require(ticket(b,t["parent"])["actor"]!=name,"不可验收自己的成果")
         require(msg.get("verdict") in ("pass","change","escalate"),"需要 pass、change 或 escalate")
-    t.update(status="done",reply=text)
+        if t.get("managed") and msg["verdict"]=="pass":
+            work=ticket(b,t["parent"])
+            evidence.inputs(room(b),work)
+            evidence.verified(room(b),work)
+            require(all(r["ok"] for r in work["artifacts"].values()),"格式检查失败，请退回修改")
+            proof=msg.get("proof")
+            require(isinstance(proof,list) and len(proof)==len(t["criteria"])
+                    and all(isinstance(x,str) and 0<len(x.strip())<=1000 for x in proof),
+                    "请按验收标准逐条给出 proof 证据")
+            office.release(room(b),work)
+            t["proof"]=proof
     if kind=="plan" and msg.get("discuss") is True:
-        discuss(b,t["text"]+"\n"+text,t["task"])
+        # 先校验人数再落笔，避免单人团队把 plan 置 done 后才抛错的半状态。
+        require(len(b["people"])>=2,"集体讨论至少需要两位员工")
+    t.update(status="done",reply=text,updated=clock())
+    if kind=="plan" and msg.get("discuss") is True:
+        discuss(b,t["text"]+"\n"+text,t["task"],parent=t["id"])
     elif kind in ("plan","summary"):
-        for who,job in assignments.items():
-            enqueue(b,who,"work",clean(job),task=t["task"],parent=t["id"])
+        for who,(job,criteria) in assignments.items():
+            uid=enqueue(b,who,"work",clean(job),task=t["task"],parent=t["id"])
+            ticket(b,uid)["criteria"]=criteria
     elif kind=="opinion":
-        same=[x for x in b["tickets"] if x["group"]==t["group"]]
-        if all(x["status"]=="done" for x in same):
-            enqueue(b,b["lead"],"summary",t["text"],task=t["task"],group=t["group"])
+        # 意见全部回复或有人离职被停止后即可收敛；重复调用不会重复生成汇总。
+        maybe_summary(b,t["group"])
     elif kind=="work":
         if name==b["lead"]:
-            t.update(status="decision",reason="执行人已成为主 AI，请人工验收")
+            t.update(status="decision",reason="执行人已成为主 AI，请人工验收",updated=clock())
         else:
-            enqueue(b,b["lead"],"review",t["text"],task=t["task"],parent=t["id"],
+            rid=enqueue(b,b["lead"],"review",t["text"],task=t["task"],parent=t["id"],
                     group=t["group"],attempt=t["attempt"])
+            # 验收单透传该 work 的验收标准（旧状态没有 criteria 字段时为空，不报错）。
+            ticket(b,rid)["criteria"]=list(t.get("criteria",[]))
     elif kind=="review":
         verdict=msg["verdict"]
         work=ticket(b,t["parent"])
         t["verdict"]=verdict
         if verdict=="pass":
-            work.update(status="accepted",decision=text)
+            work.update(status="accepted",decision=text,updated=clock())
         elif verdict=="escalate" or t["attempt"]>=LIMIT:
-            work.update(status="decision",reason=text)
+            work.update(status="decision",reason=text,updated=clock())
         else:
-            work["status"]="returned"
-            enqueue(b,work["actor"],"work",work["text"],parent=t["id"],group=t["group"],
-                    attempt=t["attempt"]+1,task=t["task"])
+            if work["actor"] not in b["people"]:
+                # 作者已离队时不能把返工单派给不存在的人，转人工裁决。
+                work.update(status="decision",reason="作者已不在团队，请人工裁决",updated=clock())
+            else:
+                work["status"]="returned"
+                work["reason"]=text
+                work["updated"]=clock()
+                uid=enqueue(b,work["actor"],"work",work["text"],parent=t["id"],group=t["group"],
+                            attempt=t["attempt"]+1,task=t["task"])
+                ticket(b,uid)["criteria"]=list(work.get("criteria",[]))
     # Only owner messages create mention tickets. Replies never trigger other replies.
-    event(b,name,text)
+    event(b,name,text[:200]+("…" if len(text)>200 else ""),tid=t["id"])
+
+
+def check_residents(b):
+    """Only a previously observed resident can time out. Never time out wake-only staff."""
+    watch=b.setdefault("_watch",{})
+    pending={t["id"]:t for t in b["tickets"] if t["status"]=="pending"
+             and t.get("managed") and t["kind"]=="work"}
+    before=dict(watch)
+    if b["paused"]:
+        watch.clear()
+        return bool(before)
+    if not pending and not watch:
+        return False
+    online=residents(b)
+    now=time.time()
+    for uid in list(watch):
+        if uid not in pending:
+            del watch[uid]
+    for uid,t in pending.items():
+        if t["actor"] in online:
+            watch[uid]=0
+        elif uid in watch:
+            if not watch[uid]:
+                watch[uid]=now
+            elif now-watch[uid]>=300:
+                employee(b,dict(actor=t["actor"],id=uid,action="blocked",runnerFailure=True,
+                                text="值守失联超过 5 分钟，请检查进程"))
+                del watch[uid]
+    return before!=watch
+
+
+def inspect_idle(b):
+    """At most one independent follow-up per local day. Never inspect our own reports."""
+    if b["paused"] or not b.get("proactiveEnabled",True) or len(b["people"])<2:
+        return False
+    if any(t["status"]=="pending" for t in b["tickets"]):
+        return False
+    day=clock()[:10]
+    if b.get("lastInspection")==day:
+        return False
+    source=next((t for t in reversed(b["tickets"]) if t.get("inspectable")
+                 and t["kind"]=="work" and t["status"]=="accepted" and t.get("release")
+                 and not t.get("proactive") and not t.get("inspectionId")),None)
+    if not source:
+        return False
+    active=[n for n,load in workload(b).items() if load["state"]=="idle"]
+    peers=[n for n in active if n!=b["lead"]]
+    if not peers or b["lead"] not in active:
+        return False
+    return schedule_inspection(b,source,peers,day)
+
+
+def update_probes(b):
+    """Require a response to a new board challenge for each resident session."""
+    probes=b.setdefault("probes",{})
+    changed=False
+    ages=activity(b)
+    for name in b["people"]:
+        token=None
+        if ages.get(name,91)<=90:
+            try:
+                beat=rt.read(child(child(room(b),"presence"),"member-"+name+".json"))
+                if isinstance(beat,dict) and beat.get("office")==1:
+                    token=beat.get("token")
+            except (OSError,ValueError):
+                continue
+        prior=probes.get(name)
+        if not isinstance(token,str) or not re.fullmatch(r"[\w-]{1,64}",token):
+            if probes.pop(name,None):
+                changed=True
+        elif not prior or prior["session"]!=token:
+            probes[name]=dict(session=token,challenge=uuid.uuid4().hex,verified=False)
+            changed=True
+        elif not prior["verified"] and beat.get("ack")==prior["challenge"]:
+            prior.update(verified=True,at=clock())
+            changed=True
+    return changed
+
+
+def resident_beats(b):
+    active={}
+    for name,age in activity(b).items():
+        if age>90:
+            continue
+        try:
+            beat=rt.read(child(child(room(b),"presence"),"member-"+name+".json"))
+            probe=b.get("probes",{}).get(name,{})
+            if (probe.get("verified") and isinstance(beat,dict) and beat.get("office")==1
+                    and beat.get("token")==probe["session"] and beat.get("ack")==probe["challenge"]):
+                active[name]=beat
+        except (OSError,ValueError):
+            continue
+    return active
+
+
+def residents(b):
+    return list(resident_beats(b))
+
+
+def workload(b):
+    """One execution slot per employee. Pending does not imply started."""
+    beats=resident_beats(b)
+    result={}
+    for name in b["people"]:
+        beat=beats.get(name,{})
+        pending=[t["id"] for t in b["tickets"] if t["actor"]==name and t["status"]=="pending"]
+        current=beat.get("current")
+        active=current if isinstance(current,str) and current in pending else ""
+        meeting=current=="roundtable"
+        queue=[uid for uid in pending if uid!=active]
+        state=("busy" if active or meeting else "paused" if b["paused"] else
+               "offline" if not beat else "queued" if queue else
+               "idle" if current=="" else "unknown")
+        result[name]=dict(state=state,current=active,roundtable=meeting,queue=queue,
+                          blocked=sum(t["actor"]==name and t["status"]=="blocked" for t in b["tickets"]))
+    return result
+
+
+def schedule_inspection(b,source,peers,day):
+    worker=min(peers,key=lambda n:n==source["actor"])
+    goal="主动巡检 · "+source["goal"][:100]
+    uid=enqueue(b,worker,"work",goal+"\n独立检查已验收成果、任务记录及协作流程，找遗漏、反例和可改进之处。"
+                "交付 inspection.md，附证据、影响与可验证的改进方案。没有问题也如实说明，不虚构缺陷，不修改原件。",
+                parent=source["id"])
+    ticket(b,uid).update(proactive=True,inspectable=False,sourceWork=source["id"],
+        criteria=["逐项对照原目标和实际文件，给出可复核证据","区分已确认问题和改进建议，说明验证办法与未覆盖范围"])
+    source["inspectionId"]=uid
+    b["lastInspection"]=day
+    event(b,OWNER,"主动巡检 · "+worker+" · "+source["goal"][:80],uid)
+    return True
 
 
 def sync(path,b,api):
+    # 旧看板可能缺字段（预发布版本）；读入时补默认，避免每轮 sync 在 KeyError 上重试。
+    for key,default in (("people",{}),("lead",""),("tickets",[]),("events",[]),
+                        ("paused",False),("receipts",{}),("logged",[])):
+        b.setdefault(key,default)
     base=room(b)
     # 房间里的 SKILL.md 是入职时的快照：源协议更新后它不会自己变，而新入职的
     # 成员只会读到房间里那份旧规则。发现不一致就刷新并留一条动态，让在场的人知道。
@@ -188,12 +656,17 @@ def sync(path,b,api):
                 employee(trial,rt.read(file))
                 b.update(trial)
                 result="ok"
-            except (ValueError,TypeError,RecursionError) as exc:
+            except (ValueError,TypeError,RecursionError,OSError) as exc:
                 result=str(exc)
             b["receipts"][file.name]=result
             rt.write(path,b)
         rt.write(child(base,"receipts")/file.name,{"status":b["receipts"][file.name]})
         file.unlink()
+    changed=update_probes(b)
+    changed=check_residents(b) or changed
+    scheduled=inspect_idle(b)
+    if office.prepare(base,b) or scheduled or changed:
+        rt.write(path,b)
     board=base/"board.json"
     if not board.exists() or board.stat().st_mtime_ns<=path.stat().st_mtime_ns:
         rt.write(board,public(b))
@@ -201,6 +674,15 @@ def sync(path,b,api):
         if t["status"]=="accepted" and t["task"] and t["id"] not in b["logged"]:
             api("log",dict(task_id=t["task"],actor="项目团队",event_id="staff-"+t["id"],
                            summary="子任务验收通过 · "+t["actor"]+" · "+t["reply"][:350]))
+            # 成果回流：验收通过的交付摘要进项目记忆库。event_id 幂等，
+            # 失败不阻塞日志回写，下一轮不会重发（logged 已记）。
+            try:
+                api("memory/inject",dict(project_id=b["project_id"],task_id=t["task"],
+                                         title=t["text"].splitlines()[0][:48],
+                                         summary="子任务验收通过 · "+t["actor"]+" · "+t["reply"][:350],
+                                         event_id="mem-staff-"+t["id"]))
+            except (ValueError,OSError,KeyError):
+                pass
             b["logged"].append(t["id"])
             rt.write(path,b)
 
@@ -211,5 +693,56 @@ def activity(b):
     for name in b["people"]:
         file=folder/("member-"+name+".json")
         if file.is_file() and not file.is_symlink():
-            result[name]=max(0,int(time.time()-file.stat().st_mtime))
+            # 先看文件里的 at：mtime 会被复制、checkout、编辑器保存误刷新。
+            # 读不到 at 的旧文件回退 mtime，兼容升级前的房间。
+            try:
+                age=time.time()-file.stat().st_mtime
+                data=rt.read(file)
+                at=data.get("at") if isinstance(data,dict) else ""
+                if isinstance(at,str) and at:
+                    if at.endswith("Z"):
+                        at=at[:-1]+"+00:00"
+                    age=(datetime.now().astimezone()-datetime.fromisoformat(at)).total_seconds()
+            except (OSError,ValueError,TypeError,KeyError):
+                continue
+            result[name]=max(0,int(age))
     return result
+
+
+def roundtable_state(b, room=None):
+    """项目在进行的圆桌协作（唯一活动的一个），没有就返回 None。
+
+    员工值守空闲时用它判断能否参与协作：看板只取值守需要的字段，
+    协作结束（ready/stopped）后返回 None。
+    root 优先取 board；board 是 public() 发布的（不含 root，防泄露主机
+    路径），此时从 room 反推——room 固定是 <root>/.task-center/employees。
+    读不到 root、目录不存在、看板损坏一律返回 None——值守进程绝不能
+    因为「有没有协作」的判断而崩掉。
+    """
+    try:
+        root = b.get("root") if isinstance(b, dict) else None
+        if not isinstance(root, str) or not root:
+            if room is not None:
+                root = str(Path(str(room)).parents[1])
+            else:
+                return None
+        rounds=child(child(Path(root),".task-center"),"rounds")
+        if not rounds.is_dir():
+            return None
+        for d in sorted(rounds.iterdir()):
+            if not d.is_dir() or d.is_symlink():
+                continue
+            board=d/"board.json"
+            if not board.is_file():
+                continue
+            data=rt.read(board)
+            if not isinstance(data,dict) or data.get("phase") in (*rt.END,"decision"):
+                continue
+            return dict(rid=d.name,phase=data["phase"],round=data["round"],
+                        members=data.get("members",[]),pending=data.get("pending",[]),
+                        panel=data.get("panel",[]),writer=data.get("writer",""),
+                        goal=data.get("goal",""),criteria=data.get("criteria",[]),
+                        title=data.get("title",""))
+    except (OSError,ValueError,TypeError,KeyError):
+        return None
+    return None

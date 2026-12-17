@@ -398,9 +398,13 @@ let demoEmpty = false;
 function render() {
   const h = location.hash || "#/";
   document.querySelectorAll(".nav a").forEach(a => a.classList.remove("on"));
-  const navKey = h.startsWith("#/report") ? "report" : h.startsWith("#/settings") ? "settings" : "corridor";
+  if(window.mountStaff&&!document.querySelector('[data-nav="team"]')){
+    document.querySelectorAll('.nav a[href="#/report"], .tb-nav a[href="#/report"]').forEach(a=>
+      a.insertAdjacentHTML("beforebegin",'<a href="#/team" data-nav="team">我的团队</a>'));
+  }
+  const navKey = window.mountStaff && h==="#/team" ? "team" : h.startsWith("#/report") ? "report" : h.startsWith("#/settings") ? "settings" : "corridor";
   document.querySelector(`.nav a[data-nav="${navKey}"]`)?.classList.add("on");
-  const tbHref = navKey === "report" ? "#/report" : navKey === "settings" ? "#/settings" : "#/";
+  const tbHref = navKey === "team" ? "#/team" : navKey === "report" ? "#/report" : navKey === "settings" ? "#/settings" : "#/";
   document.querySelectorAll(".tb-nav a").forEach(a =>
     a.classList.toggle("on", a.getAttribute("href") === tbHref));
   $("#navCount").textContent = PROJECTS.filter(p => p.status !== "archived").length;
@@ -425,6 +429,10 @@ function render() {
   if (src) src.innerHTML = railText;
   if (srcTop) srcTop.innerHTML = topText;
 
+  if(navKey==="team"){
+    $("#view").innerHTML='<header class="phead"><h1>我的团队</h1></header><div id="teamSlot" hidden></div>';
+    return window.mountStaff({id:"personal",tasks:[]},$("#teamSlot"));
+  }
   if (h.startsWith("#/report")) return viewReport();
   if (h.startsWith("#/settings")) return viewSettings();
   const m = h.match(/^#\/p\/([^/]+)(?:\/t\/([^/]+))?/);
