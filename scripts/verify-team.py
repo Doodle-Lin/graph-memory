@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -71,6 +72,10 @@ def raises(fn, want):
 def engine_checks():
     root = Path(tempfile.mkdtemp(prefix="gm-team-engine-"))
     try:
+        check(not joiner.restart_needed(), "自愈：值守先记下当前代码指纹，不误报重启")
+        joiner.SELF_STAMP = "过时指纹"
+        check(joiner.restart_needed(), "自愈：源码更新后值守进程能识别自己已过时")
+        joiner.SELF_STAMP = None
         b = staff.create("p1", root)
         room = staff.room(b)
         check(room == root / ".task-center" / "employees" and (room / "SKILL.md").is_file(),
@@ -2049,12 +2054,56 @@ def desktop_wait_checks():
         check(not staff.residents(b) and not b["probes"],"桌面等待：心跳过期撤销验证")
 
 
+def roundtable_unreadable_checks():
+    """复核者拿不到交付物时必须如实退回，而不是让值守弃单、圆桌干等。"""
+    root = Path(tempfile.mkdtemp(prefix="gm-rt-unread-"))
+    try:
+        room = root/"proj"/".task-center"/"employees"
+        room.mkdir(parents=True)
+        rid = uuid.uuid4().hex
+        rroom = root/"proj"/".task-center"/"rounds"/rid
+        for name in ("inbox", "receipts", "output"):
+            (rroom/name).mkdir(parents=True)
+        big = rroom/"output"/"1"/"big.txt"
+        big.parent.mkdir(parents=True)
+        big.write_text("x"*513000, encoding="utf-8")
+        rt.write(rroom/"board.json", dict(
+            id=rid, phase="check", round=1, members=["甲一","乙二"], panel=["甲一","乙二"],
+            pending=["甲一"], writer="乙二", goal="测不可读交付", criteria=[], title="t",
+            events=[dict(actor="乙二", phase="draft", round=1, files={"big.txt":"0"*64},
+                         text="大交付", at=rt.clock())]))
+        stop = threading.Event()
+        received = []
+        def coordinator():
+            while not stop.is_set():
+                for msg in (rroom/"inbox").glob("*.json"):
+                    received.append(rt.read(msg))
+                    rt.write((rroom/"receipts")/msg.name, {"status": "ok"})
+                    msg.unlink()
+                time.sleep(0.2)
+        threading.Thread(target=coordinator, daemon=True).start()
+        try:
+            ok = joiner.serve_roundtable(str(room), "甲一", ["cmd", "/c", "exit", "1"],
+                                         dict(rid=rid, phase="check", round=1,
+                                              members=["甲一","乙二"], pending=["甲一"],
+                                              panel=["甲一","乙二"], writer="乙二",
+                                              goal="测不可读交付", criteria=[], title="t"))
+        finally:
+            stop.set()
+        check(ok is True and received and received[0].get("verdict") == "change"
+              and "无法读取交付物" in received[0]["text"],
+              "圆桌：交付物超出复核通道时如实退回 change，而不是静默弃单")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
     desktop_wait_checks()
     office_checks()
     managed_checks()
     check(staff.LIMIT == 3, "约定：每项工作最多三次交付，与 EMPLOYEE.md 一致")
     engine_checks()
+    roundtable_unreadable_checks()
     memory_ctx_checks()
     worktree_checks()
     if not SERVICE.exists():
