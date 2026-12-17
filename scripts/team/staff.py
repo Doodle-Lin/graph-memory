@@ -262,7 +262,8 @@ def offboard(b, actor, reason="", by_owner=True):
 def transfer(b,t,target,reason,automatic=False):
     uid=enqueue(b,target,"work",t["text"],group=t["group"],task=t["task"],
                 parent=t["id"],attempt=t["attempt"])
-    ticket(b,uid).update(handoff=t["actor"],criteria=list(t["criteria"]))
+    # 旧看板的工单可能没有 criteria 键：转交不能因此崩溃，空标准照样随行。
+    ticket(b,uid).update(handoff=t["actor"],criteria=list(t.get("criteria",[])))
     t.update(status="stopped",reason=reason[:200]+" · 已转交 "+target,updated=clock())
     event(b,OWNER,("自动转交" if automatic else "人工转交")+" · "+t["actor"]+" → "+target,uid)
 
@@ -396,7 +397,7 @@ def employee(b,msg):
     require(t["status"]=="pending" and t["actor"]==name,"待办已处理或不属于你")
     kind=t["kind"]
     if msg.get("action")=="blocked":
-        if (msg.get("runnerFailure") is True and kind=="work" and t.get("managed")
+        if (msg.get("runnerFailure") is True and kind=="work"
                 and not t.get("handoff") and not t.get("proactive")):
             fallback=next((n for n,load in workload(b).items() if n not in (name,b["lead"])
                            and load["state"]=="idle"),None)
@@ -410,9 +411,15 @@ def employee(b,msg):
     # 引擎自身也必须是原子的，否则直调方会拿到半份状态）。
     if kind in ("plan","summary","review"):
         require(name==b["lead"],"仅主 AI 可以处理")
-    assignments=msg.get("assignments",{})
-    if kind in ("plan","summary") and not (kind=="plan" and msg.get("discuss") is True):
-        require(isinstance(assignments,dict) and (assignments or kind=="summary"),"需要 assignments 或发起讨论")
+    raw=msg.get("assignments")
+    # 分诊：普通 plan 不带分工、不开讨论时，视为主 AI 直接作答收单——
+    # 一句话能答的目标不该被迫拆成工单。受控目标（managed）必须拆解，不受此豁免。
+    direct=(kind=="plan" and not t.get("managed") and msg.get("discuss") is not True
+            and raw in (None,{}))
+    assignments=raw if isinstance(raw,dict) else {}
+    if kind in ("plan","summary") and not (kind=="plan" and msg.get("discuss") is True) and not direct:
+        require((raw is None or isinstance(raw,dict)) and (raw or kind=="summary"),
+                "需要 assignments 或发起讨论")
         norm={}
         for who,job in assignments.items():
             require(who!=name,"主 AI 不能自派自验")
@@ -458,12 +465,16 @@ def employee(b,msg):
                     "请按验收标准逐条给出 proof 证据")
             office.release(room(b),work)
             t["proof"]=proof
-    if kind=="plan" and msg.get("discuss") is True:
-        # 先校验人数再落笔，避免单人团队把 plan 置 done 后才抛错的半状态。
+    if msg.get("discuss") is True and kind in ("plan","summary"):
+        # 先校验人数再落笔，避免单人团队把单据置 done 后才抛错的半状态。
         require(len(b["people"])>=2,"集体讨论至少需要两位员工")
     t.update(status="done",reply=text,updated=clock())
     if kind=="plan" and msg.get("discuss") is True:
         discuss(b,t["text"]+"\n"+text,t["task"],parent=t["id"])
+    elif kind=="summary" and msg.get("discuss") is True:
+        # 分歧没消时不硬拍板：按汇总里写明的分歧再开一轮意见，
+        # 收齐后系统照常生成下一条 summary，每轮都由主 AI 决定收敛还是再议。
+        discuss(b,"再议 · "+text,t.get("task",""),parent=t["id"])
     elif kind in ("plan","summary"):
         for who,(job,criteria) in assignments.items():
             uid=enqueue(b,who,"work",clean(job),task=t["task"],parent=t["id"])
@@ -503,10 +514,14 @@ def employee(b,msg):
 
 
 def check_residents(b):
-    """Only a previously observed resident can time out. Never time out wake-only staff."""
+    """Only a previously observed resident can time out. Never time out wake-only staff.
+
+    看护覆盖全部执行工单，不限于受控目标：常驻员工拿着普通工单失联同样
+    超时改派，否则挂在一个掉线员工名下的普通活会永远停在 pending。
+    """
     watch=b.setdefault("_watch",{})
     pending={t["id"]:t for t in b["tickets"] if t["status"]=="pending"
-             and t.get("managed") and t["kind"]=="work"}
+             and t["kind"]=="work"}
     before=dict(watch)
     if b["paused"]:
         watch.clear()

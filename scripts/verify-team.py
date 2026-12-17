@@ -98,8 +98,14 @@ def engine_checks():
         check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "方案",
                                               "assignments": {"alice": "自己干"}}),
                      "主 AI 不能自派自验"), "派工：主 AI 不能把工作派给自己")
-        check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "方案"}),
-                     "需要 assignments"), "派工：规划不带分工也不开讨论，被拒绝")
+        check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "方案",
+                                                "assignments": "乱填"}),
+                     "需要 assignments"), "派工：assignments 类型不对按分工校验拒绝")
+        staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "这个目标一句话就能答：就是这样。"})
+        check(plan["status"] == "done" and not any(t["kind"] == "work" for t in b["tickets"]),
+              "分诊：简单目标主 AI 直接作答收单，不产生执行工单")
+        staff.manager(b, "plan", {"text": "目标甲"})
+        plan = next(t for t in b["tickets"] if t["kind"] == "plan" and t["status"] == "pending")
         staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "方案",
                            "assignments": {"bob": "写页面，要求返工一次"}})
         work = next(t for t in b["tickets"] if t["kind"] == "work")
@@ -188,6 +194,24 @@ def engine_checks():
         summary2 = next(t for t in b["tickets"] if t["kind"] == "summary" and t["status"] == "pending")
         staff.employee(b, {"actor": "alice", "id": summary2["id"], "text": "没有分歧，散会"})
         check(summary2["status"] == "done", "讨论：只汇总不分工也可以收场")
+        staff.manager(b, "meeting", {"text": "议题戊：甲乙方案二选一"})
+        opinions3 = [t for t in b["tickets"] if t["kind"] == "opinion" and t["status"] == "pending"]
+        for t in opinions3:
+            staff.employee(b, {"actor": t["actor"], "id": t["id"], "text": "意见"})
+        summary3 = next(t for t in b["tickets"] if t["kind"] == "summary" and t["status"] == "pending")
+        staff.employee(b, {"actor": "alice", "id": summary3["id"],
+                           "text": "两个方案的分歧还没消除", "discuss": True})
+        opinions4 = [t for t in b["tickets"] if t["kind"] == "opinion" and t["status"] == "pending"]
+        check({t["actor"] for t in opinions4} == {"alice", "bob", "erin"},
+              "再议：汇总声明有分歧时会再开一轮意见")
+        for t in opinions4:
+            staff.employee(b, {"actor": t["actor"], "id": t["id"], "text": "第二轮意见"})
+        summary4 = next(t for t in b["tickets"] if t["kind"] == "summary" and t["status"] == "pending")
+        staff.employee(b, {"actor": "alice", "id": summary4["id"], "text": "最终结论",
+                           "assignments": {"erin": "落实再议结论"}})
+        check(summary4["status"] == "done" and
+              next(t for t in b["tickets"] if t["kind"] == "work" and t["text"] == "落实再议结论")
+              ["actor"] == "erin", "再议：第二轮意见收齐后仍由主 AI 收敛派工")
 
         staff.manager(b, "toggle", {})
         check(b["paused"] is True, "值守：发起人可以暂停整个团队")
@@ -1930,6 +1954,31 @@ def office_checks():
         tick()
         check(b["tickets"][-1].get("handoff")=="Maker" and missing["status"]=="stopped",
               "失联：超时后自动转交，新旧工单分开")
+        # 普通工单同样受失联看护：不限受控目标，空验收标准也随行转交。
+        staff.employee(b,dict(actor="Spare",action="join",text="备用"))
+        tick()  # 先发布看板，beat 才认得新成员
+        joiner.beat(room,"Spare",token="Spare",claim=True)
+        tick()
+        joiner.beat(room,"Spare",token="Spare",ack=b["probes"]["Spare"]["challenge"])
+        # Maker 的在线记录在前一段已被删除：先认领再补 ack，恢复已验证常驻身份，
+        # 否则失联看护根本不会开始观察他名下的工单。
+        joiner.beat(room,"Maker",token="Maker",claim=True)
+        tick()
+        joiner.beat(room,"Maker",token="Maker",ack=b["probes"]["Maker"]["challenge"])
+        tick()
+        staff.manager(b,"plan",dict(text="普通工单失联"))
+        reply(assignments={"Maker":"测试普通掉线"})
+        tick()
+        plain=b["tickets"][-1]
+        (room/"presence"/"member-Maker.json").unlink()
+        tick()
+        check(plain["status"]=="pending","失联：普通工单短暂掉线也不抢")
+        b["_watch"][plain["id"]]-=301
+        tick()
+        moved=b["tickets"][-1]
+        check(plain["status"]=="stopped" and moved["actor"]=="Spare" and moved["handoff"]=="Maker"
+              and moved["criteria"]==[], "失联：普通工单超时同样自动转交，空标准随行")
+        staff.manager(b,"cancel",dict(id=moved["id"]))
         staff.offboard(b,"Maker")
         staff.employee(b,dict(action="join",actor="Maker",text="重新加入"))
         check(office.home_path(room,b,"Maker")!=desks[1] and (room/"former"/desks[1].name/"jobs"/work["id"]).is_dir(),

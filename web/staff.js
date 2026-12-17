@@ -534,7 +534,7 @@ window.mountStaff=function(p,cols){
       <div class="field">
         <label for="staffText">交代目标</label>
         <div class="staff-inputwrap">
-          <textarea id="staffText" rows="3" placeholder="直接交代目标；@ 员工提问；/讨论 召集全员"></textarea>
+          <textarea id="staffText" rows="3" placeholder="直接写：简单问题主 AI 当场答，复杂目标自动拆解派发；@ 员工提问；/讨论 召集全员"></textarea>
           <div class="staff-suggest" id="staffSuggest" hidden></div>
         </div>
       </div>
