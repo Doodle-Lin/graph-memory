@@ -34,7 +34,7 @@ def code_stamp():
     一刻的字节码。所以「复用还是替换」只能以代码是否相同为准，而不是
     进程是否活着：昨天就有一个旧实例把新加的员工入口挡了一下午。"""
     digest = hashlib.sha256()
-    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py"):
+    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py"):
         digest.update((rt.HERE / name).read_bytes())
     return digest.hexdigest()[:16]
 
@@ -257,6 +257,21 @@ def employees(action,body):
         name=body.get("name")
         rt.require(isinstance(name,str) and name in files,"找不到交付文件")
         return dict(text=files[name])
+    if action=="goalPackage":
+        rt.require(b,"团队不存在")
+        uid=body.get("id")
+        rows=staff.goal_flow.groups(b).get(uid)
+        rt.require(rows,"目标不存在")
+        stage=staff.goal_flow.inspect(rows)["stage"]
+        if stage=="分项通过" and not rows[0].get("goalFlow"):
+            staff.goal_flow.assemble(staff.room(b),b,rows,staff.OWNER)
+        else:
+            rt.require(stage=="已交付","请先完成总验收")
+        zpath=rt.child(staff.goal_flow.folder(staff.room(b),uid),staff.office.PACKAGE_ZIP)
+        blob=zpath.read_bytes()
+        if stage=="已交付":
+            rt.require(hashlib.sha256(blob).hexdigest()==next(x for x in reversed(rows) if x["kind"]=="final")["zipHash"],"交付包已被替换")
+        return dict(name="goal-"+uid[:10]+".zip",b64=base64.b64encode(blob).decode("ascii"))
     if action=="package":
         # 打包下载：交付包 zip 以 base64 返回（前端做 Blob 下载）；没有就先整理，不静默给空包。
         # 注意变量别叫 data：employees() 里其它分支用的是模块级 data（数据目录），
@@ -317,6 +332,8 @@ def employees(action,body):
             if body.get("task"):
                 tasks=task_api("tasks/list",{"project_id":pid})["tasks"]
                 rt.require(any(t["id"]==body["task"] for t in tasks),"任务不属于该项目")
+            if action=="plan" and body.get("managed") is True:
+                body["goalFlow"]=True
             staff.manager(b,action,body)
         rt.write(path,b)
         staff.sync(path,b,task_api)
@@ -349,7 +366,7 @@ def employees(action,body):
     # state 只带最近 200 条动态：board.json 仍保留全量审计，页面不为此每 3 秒
     # 拖一份无限增长的 JSON。讨论/工单仍在 tickets 里，最近动态足够 UI 用。
     view["events"]=list(view.get("events",[]))[-200:]
-    result=dict(view,entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
+    result=dict(view,goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
                 runner=str(rt.HERE/"join.py"),presence=staff.activity(b),residents=staff.residents(b),
                 tools=staff.detect_tools(),warning=errors.get(path,""),
                 # 正式成果清单恒存在：空结果返回 []，字段含义见 team 任务/EMPLOYEE.md。

@@ -1,5 +1,6 @@
 """Persistent project employees. Each turn consumes one addressed ticket."""
 import evidence
+import goal_flow
 import office
 import copy
 import json
@@ -143,7 +144,7 @@ def enqueue(b, actor, kind, text, *, task="", group="", attempt=1, parent=""):
                              status="pending", at=clock(), updated=clock()))
     source=next((t for t in b["tickets"] if t["id"]==parent),None)
     if source:
-        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff"):
+        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries"):
             if key in source:
                 b["tickets"][-1][key]=source[key]
     return uid
@@ -266,7 +267,7 @@ def offboard(b, actor, reason="", by_owner=True):
         for t in b["tickets"]:
             if t["actor"]!=actor or t["status"] not in ("pending","blocked"):
                 continue
-            if t["kind"] in ("plan","summary"):
+            if t["kind"] in ("plan","summary","final"):
                 # 主 AI 的规划/汇总待办直接移交给新主 AI。
                 t["actor"]=new_lead
                 t["updated"]=clock()
@@ -358,7 +359,7 @@ def manager(b, action, msg):
         require(actor in b["people"],"员工不存在")
         old_lead=b.get("lead","")
         for t in b["tickets"]:
-            if t["status"] in ("pending","blocked") and t["kind"] in ("plan","review","summary"):
+            if t["status"] in ("pending","blocked") and t["kind"] in ("plan","review","summary","final"):
                 if t["kind"]=="review":
                     # 非主 AI 指派的交叉复核保持原复核人，不因换主 AI 改派。
                     if t["actor"]!=old_lead and t.get("reviewer") and t.get("reviewer")!=old_lead:
@@ -382,6 +383,15 @@ def manager(b, action, msg):
         require(isinstance(actor,str) and actor not in (b["lead"],t["actor"])
                 and loads.get(actor,{}).get("state")=="idle","请选择空闲的非主 AI 员工")
         transfer(b,t,actor,"发起人调整分工")
+    elif action=="adoptGoal":
+        rows=goal_flow.groups(b).get(msg.get("id"))
+        require(rows and rows[0].get("managed") and not rows[0].get("goalFlow"),"目标已接管或不支持")
+        require(goal_flow.inspect(rows)["stage"] not in ("已答复","已停止","部分停止"),"该目标已结束")
+        for row in rows:
+            row["goalFlow"]=True
+            if row["status"]=="blocked" and row.get("reason")=="值守失联超过 5 分钟，请检查进程":
+                row["timeout"]=True
+        event(b,OWNER,"启用目标托管 · "+rows[0]["text"][:80],rows[0]["id"])
     elif action=="initiative":
         require(type(msg.get("enabled")) is bool,"请指定巡检开关")
         b["proactiveEnabled"]=msg["enabled"]
@@ -396,7 +406,7 @@ def manager(b, action, msg):
     elif action=="retry":
         t=ticket(b,msg["id"])
         require(t["status"]=="blocked" and t["actor"] in b["people"],"请先确认员工仍在团队")
-        t.update(status="pending",updated=clock(),reason="",retry=t.get("retry",0)+1)
+        t.update(status="pending",updated=clock(),timeout=False,reason="",retry=t.get("retry",0)+1)
         event(b,OWNER,"重试 · "+t["text"][:100],t["id"])
     elif action=="resolve":
         t=ticket(b,msg["id"])
@@ -439,7 +449,7 @@ def manager(b, action, msg):
                     folder.mkdir(exist_ok=True)
                     rt.write(child(folder,key+".json"),files)
                 uid=enqueue(b,b["lead"],"plan",text,task=task)
-                ticket(b,uid).update(managed=True,goal=text,materials=key if files else "",sources=list(files),
+                ticket(b,uid).update(managed=True,goalFlow=msg.get("goalFlow") is True,goal=text,materials=key if files else "",sources=list(files),
                                      inspectable=b.get("proactiveEnabled",True))
             else:
                 enqueue(b,b["lead"],"plan",text,task=task)
@@ -525,13 +535,15 @@ def employee(b,msg):
     if msg.get("action")=="blocked":
         if (msg.get("runnerFailure") is True and kind=="work"
                 and not t.get("handoff") and not t.get("proactive")):
-            fallback=next((n for n,load in workload(b).items() if n not in (name,b["lead"])
-                           and load["state"]=="idle"),None)
+            fallback=standby(b,t)
             if fallback:
                 transfer(b,t,fallback,text,automatic=True)
                 return
-        t.update(status="blocked",reason=text[:300],updated=clock())
+        t.update(status="blocked",timeout=False,reason=text[:300],updated=clock())
         event(b,name,"受阻 · "+text[:180],t["id"])
+        return
+    if kind=="final":
+        finish_goal(b,t,msg,text)
         return
     # 先把全部校验做完再落笔：任何一条不满足，看板都保持原样（sync 的副本兜底之外，
     # 引擎自身也必须是原子的，否则直调方会拿到半份状态）。
@@ -547,7 +559,10 @@ def employee(b,msg):
     direct=(kind=="plan" and not t.get("managed") and msg.get("discuss") is not True
             and raw in (None,{}))
     assignments=raw if isinstance(raw,dict) else {}
-    if kind in ("plan","summary") and not (kind=="plan" and msg.get("discuss") is True) and not direct:
+    if kind=="summary" and msg.get("discuss") is True and t.get("goalFlow"):
+        rows=next(rows for rows in goal_flow.groups(b).values() if t in rows)
+        require(sum(x["kind"]=="summary" for x in rows)<2,"讨论已达两轮，请给出分工或明确报告受阻")
+    if kind in ("plan","summary") and not (msg.get("discuss") is True and (kind=="plan" or t.get("goalFlow"))) and not direct:
         require((raw is None or isinstance(raw,dict)) and (raw or kind=="summary"),
                 "需要 assignments 或发起讨论")
         norm={}
@@ -794,6 +809,88 @@ def employee(b,msg):
     event(b,name,text[:200]+("…" if len(text)>200 else ""),tid=t["id"])
 
 
+def standby(b,t):
+    need=set(t.get("requires",[])) | set(DELIVERY_REQUIRES.get(t.get("deliverable",""),()))
+    return next((n for n,load in workload(b).items()
+                 if n not in (t["actor"],b["lead"]) and load["state"]=="idle"
+                 and all((capabilities_of(b,n) or {}).get(c) for c in need)
+                 and (n!=t.get("reviewer") or not review_need(t.get("deliverable"))
+                      or b["lead"] in capable_members(b,review_need(t["deliverable"])))),None)
+
+
+def finish_goal(b,t,msg,text):
+    require(t["actor"]==b["lead"],"仅主 AI 可以总验收")
+    rows=goal_flow.groups(b)[t["parent"]]
+    verdict=msg.get("verdict")
+    require(verdict in ("pass","change","escalate"),"总验收需返回 pass、change 或 escalate")
+    if verdict=="pass":
+        goal_flow.components(room(b),b,t)
+        proof=msg.get("proof")
+        require(isinstance(proof,list) and len(proof)==len(t["parts"])
+                and all(isinstance(v,str) and 0<len(v.strip())<=1000 for v in proof),"请按 parts 顺序逐项提供 proof")
+        report=dict(actor=t["actor"],reply=text,proof=proof,usage=clean(msg.get("usage")),
+                    limits=clean(msg.get("limits")),parts=t["parts"])
+        goal_flow.assemble(room(b),b,rows,t["actor"],report)
+        archive=child(goal_flow.folder(room(b),t["parent"]),office.PACKAGE_ZIP)
+        t.update(report,status="done",verdict="pass",updated=clock(),zipHash=evidence.digest(archive.read_bytes()))
+    elif verdict=="change" and t["attempt"]<2:
+        uid=msg.get("target")
+        require(uid in t["parts"],"请用 target 指定要修订的分项编号")
+        work=ticket(b,uid)
+        require(work["actor"] in b["people"] and work["actor"]!=b["lead"],"原作者无法接单，请升级处理")
+        require(work["attempt"]<LIMIT,"分项已达交付上限，请升级处理")
+        t.update(status="done",verdict="change",reply=text,updated=clock())
+        new=enqueue(b,work["actor"],"work",work["text"],task=work["task"],parent=t["id"],
+                    group=work["group"],attempt=work["attempt"]+1)
+        w=ticket(b,new)
+        for key in ("criteria","requires","deliverable","reviewer","assignedBy"):
+            if key in work:
+                w[key]=copy.deepcopy(work[key])
+        w["revisionOf"]=uid
+        w["feedback"]=text
+    else:
+        t.update(status="blocked",verdict="escalate",reason=text,updated=clock())
+    event(b,t["actor"],"总验收 · "+text[:160],t["id"])
+
+
+def advance_goals(b):
+    if b["paused"] or not b["lead"]:
+        return False
+    changed=False
+    for rows in goal_flow.groups(b).values():
+        plan=rows[0]
+        if not plan.get("goalFlow"):
+            continue
+        card=goal_flow.inspect(rows)
+        if card["stage"]=="分项通过":
+            uid=enqueue(b,b["lead"],"final",plan["text"],parent=plan["id"],task=plan["task"],
+                        attempt=1+sum(x["kind"]=="final" for x in rows))
+            ticket(b,uid)["parts"]=card["works"]
+            event(b,OWNER,"分项通过，提交主 AI 总验收",uid)
+            changed=True
+    return changed
+
+
+def recover_timeouts(b):
+    if b["paused"]:
+        return False
+    changed=False
+    for t in list(b["tickets"]):
+        if (t["status"]!="blocked" or not t.get("timeout") or not t.get("goalFlow")
+                or t.get("proactive") or t.get("recoveries",0)>=1):
+            continue
+        n=t["actor"]
+        if workload(b).get(n,{}).get("state")!="idle" or (n==b["lead"] and t["kind"]=="work"):
+            continue
+        need=review_need(t.get("deliverable")) if t["kind"]=="review" else set(t.get("requires",[]))|set(DELIVERY_REQUIRES.get(t.get("deliverable",""),()))
+        if any(not (capabilities_of(b,n) or {}).get(c) for c in need):
+            continue
+        t.update(status="pending",reason="",updated=clock(),recoveries=1,timeout=False)
+        event(b,OWNER,"值守恢复 · "+n+" 继续原工单",t["id"])
+        changed=True
+    return changed
+
+
 def check_residents(b):
     """Only a previously observed resident can time out. Never time out wake-only staff.
 
@@ -802,7 +899,7 @@ def check_residents(b):
     """
     watch=b.setdefault("_watch",{})
     pending={t["id"]:t for t in b["tickets"] if t["status"]=="pending"
-             and t["kind"]=="work"}
+             and (t["kind"]=="work" or (t.get("goalFlow") and t["kind"] in ("review","opinion")))}
     before=dict(watch)
     if b["paused"]:
         watch.clear()
@@ -817,12 +914,34 @@ def check_residents(b):
     for uid,t in pending.items():
         if t["actor"] in online:
             watch[uid]=0
-        elif uid in watch:
-            if not watch[uid]:
+        elif uid in watch or t.get("goalFlow"):
+            if not watch.get(uid):
                 watch[uid]=now
             elif now-watch[uid]>=300:
+                if t["kind"]=="opinion":
+                    others=[x for x in b["tickets"] if x["group"]==t["group"] and x["kind"]=="opinion"
+                            and x["status"]=="done"]
+                    if len(others)<2:
+                        continue
+                    t.update(status="stopped",reason="离线超时，已有两份独立意见",updated=clock())
+                    maybe_summary(b,t["group"])
+                    del watch[uid]
+                    continue
+                if t["kind"]=="review":
+                    need=review_need(t.get("deliverable",""))
+                    fallback=next((n for n,x in workload(b).items() if x["state"]=="idle"
+                        and n not in (t["actor"],t["author"]) and
+                        all((capabilities_of(b,n) or {}).get(c) for c in need)),None)
+                    if fallback and not t.get("rerouted"):
+                        t.update(actor=fallback,reviewer=fallback,rerouted=True,updated=clock())
+                        ticket(b,t["parent"])["reviewer"]=fallback
+                        event(b,OWNER,"复核人离线，改由 "+fallback+" 复核",uid)
+                        del watch[uid]
+                        continue
                 employee(b,dict(actor=t["actor"],id=uid,action="blocked",runnerFailure=True,
                                 text="值守失联超过 5 分钟，请检查进程"))
+                if t["status"]=="blocked":
+                    t["timeout"]=True
                 del watch[uid]
     return before!=watch
 
@@ -838,7 +957,9 @@ def inspect_idle(b):
         return False
     source=next((t for t in reversed(b["tickets"]) if t.get("inspectable")
                  and t["kind"]=="work" and t["status"]=="accepted" and t.get("release")
-                 and not t.get("proactive") and not t.get("inspectionId")),None)
+                 and not t.get("proactive") and not t.get("inspectionId")
+                 and (not t.get("goalFlow") or any(f.get("verdict")=="pass" and t["id"] in f.get("parts",[])
+                     for f in b["tickets"] if f["kind"]=="final"))),None)
     if not source:
         return False
     active=[n for n,load in workload(b).items() if load["state"]=="idle"]
@@ -976,6 +1097,8 @@ def sync(path,b,api):
                 continue
     changed=update_probes(b) or backfilled
     changed=check_residents(b) or changed
+    changed=recover_timeouts(b) or changed
+    changed=advance_goals(b) or changed
     scheduled=inspect_idle(b)
     if office.prepare(base,b) or scheduled or changed:
         rt.write(path,b)

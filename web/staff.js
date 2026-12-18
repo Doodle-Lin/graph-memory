@@ -10,7 +10,8 @@ window.mountStaff=function(p,cols){
   cols.before(view);
 
   const call=(action,body={})=>api("/staff/"+action,{project_id:p.id,...body});
-  const types={mention:"提及",plan:"规划派工",opinion:"独立意见",summary:"汇总决策",work:"执行",review:"验收"};
+  let selectedGoal="";
+  const types={final:"总验收",mention:"提及",plan:"规划派工",opinion:"独立意见",summary:"汇总决策",work:"执行",review:"验收"};
   const status={blocked:"受阻",pending:"待处理",done:"已回复",decision:"待你裁决",returned:"已退回",accepted:"已采纳",stopped:"已停止"};
   // 系统事件白名单：只保留结构性的那几种，绝不把每条回复的全文再渲染一遍。
   // 后端移出事件为「移出成员 · …」（兼容「移出员工 · …」），员工自助离职为「离职 · …」。
@@ -344,7 +345,7 @@ window.mountStaff=function(p,cols){
     const tools=Array.isArray(b.tools)?b.tools:[];
     return JSON.stringify([
       String(b.entry||""),String(b.runner||""),people,String(b.lead||""),!!b.paused,String(b.warning||""),
-      b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
+      b.goals,b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
       tickets.map(t=>[t.id,t.kind,t.actor,t.status,t.attempt,t.updated||t.at,t.text,t.reply,t.reason,
                      t.decision,t.verdict,t.group,t.task,t.parent,t.release,t.goal,t.handoff,
                      t.assignedBy,t.deliverable,t.requires,t.reviewer,t.author,t.delivery,t.managed,!!t.proactive,
@@ -541,7 +542,7 @@ window.mountStaff=function(p,cols){
 
   /* ------------------------------------------------------------- 动态流条目 */
   function replyLabel(t){
-    return t.kind==="plan"?"主 AI 规划":t.kind==="summary"?"主 AI 汇总":t.kind==="review"?"验收意见":
+    return t.kind==="final"?"总验收结论":t.kind==="plan"?"主 AI 规划":t.kind==="summary"?"主 AI 汇总":t.kind==="review"?"验收意见":
       t.kind==="work"?"交付说明":t.kind==="opinion"?"意见":t.kind==="mention"?"回复":"回复";
   }
 
@@ -1017,6 +1018,51 @@ window.mountStaff=function(p,cols){
     </section>`;
   }
 
+  function goalPanel(b){
+    if(!b.goals?.length)return "";
+    const g=b.goals.find(g=>g.id===selectedGoal)||b.goals[0];
+    const rows=g.ids.map(id=>ticketById(b,id)).filter(Boolean);
+    const latest=ticketById(b,g.final);
+    const waiting=g.active.map(id=>ticketById(b,id));
+    const stuck=waiting.find(x=>x.status==="decision"||x.status==="blocked");
+    const done=g.stage==="已交付";
+    const canAdopt=!g.auto&&rows[0].managed&&!["已答复","已停止","部分停止"].includes(g.stage);
+    const line=t=>{
+      const who=esc(t.actor);
+      const kind=esc(types[t.kind]||t.kind);
+      const brief=t.reason||t.feedback||t.reply||t.text;
+      return `<button class="goal-step" data-find="${esc(t.id)}"><time>${esc(timeText(t.updated||t.at))}</time>
+        <span><strong>${who} · ${kind}</strong> · ${esc(status[t.status]||t.status)}<br>${esc(firstLine(brief,115))}</span></button>`;
+    };
+    const progress=waiting.map(t=>{
+      const load=b.workload?.[t.actor];
+      const state=t.status!=="pending"?status[t.status]:load?.current===t.id?"处理中":
+        b.residents?.includes(t.actor)?"排队中":"等待上线";
+      return `<button class="goal-owner" data-find="${esc(t.id)}">${esc(t.actor)} · ${esc(types[t.kind])} · ${esc(state)}</button>`;
+    }).join("");
+    const next=stuck?stuck.reason:done?latest.reply:g.stage==="分项通过"?"各分项已验收，尚未进行整体验收。":
+      g.stage==="总验收"?"主 AI 正在核对所有分项能否共同满足原始目标。":g.summary;
+    return `<section class="panel goal-panel">
+      <div class="goal-toolbar"><b>目标进展</b>
+        <select id="goalPicker" aria-label="切换目标">${b.goals.map((x,i)=>`<option value="${esc(x.id)}" ${x.id===g.id?"selected":""}>${b.goals.length-i} · ${esc(x.stage)} · ${esc(firstLine(x.title,42))}</option>`).join("")}</select>
+      </div>
+      <h2>${esc(firstLine(g.title,160))}</h2>
+      <div class="goal-strip"><span class="chip ${stuck?"danger":done?"done":"stage"}">${esc(g.stage)}</span>
+        ${g.total?`<progress max="${g.total}" value="${g.passed}"></progress><span>${g.passed} / ${g.total} 分项通过</span>`:""}
+        <span>${g.auto?"自动推进":"历史目标"}</span></div>
+      ${next?`<p class="goal-summary">${esc(String(next).slice(0,460))}</p>`:""}
+      ${stuck?.timeout&&g.auto&&!stuck.recoveries?'<p class="sub">等待原员工上线，空闲且能力匹配后自动恢复一次。</p>':""}
+      ${done?`<p><b>使用方法</b>　${esc(latest.usage)}</p><p class="sub"><b>限制与未验证项</b>　${esc(latest.limits)}</p>`:""}
+      <div class="goal-actions">${progress}
+        ${canAdopt?`<button class="btn" data-adopt-goal="${g.id}">启用自动推进</button>`:""}
+        ${done||(!g.auto&&g.stage==="分项通过")?`<button class="btn primary" data-goal-zip="${g.id}">${done?"下载本目标交付包":"仅下载已验收分项"}</button>`:""}
+      </div>
+      <details data-dkey="goal-${g.id}" ${openDetails.has("goal-"+g.id)?"open":""}><summary>查看完整过程 · ${rows.length} 条记录</summary>
+        ${rows.map(line).join("")}
+      </details>
+    </section>`;
+  }
+
   function mainHtml(b){
     const people=b.people||{};
     const names=Object.keys(people);
@@ -1048,7 +1094,7 @@ window.mountStaff=function(p,cols){
         <span class="staff-count">主 AI · ${lead?esc(lead):"待定"}</span>
       </div>
       <div class="staff-topact">
-        ${results.length?`<button class="btn" id="openPackage" title="${pkg.ready?(pkg.stale?"有新验收的成果未纳入，重新整理会更新交付包":"最终交付包：一个文件夹装全部已验收成果，可打包下载或复制链接"):"把全部已验收成果整理成一个文件夹（README + 清单 + 文件）"}">${pkg.ready?"交付包":"整理交付包"}${pkg.ready&&pkg.stale?' <span class="staff-badge has">!</span>':""}</button>`:""}
+        ${results.length?`<button class="btn" id="openPackage" title="${pkg.ready?(pkg.stale?"有新验收的成果未纳入，重新整理会更新交付包":"最终交付包：一个文件夹装全部已验收成果，可打包下载或复制链接"):"把全部已验收成果整理成一个文件夹（README + 清单 + 文件）"}">${pkg.ready?"团队总包":"汇编全队成果"}${pkg.ready&&pkg.stale?' <span class="staff-badge has">!</span>':""}</button>`:""}
         <button class="btn" id="openResults" title="查看验收通过的正式成果（文本与文件）">正式成果 <span class="staff-badge ${results.length?"has":""}">${results.length}</span></button>
         <button class="btn primary" id="staffHireBtn" aria-expanded="${hireOpen?"true":"false"}">${hireOpen?"收起邀请":"邀请员工"}</button>
       </div>
@@ -1088,11 +1134,11 @@ window.mountStaff=function(p,cols){
           :names.length<2?'<p class="staff-note">只有一位成员时，主 AI 无法分工；先邀请第二位。</p>':""}
       <div class="staff-slash" id="staffSlash" hidden>/讨论 召集全员</div>
     </section>
-    ${overviewHtml(b)}
+    ${b.goals?.length?goalPanel(b):overviewHtml(b)}
     ${inboxHtml(b,tickets)}
     <div class="staff-grid">
       <section class="panel staff-feedpanel">
-        <h3>团队动态 · 最新在上</h3>
+        <h3>全部工单与对话 · 最新在上</h3>
         <div class="staff-feed">${feedHtml(b)}</div>
       </section>
       <aside>
@@ -1360,11 +1406,11 @@ window.mountStaff=function(p,cols){
     }finally{busy=false;}
   }
 
-  async function downloadPackage(btn){
+  async function downloadPackage(btn,goalId){
     const old=btn.textContent;
     btn.disabled=true;btn.textContent="打包中…";
     try{
-      const r=await call("package");
+      const r=goalId?await call("goalPackage",{id:goalId}):await call("package");
       const bin=atob(String(r.b64||""));
       const bytes=new Uint8Array(bin.length);
       for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
@@ -1443,6 +1489,10 @@ window.mountStaff=function(p,cols){
 
   /* ---------------------------------------------------------------- 交互绑定 */
   function bind(b){
+    const pickerGoal=view.querySelector("#goalPicker");
+    if(pickerGoal)pickerGoal.onchange=()=>{selectedGoal=pickerGoal.value;renderStaff(b,{force:true});};
+    view.querySelectorAll("[data-goal-zip]").forEach(btn=>btn.onclick=()=>downloadPackage(btn,btn.dataset.goalZip));
+    view.querySelectorAll("[data-adopt-goal]").forEach(btn=>btn.onclick=()=>change("adoptGoal",{id:btn.dataset.adoptGoal},"已接管该目标，服务将自动恢复超时任务并安排总验收"));
     const tools=(Array.isArray(b.tools)?b.tools:[]).filter(t=>t&&typeof t==="object");
     const initiative=view.querySelector("#initiative");
     if(initiative)initiative.onchange=async()=>{
@@ -1726,6 +1776,7 @@ window.mountStaff=function(p,cols){
         catch{throw Error(f.name+" 无法作为 UTF-8 文本读取");}
       }
       next=await call(intent,{task:task?task.id:"",text:out,managed:intent==="plan",inputs});
+      if(intent==="plan")selectedGoal="";
       attachments=[];
     }
     catch(e){err=e;}

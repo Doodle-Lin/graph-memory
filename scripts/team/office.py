@@ -374,6 +374,12 @@ def _package_readme(b,manifest):
     L.append("")
     L.append(_clip(manifest.get("goal") or "（没有记录目标）",2000))
     L.append("")
+    if manifest.get("final"):
+        final=manifest["final"]
+        L.extend(["## 总验收 · "+final["actor"],"",final["reply"],"",
+                  "### 使用方法",final["usage"],"","### 限制与未验证项",final["limits"],""])
+        for item in final["proof"]:
+            L.append("- "+item)
     L.append("## 2. 团队")
     L.append("")
     L.append(f"- 主 AI：{manifest['team'].get('lead') or '（待定）'}")
@@ -455,7 +461,7 @@ def _package_readme(b,manifest):
     return "\n".join(L)
 
 
-def assemble(room,b,by,note=""):
+def assemble(room,b,by,note="",*,destination=None,final=None):
     """把团队已验收的成果整理成**一个文件夹**（deliverables/：README + manifest + files/），并打 zip。
 
     「由一个人整理」：主 AI 或发起人触发，引擎确定性汇编，不改原记录、不编造。
@@ -510,8 +516,9 @@ def assemble(room,b,by,note=""):
         goal=str(b["tickets"][-1].get("goal") or "")
     caps={n:{k:bool(v) for k,v in (c or {}).items() if k in ("read","run","write")}
           for n,c in (b.get("capabilities") or {}).items() if isinstance(c,dict)}
-    tmp=rt.child(room,".pkg-"+uuid.uuid4().hex)
-    target=rt.child(room,PACKAGE_NAME)
+    dest=destination or room
+    tmp=rt.child(dest,".pkg-"+uuid.uuid4().hex)
+    target=rt.child(dest,PACKAGE_NAME)
     old=None
     try:
         tmp.mkdir()
@@ -522,6 +529,8 @@ def assemble(room,b,by,note=""):
         for i,r in enumerate(ordered,1):
             digits=f"{i:02d}"
             src=_package_result_files(room,r)
+            if destination is not None:
+                rt.require(src and all(f["ok"] and f["sha256"] for f in src),"成果缺失或已变化，无法交付")
             pkg_paths=[]
             for f in src:
                 base=rt.child(tmp,"files")/f"{digits}-{re.sub(r'[^\w-]','_',r['author'])}-{r['ticket_short']}"
@@ -530,6 +539,9 @@ def assemble(room,b,by,note=""):
                     safe=target_file.resolve().is_relative_to(tmp.resolve())
                 except OSError:
                     safe=False
+                if destination is not None:
+                    rt.require(safe and target_file.resolve().is_relative_to(base.resolve()) and not target_file.exists(),
+                               "成果路径冲突或越界")
                 if not safe or f.get("data") is None:
                     pkg_paths.append(dict(name=f["name"],path="",bytes=0,sha256=f.get("sha256",""),
                                           ok=False,note=f.get("note","未复制")))
@@ -556,10 +568,13 @@ def assemble(room,b,by,note=""):
                       unfinished=unfinished,files=pkg_files,
                       integrity=("ok" if all(f["ok"] for f in pkg_files) else "issues"),
                       zip=PACKAGE_ZIP)
+        if destination is not None:
+            manifest["goal_id"]=plans[0]["id"]
+            manifest["final"]=final
         (tmp/"README.md").write_text(_package_readme(b,manifest),encoding="utf-8")
         (tmp/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
         if target.exists():
-            old=rt.child(room,".pkg-old-"+uuid.uuid4().hex)
+            old=rt.child(dest,".pkg-old-"+uuid.uuid4().hex)
             target.rename(old)
         try:
             tmp.rename(target)
@@ -570,8 +585,8 @@ def assemble(room,b,by,note=""):
         if old is not None:
             shutil.rmtree(old,ignore_errors=True)
         # 打 zip（固定名字，供下载 / 链接；也放在临时文件里再替换）
-        zpath=rt.child(room,PACKAGE_ZIP)
-        tmpz=rt.child(room,".pkg-"+uuid.uuid4().hex+".zip")
+        zpath=rt.child(dest,PACKAGE_ZIP)
+        tmpz=rt.child(dest,".pkg-"+uuid.uuid4().hex+".zip")
         with zipfile.ZipFile(tmpz,"w",zipfile.ZIP_DEFLATED) as zf:
             for p in sorted(target.rglob("*")):
                 if p.is_file() and not p.is_symlink():
