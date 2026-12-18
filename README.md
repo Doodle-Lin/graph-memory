@@ -83,6 +83,7 @@ python scripts/verify-task-mcp.py     # MCP 五个任务工具（真走 stdio）
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
 python scripts/verify-team.py        # AI 员工全链路 + 协作最小链路（真起服务，假终端值守）
 python scripts/verify-team-ui.py     # AI 员工页：成果清单/空态、分工-讨论-复核、按钮审核（隔离服务 + 真浏览器）
+python scripts/simulate-team-e2e.py  # 手工端到端演练（约 2 分钟，不在 verify-all）：真实服务 + 模拟员工
 python scripts/verify-worktree.py    # 员工隔离 worktree 脚本（临时 git 仓库）
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
