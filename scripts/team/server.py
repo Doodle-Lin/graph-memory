@@ -227,10 +227,20 @@ def employees(action,body):
         rt.require(b,"请先创建团队")
         base=staff.room(b)
         name=body.get("actor")
-        if name is not None:
+        release=body.get("release")
+        if release is not None:
+            # 打开某条正式成果目录（results/<名称>/）；空结果没有目录时明确报错，不静默建。
+            rt.require(isinstance(release,str)
+                       and re.fullmatch(r"[0-9-]{10}-[\w-]+-[0-9a-f]{32}",release),
+                       "成果目录无效")
+            results=staff.office.directory(base,"results")
+            folder=rt.child(results,release)
+            rt.require(folder.is_dir(),"该成果没有可打开的文件目录")
+        elif name is not None:
             rt.require(isinstance(name,str) and name in b["people"],"员工不存在")
             folder=staff.office.home_path(base,b,name)
         else:
+            # 正式成果根目录：按需创建，没有成果也返回空目录而不是报错。
             folder=staff.office.directory(base,"results")
         os.startfile(folder)
         return {"ok":True}
@@ -325,7 +335,9 @@ def employees(action,body):
     view["events"]=list(view.get("events",[]))[-200:]
     result=dict(view,entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
                 runner=str(rt.HERE/"join.py"),presence=staff.activity(b),residents=staff.residents(b),
-                tools=staff.detect_tools(),warning=errors.get(path,""))
+                tools=staff.detect_tools(),warning=errors.get(path,""),
+                # 正式成果清单恒存在：空结果返回 []，字段含义见 team 任务/EMPLOYEE.md。
+                results=staff.results(b))
     if hired:
         result["hired"]=dict(name=hired["name"],label=hired["label"])
     return result

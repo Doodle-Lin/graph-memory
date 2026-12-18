@@ -7,6 +7,7 @@ A 段直测 staff.py 状态机与对抗输入；B 段真起 Rust 服务与 Pytho
 退出码：0 全过；1 有失败。
 """
 import argparse
+import hashlib
 import itertools
 import json
 import os
@@ -276,6 +277,10 @@ def engine_checks():
         engine_offboard_checks(root)
         engine_discussion_checks(root)
         engine_presence_checks(root)
+        engine_routing_checks(root)
+        engine_review_checks(root)
+        engine_results_checks(root)
+        engine_compat_checks(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -854,6 +859,596 @@ def engine_presence_checks(root):
           "在线记录：已离队成员不能重新 claim 在线记录")
 
 
+def engine_routing_checks(root):
+    """A 段补充：成员能力声明 + 分工里的交付形式/能力要求校验。
+
+    12-17 真实运行把「读源码审查」派给了只能回 JSON 的成员，只能拿到诚实但无用的
+    「无法完成」。这里锁住：成员如实声明能力、主 AI 按能力派工、引擎拒绝不匹配并
+    给出可行动的改派/附资料/改纯文本提示，同时旧格式 join 与字符串分工保持兼容。
+    """
+    base = root / "routing"
+    base.mkdir()
+    b = staff.create("p13", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI",
+                       "capabilities": {"read": True, "run": True, "write": False}})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "JSON 值守",
+                       "capabilities": {"read": False, "run": False, "write": False}})
+    staff.employee(b, {"action": "join", "actor": "carol", "text": "可读源码",
+                       "capabilities": ["read", "run", "write"]})
+    staff.employee(b, {"action": "join", "actor": "dave", "text": "旧格式未声明"})
+    staff.employee(b, {"action": "join", "actor": "frank", "text": "待续岗声明"})
+    check(staff.capabilities_of(b, "alice") == {"read": True, "run": True, "write": False}
+          and staff.capabilities_of(b, "carol") == {"read": True, "run": True, "write": True},
+          "能力声明：对象与列表两种写法都归一为 read/run/write 布尔表")
+    check("dave" not in b["capabilities"] and staff.capabilities_of(b, "dave") is None,
+          "能力声明：旧格式 join 未声明时记为未知，不替成员假定能力")
+    check(staff.public(b).get("capabilities", {}).get("carol", {}).get("read") is True,
+          "能力声明：公开看板带 capabilities，界面可展示成员能力")
+    staff.employee(b, {"action": "capability", "actor": "dave",
+                       "capabilities": {"read": True}, "text": "补充声明"})
+    check(staff.capabilities_of(b, "dave") == {"read": True, "run": False, "write": False}
+          and b["people"]["dave"] == "补充声明",
+          "续岗声明：action=capability 只更新能力与简介，不重开工作区")
+    staff.employee(b, {"action": "join", "actor": "frank", "text": "续岗补声明",
+                       "capabilities": {"read": True, "run": False, "write": False}})
+    check(staff.capabilities_of(b, "frank") == {"read": True, "run": False, "write": False}
+          and len([n for n in b["people"] if n == "frank"]) == 1,
+          "续岗声明：同名 join 带 capabilities 也能补声明，不会重复登记")
+    check(raises(lambda: staff.employee(b, {"action": "join", "actor": "eve", "text": "x",
+                                            "capabilities": {"read": "yes"}}),
+                 "true 或 false"),
+          "能力声明：非布尔能力值被拒并说明格式")
+    check(raises(lambda: staff.employee(b, {"action": "capability", "actor": "bob",
+                                            "capabilities": ["admin"]}), "只支持 read"),
+          "能力声明：未知能力项被拒并列出支持项")
+
+    def snapshot():
+        return json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
+
+    staff.manager(b, "plan", {"text": "审查源码"})
+    plan = last_pending(b, "plan")
+    ctx = joiner.employee_context(room, b, plan)
+    check(ctx["capabilities"]["bob"] == {"read": False, "run": False, "write": False}
+          and ctx["capabilities"].get("frank") == {"read": True, "run": False, "write": False}
+          and ctx["capabilities"]["alice"]["read"] is True,
+          "派工上下文：主 AI 能看到每位成员的能力声明（未声明为 null）")
+    frozen = snapshot()
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                                            "assignments": {"bob": {
+                                                "job": "读源码并给 文件:行号", "criteria": ["至少 3 条"],
+                                                "requires": ["read"]}}}),
+                 "不能读取项目文件"),
+          "能力匹配：需要读源码的工单派给 JSON-only 成员被拒并说明原因")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                                            "assignments": {"bob": {
+                                                "job": "改代码并提交分支", "criteria": ["有 commit"],
+                                                "deliverable": "branch"}}}),
+                 "不能读取项目文件"),
+          "能力匹配：deliverable=branch 隐含 read/run/write，派给 JSON-only 成员被拒")
+    check(snapshot() == frozen, "能力匹配：被拒后看板完全不变（原子校验）")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                                            "assignments": {"carol": {
+                                                "job": "读源码", "requirements": ["read"]}}}),
+                 "验收标准"),
+          "能力匹配：旧字段拼错（requirements）不会静默放行，按缺少 criteria 拒绝")
+    staff.employee(b, {"action": "capability", "actor": "frank", "text": "再声明",
+                       "capabilities": {"read": False, "run": False, "write": False}})
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                                            "assignments": {"frank": {
+                                                "job": "读源码", "criteria": ["有证据"],
+                                                "requires": ["read"]}}}),
+                 "不能读取项目文件"),
+          "能力匹配：成员明确声明 read=false 后，需要读文件的工单同样被拒")
+    # 能力满足：分工落库交付形式、能力要求、派工人与上游目标，plan 单保留结构化快照
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"carol": {
+                           "job": "审查源码并交付报告", "criteria": ["给 文件:行号"],
+                           "deliverable": "files", "requires": ["read"]}}})
+    work = last_pending(b, "work")
+    check(work["actor"] == "carol" and work["deliverable"] == "files"
+          and work["requires"] == ["read"] and work["assignedBy"] == "alice"
+          and work["goal"] == "审查源码" and work["text"] == "审查源码并交付报告"
+          and work["criteria"] == ["给 文件:行号"],
+          "分工：work 待办落库交付形式、能力要求、派工人、上游目标与验收标准")
+    check(plan.get("assignments", {}).get("carol", {}).get("deliverable") == "files"
+          and plan["assignments"]["carol"]["requires"] == ["read"]
+          and plan["assignments"]["carol"]["job"] == "审查源码并交付报告",
+          "分工：plan 待办保留 assignments 结构化快照，界面无需回溯即可展示")
+    check(raises(lambda: staff.employee(b, {"actor": "carol", "id": work["id"],
+                                            "text": "只回一段文字"}),
+                 "要求文件交付"),
+          "交付路径：deliverable=files 的工单只回文本被拒，并说明怎么交文件")
+
+    staff.manager(b, "plan", {"text": "交付形式校验"})
+    plan_fmt = last_pending(b, "plan")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_fmt["id"], "text": "x",
+                                            "assignments": {"carol": {
+                                                "job": "做幻灯片", "criteria": ["能看"],
+                                                "deliverable": "slides"}}}),
+                 "deliverable 只能是"),
+          "交付路径：deliverable 不在 text/files/branch 枚举里被拒")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_fmt["id"], "text": "x",
+                                            "assignments": {"carol": {
+                                                "job": "做", "criteria": ["能看"],
+                                                "requires": ["fly"]}}}),
+                 "只支持 read"),
+          "能力匹配：requires 出现未知能力项被拒并列出支持项")
+    staff.employee(b, {"actor": "alice", "id": plan_fmt["id"], "text": "x",
+                       "assignments": {"carol": {
+                           "job": "改代码并提交分支", "criteria": ["有分支与 commit"],
+                           "deliverable": "branch"}}})
+    work_branch = last_pending(b, "work")
+    check(work_branch["deliverable"] == "branch" and work_branch["requires"] == [],
+          "交付路径：branch 隐含能力只在派工时校验，不把隐含项写进 work.requires")
+    check(raises(lambda: staff.employee(b, {"actor": "carol", "id": work_branch["id"],
+                                            "text": "改完了"}),
+                 "branch 交付需在 text 写清"),
+          "交付路径：branch 交付未写分支/commit 被拒并给出要求")
+    staff.employee(b, {"actor": "carol", "id": work_branch["id"],
+                       "text": "分支 staff/abc，基准主分支 HEAD，commit deadbeef，测试全过"})
+    check(work_branch["status"] == "done" and work_branch.get("reply", "").startswith("分支 staff/abc"),
+          "交付路径：branch 交付写清分支、基准、commit 与测试后正常收单")
+
+
+def engine_review_checks(root):
+    """A 段补充：复核人真的不是作者、复核单真的派给指定 reviewer、复核证据可见。
+
+    12-17 真实运行的复核只是主 AI 看一段文字。这里锁住：显式 reviewer 与受控目标
+    多人分工的交叉复核都会把 review 单派给非作者；主 AI 不能抢答；复核上下文带
+    作者、交付说明、文件清单快照与实际文件；复核人/主 AI 离队时不能派回作者自验。
+    """
+    import office
+
+    base = root / "review"
+    base.mkdir()
+    b = staff.create("p14", base)
+    room = staff.room(b)
+    for name, role, caps in (("alice", "主 AI", {"read": True, "run": True, "write": True}),
+                             ("bob", "作者", {"read": False, "run": False, "write": False}),
+                             ("carol", "复核", {"read": True, "run": True, "write": False})):
+        staff.employee(b, {"action": "join", "actor": name, "text": role, "capabilities": caps})
+    staff.manager(b, "plan", {"text": "写报告"})
+    plan = last_pending(b, "plan")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "x",
+                                            "assignments": {"bob": {
+                                                "job": "写报告", "criteria": ["有结论"],
+                                                "reviewer": "bob"}}}),
+                 "复核人不能是作者"),
+          "复核：显式把作者本人指定为复核人被拒")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "x",
+                                            "assignments": {"bob": {
+                                                "job": "写报告", "criteria": ["有结论"],
+                                                "reviewer": "ghost"}}}),
+                 "reviewer 请选择已加入的员工"),
+          "复核：指定不在团队的复核人被拒并说明")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": {
+                           "job": "写报告", "criteria": ["有结论"], "reviewer": "carol"}}})
+    work = last_pending(b, "work")
+    check(work["reviewer"] == "carol" and work["assignedBy"] == "alice"
+          and plan["assignments"]["bob"]["reviewer"] == "carol",
+          "复核：显式 reviewer 落到 work 与 plan.assignments")
+    joiner.deliver(room, work["id"], {"report.md": "报告正文 v1"})
+    staff.employee(b, {"actor": "bob", "id": work["id"], "text": "交付报告"})
+    review = next(t for t in b["tickets"] if t["kind"] == "review" and t["parent"] == work["id"])
+    check(review["actor"] == "carol" and review["reviewer"] == "carol"
+          and review["author"] == "bob" and review["delivery"] == "交付报告"
+          and review["artifacts"].get("report.md", {}).get("sha256")
+          and review["artifacts"]["report.md"].get("ok") is True
+          and work["reviewer"] == "carol",
+          "复核：验收单真正派给指定 reviewer，并带作者、交付说明与文件清单快照")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": review["id"],
+                                            "text": "我来验", "verdict": "pass"}),
+                 "待办已处理或不属于你"),
+          "复核：主 AI 不能抢答别人名下的交叉复核单")
+    check(raises(lambda: staff.employee(b, {"actor": "bob", "id": review["id"],
+                                            "text": "自验", "verdict": "pass"}),
+                 "待办已处理或不属于你"),
+          "复核：作者本人不能处理自己的复核单")
+    ctx = joiner.employee_context(room, b, review)
+    check(ctx["work"]["actor"] == "bob" and ctx["work"]["reply"] == "交付报告"
+          and ctx["work"]["artifacts"]["report.md"]["sha256"]
+          == review["artifacts"]["report.md"]["sha256"]
+          and ctx["files"]["report.md"] == "报告正文 v1"
+          and "artifacts" in ctx["current"] and ctx["current"]["author"] == "bob",
+          "复核证据：复核人上下文带作者、交付、文件清单与实际文件全文")
+    staff.employee(b, {"actor": "carol", "id": review["id"], "text": "核对通过", "verdict": "pass"})
+    check(work["status"] == "accepted" and review["status"] == "done"
+          and review["verdict"] == "pass",
+          "复核：指定 reviewer 通过后成果采纳")
+
+    # 普通（非受控）多成员分工：每项都写了验收标准时也自动交叉复核，不退回只靠主 AI
+    staff.manager(b, "plan", {"text": "两人结构化分工"})
+    plan2 = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan2["id"], "text": "分工",
+                       "assignments": {
+                           "bob": {"job": "写甲", "criteria": ["甲有结论"]},
+                           "carol": {"job": "写乙", "criteria": ["乙有结论"]}}})
+    works2 = [t for t in b["tickets"] if t["kind"] == "work" and t["parent"] == plan2["id"]]
+    check(len(works2) == 2 and works2[0]["actor"] == "bob" and works2[0]["reviewer"] == "carol"
+          and works2[1]["actor"] == "carol" and works2[1]["reviewer"] == "bob"
+          and plan2["assignments"]["bob"]["reviewer"] == "carol",
+          "普通多成员：带验收标准的分工同样默认交叉复核，复核人不是作者")
+    # 旧格式字符串多人分工保持兼容：仍由主 AI 复核，不强行改派
+    staff.manager(b, "plan", {"text": "两人旧格式分工"})
+    plan3 = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan3["id"], "text": "分工",
+                       "assignments": {"bob": "写丙", "carol": "写丁"}})
+    works3 = [t for t in b["tickets"] if t["kind"] == "work" and t["parent"] == plan3["id"]]
+    check(len(works3) == 2 and all(t["reviewer"] == "alice" for t in works3)
+          and all(plan3["assignments"][w]["reviewer"] == "alice" for w in ("bob", "carol")),
+          "普通多成员：旧格式字符串分工不自动交叉改派，仍由主 AI 复核并在分工里写明（兼容）")
+
+    # ---- 受控目标多人分工：先讨论，summary 派工后自动交叉复核（A↔B），返工沿用原复核人
+    base = root / "review-managed"
+    base.mkdir()
+    b = staff.create("p15", base)
+    room = staff.room(b)
+    for name, role in (("alice", "主 AI"), ("bob", "执行"), ("carol", "执行")):
+        staff.employee(b, {"action": "join", "actor": name, "text": role})
+    staff.manager(b, "plan", {"text": "两人协作", "managed": True})
+    plan = last_pending(b, "plan")
+    frozen = json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "x",
+                                            "assignments": {
+                                                "bob": {"job": "做甲", "criteria": ["甲完成"]},
+                                                "carol": {"job": "做乙", "criteria": ["乙完成"]}}}),
+                 "先讨论"),
+          "受控多人：未经讨论直接拆给两人被拒，给出先 discuss 再 summary 派工的提示")
+    check(json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True) == frozen,
+          "受控多人：直接拆活被拒后看板完全不变")
+    staff.employee(b, {"action": "capability", "actor": "alice", "text": "主 AI",
+                       "capabilities": {"read": True, "run": True, "write": False}})
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "先听意见", "discuss": True})
+    opinions = [t for t in b["tickets"] if t["kind"] == "opinion"]
+    check(len(opinions) == 3 and any(t["actor"] == "alice" for t in opinions),
+          "受控多人：plan discuss=true 后全员各收一条意见待办")
+    for item in opinions:
+        staff.employee(b, {"actor": item["actor"], "id": item["id"], "text": "意见：" + item["actor"]})
+    summary = last_pending(b, "summary")
+    staff.employee(b, {"actor": "alice", "id": summary["id"], "text": "按讨论分工",
+                       "assignments": {
+                           "bob": {"job": "做甲", "criteria": ["甲完成"]},
+                           "carol": {"job": "做乙", "criteria": ["乙完成"]}}})
+    works = [t for t in b["tickets"] if t["kind"] == "work"]
+    check(len(works) == 2 and works[0]["actor"] == "bob" and works[0]["reviewer"] == "carol"
+          and works[1]["actor"] == "carol" and works[1]["reviewer"] == "bob"
+          and summary["assignments"]["bob"]["reviewer"] == "carol"
+          and summary["assignments"]["carol"]["reviewer"] == "bob",
+          "受控多人：summary 派工后默认交叉复核，复核人不是作者")
+    bob_work, carol_work = works
+    office.prepare(room, b)  # 让工作台为两位执行人建好 jobs/<工单>/ 目录
+    job = office.job_path(room, b, bob_work)
+    joiner.deliver(room, "draft", {"a.md": "bob 成果"}, destination=job)
+    staff.employee(b, {"actor": "bob", "id": bob_work["id"], "text": "交付甲"})
+    review_b = next(t for t in b["tickets"] if t["kind"] == "review"
+                    and t["parent"] == bob_work["id"])
+    check(review_b["actor"] == "carol" and review_b["author"] == "bob"
+          and review_b["artifacts"]["a.md"]["ok"] is True
+          and review_b["delivery"] == "交付甲"
+          and review_b["criteria"] == ["甲完成"],
+          "受控多人：复核单派给交叉复核人，带真实交付清单、验收标准与说明")
+    staff.employee(b, {"actor": "carol", "id": review_b["id"], "text": "补一节", "verdict": "change"})
+    rework = next(t for t in b["tickets"] if t["kind"] == "work" and t["attempt"] == 2)
+    check(rework["actor"] == "bob" and rework["reviewer"] == "carol"
+          and rework["criteria"] == bob_work["criteria"]
+          and rework["deliverable"] == bob_work["deliverable"],
+          "返工：沿用原复核人、验收标准与交付形式")
+    office.prepare(room, b)
+    job2 = office.job_path(room, b, rework)
+    joiner.deliver(room, "draft", {"a.md": "bob 成果 v2"}, destination=job2)
+    staff.employee(b, {"actor": "bob", "id": rework["id"], "text": "补完"})
+    review_b2 = next(t for t in b["tickets"] if t["kind"] == "review"
+                     and t["parent"] == rework["id"])
+    check(review_b2["actor"] == "carol" and review_b2["author"] == "bob",
+          "返工：复验单仍派给原交叉复核人，不回到主 AI 名下")
+    staff.employee(b, {"actor": "carol", "id": review_b2["id"], "text": "通过",
+                       "verdict": "pass", "proof": ["甲完成"]})
+    check(rework["status"] == "accepted" and rework.get("reviewer") == "carol",
+          "受控多人：交叉复核通过后成果采纳，reviewer 留痕")
+    check(carol_work["status"] == "pending" and carol_work["reviewer"] == "bob",
+          "受控多人：另一位执行人的工单等待其交叉复核人，未被打扰")
+
+    # ---- branch 交付复核人能力校验：复核人要读 diff 跑测试，必须声明 read+run
+    staff.manager(b, "plan", {"text": "分支交付"})
+    plan_b = last_pending(b, "plan")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_b["id"], "text": "x",
+                                            "assignments": {"bob": {
+                                                "job": "改代码", "criteria": ["有分支"],
+                                                "deliverable": "branch"}}}),
+                 "员工 bob 尚未声明能力"),
+          "branch 复核：作者 bob 未声明能力时先被派工能力校验拦下")
+    staff.employee(b, {"action": "capability", "actor": "bob", "text": "补声明",
+                       "capabilities": ["read", "run", "write"]})
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan_b["id"], "text": "x",
+                                            "assignments": {"bob": {
+                                                "job": "改代码", "criteria": ["有分支"],
+                                                "deliverable": "branch", "reviewer": "carol"}}}),
+                 "复核人 carol 尚未声明能力"),
+          "branch 复核：显式指定未声明能力的复核人被拒并说明原因")
+    staff.employee(b, {"action": "capability", "actor": "carol", "text": "补声明",
+                       "capabilities": ["read", "run"]})
+    staff.employee(b, {"actor": "alice", "id": plan_b["id"], "text": "x",
+                       "assignments": {"bob": {
+                           "job": "改代码", "criteria": ["有分支"],
+                           "deliverable": "branch", "reviewer": "carol"}}})
+    wb = last_pending(b, "work")
+    check(wb["reviewer"] == "carol", "branch 复核：能力满足的显式复核人落到工单")
+    staff.employee(b, {"actor": "bob", "id": wb["id"],
+                       "text": "分支 staff/x，基准 abc，commit def，测试通过"})
+    rb = next(t for t in b["tickets"] if t["kind"] == "review" and t["parent"] == wb["id"])
+    check(rb["actor"] == "carol" and rb["reviewer"] == "carol" and rb["deliverable"] == "branch",
+          "branch 复核：复核单派给具备 read/run 的 reviewer")
+
+    # ---- 复核人离队：pending 验收交回主 AI，成果不转人工、也不派回作者
+    base = root / "review-leave"
+    base.mkdir()
+    b = staff.create("p16", base)
+    for name in ("alice", "bob", "carol"):
+        staff.employee(b, {"action": "join", "actor": name, "text": "成员"})
+    staff.manager(b, "plan", {"text": "交叉复核离队"})
+    plan = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": {
+                           "job": "写", "criteria": ["有"], "reviewer": "carol"}}})
+    work = last_pending(b, "work")
+    staff.employee(b, {"actor": "bob", "id": work["id"], "text": "交稿"})
+    review = next(t for t in b["tickets"] if t["kind"] == "review" and t["parent"] == work["id"])
+    staff.manager(b, "remove", {"actor": "carol", "text": "转岗"})
+    check(review["status"] == "pending" and review["actor"] == "alice"
+          and review["reviewer"] == "alice" and work["status"] == "done"
+          and work.get("reviewer") == "alice",
+          "复核人离队：pending 验收交回主 AI，成果保持待验收不转人工")
+    staff.employee(b, {"actor": "alice", "id": review["id"], "text": "通过", "verdict": "pass"})
+    check(work["status"] == "accepted", "复核人离队：主 AI 接手复核后正常采纳")
+
+    # ---- 换主 AI：其他成员名下的交叉复核保持原复核人，不改派给新主 AI（可能是作者）
+    base = root / "review-lead-change"
+    base.mkdir()
+    b = staff.create("p17", base)
+    for name in ("alice", "bob", "carol"):
+        staff.employee(b, {"action": "join", "actor": name, "text": "成员"})
+    staff.manager(b, "plan", {"text": "换主 AI 交叉复核"})
+    plan = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": {
+                           "job": "写", "criteria": ["有"], "reviewer": "carol"}}})
+    work = last_pending(b, "work")
+    staff.employee(b, {"actor": "bob", "id": work["id"], "text": "交稿"})
+    review = next(t for t in b["tickets"] if t["kind"] == "review" and t["parent"] == work["id"])
+    staff.manager(b, "lead", {"actor": "bob"})
+    check(b["lead"] == "bob" and review["status"] == "pending"
+          and review["actor"] == "carol" and review["reviewer"] == "carol",
+          "换主 AI：交叉复核保持原复核人，不派回已是主 AI 的作者自验")
+    staff.employee(b, {"actor": "carol", "id": review["id"], "text": "通过", "verdict": "pass"})
+    check(work["status"] == "accepted", "换主 AI：原交叉复核人仍可完成验收")
+
+    # ---- 复核人离队且主 AI 也不能复核 branch：转人工并写明可行动原因
+    base = root / "review-branch-gone"
+    base.mkdir()
+    b = staff.create("p18", base)
+    staff.employee(b, {"action": "join", "actor": "alice", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "执行",
+                       "capabilities": ["read", "run", "write"]})
+    staff.employee(b, {"action": "join", "actor": "carol", "text": "复核",
+                       "capabilities": ["read", "run"]})
+    staff.manager(b, "plan", {"text": "分支交付离队"})
+    plan = last_pending(b, "plan")
+    check(raises(lambda: staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "x",
+                                            "assignments": {"bob": {
+                                                "job": "改代码", "criteria": ["有分支"],
+                                                "deliverable": "branch"}}}),
+                 "复核人 alice 尚未声明能力"),
+          "branch 复核：主 AI 未声明 read/run 时不能默认当 branch 复核人")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": {
+                           "job": "改代码", "criteria": ["有分支"],
+                           "deliverable": "branch", "reviewer": "carol"}}})
+    wb = last_pending(b, "work")
+    staff.manager(b, "remove", {"actor": "carol", "text": "离队"})
+    staff.employee(b, {"actor": "bob", "id": wb["id"],
+                       "text": "分支 staff/y，基准 abc，commit 1234，测试通过"})
+    check(wb["status"] == "decision" and "没有可用的非作者复核人" in wb.get("reason", ""),
+          "复核人离队：主 AI 也不能复核 branch 时 work 转人工裁决并写明原因")
+
+
+def engine_results_checks(root):
+    """A 段补充：验收通过后的正式成果归档、清单与对外稳定读取。"""
+    import evidence
+
+    base = root / "results"
+    base.mkdir()
+    b = staff.create("p19", base)
+    room = staff.room(b)
+    for name, caps in (("alice", {"read": True, "run": True, "write": True}),
+                       ("bob", {"read": False, "run": False, "write": False}),
+                       ("carol", {"read": False, "run": False, "write": False})):
+        staff.employee(b, {"action": "join", "actor": name, "text": "成员", "capabilities": caps})
+
+    # 1) 文件交付：验收通过 → results/<日期-作者-工单>/ 原样快照 + results/<名称>.json 清单
+    staff.manager(b, "plan", {"text": "交付文件"})
+    plan = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan["id"], "text": "分工",
+                       "assignments": {"bob": {
+                           "job": "写报告", "criteria": ["有结论"], "deliverable": "files"}}})
+    work = last_pending(b, "work")
+    joiner.deliver(room, work["id"], {"report.md": "报告正文", "notes/readme.txt": "附注"})
+    staff.employee(b, {"actor": "bob", "id": work["id"], "text": "文件已交"})
+    review = next(t for t in b["tickets"] if t["kind"] == "review" and t["parent"] == work["id"])
+    staff.employee(b, {"actor": "alice", "id": review["id"], "text": "通过", "verdict": "pass"})
+    release = work.get("release", "")
+    snapshot = room / "results" / release
+    manifest_path = room / "results" / (release + ".json")
+    manifest = rt.read(manifest_path) if manifest_path.is_file() else {}
+    digest = hashlib.sha256("报告正文".encode("utf8")).hexdigest()
+    by_name = {item["name"]: item for item in manifest.get("files", [])}
+    check(work["status"] == "accepted"
+          and re.fullmatch(r"\d{4}-\d{2}-\d{2}-bob-[0-9a-f]{32}", release) is not None,
+          "成果：验收通过后生成 results/<日期-作者-工单> 名称并写入 work.release")
+    check((snapshot / "report.md").is_file() and (snapshot / "notes" / "readme.txt").is_file()
+          and (snapshot / "report.md").read_text("utf8") == "报告正文",
+          "成果：文件交付原样快照到 results/<名称>/（保留相对目录）")
+    check(manifest.get("release") == release and manifest.get("id") == work["id"]
+          and manifest.get("actor") == "bob" and manifest.get("author") == "bob"
+          and manifest.get("acceptedAt") and manifest.get("reviewer") == "alice"
+          and manifest.get("delivery") == "files"
+          and by_name.get("report.md", {}).get("sha256") == digest
+          and by_name["report.md"]["size"] == len("报告正文".encode("utf8"))
+          and by_name["notes/readme.txt"]["ok"] is True,
+          "成果：results/<名称>.json 清单记录文件名、大小、sha256、作者、时间与验收人")
+    check([p.name for p in snapshot.iterdir()] == ["notes", "report.md"],
+          "成果：清单落在快照目录之外，不污染交付文件清单")
+    entry = next((e for e in staff.results(b) if e["id"] == work["id"]), None)
+    check(entry is not None and entry["name"] == release and entry["release"] == release
+          and entry["ticket"] == work["id"] and entry["ticket_short"] == work["id"][:8]
+          and entry["actor"] == "bob" and entry["author"] == "bob"
+          and entry["accepted_at"] == manifest["acceptedAt"]
+          and entry["path"] == "results/" + release and entry["dir"] == "results/" + release
+          and entry["manifest"] == "results/" + release + ".json"
+          and entry["delivery"] == "files" and entry["archived"] is True
+          and entry["hasFiles"] is True
+          and [f["name"] for f in entry["files"]] == ["notes/readme.txt", "report.md"]
+          and all(f["bytes"] == f["size"] for f in entry["files"])
+          and entry["files"][1]["sha256"] == digest,
+          "成果：state.results 条目字段齐全并与磁盘清单一致（name/ticket/accepted_at/path/files.bytes）")
+    check(evidence.verified(room, work)["report.md"] == "报告正文",
+          "成果：归档后 evidence.verified 仍按清单核对原文件")
+
+    # 2) 文本交付：不改 output，验收后自动落 results/<名称>/delivery.md，并进统一结构
+    staff.manager(b, "plan", {"text": "交付文本"})
+    plan_t = last_pending(b, "plan")
+    staff.employee(b, {"actor": "alice", "id": plan_t["id"], "text": "分工",
+                       "assignments": {"carol": {"job": "写结论", "criteria": ["有结论"]}}})
+    work_t = last_pending(b, "work")
+    staff.employee(b, {"actor": "carol", "id": work_t["id"], "text": "纯文本结论：可行"})
+    review_t = next(t for t in b["tickets"] if t["kind"] == "review" and t["parent"] == work_t["id"])
+    staff.employee(b, {"actor": "alice", "id": review_t["id"], "text": "通过", "verdict": "pass"})
+    rel_t = work_t.get("release", "")
+    text_digest = hashlib.sha256("纯文本结论：可行".encode("utf8")).hexdigest()
+    check(bool(rel_t) and not (room / "output" / work_t["id"]).exists()
+          and (room / "results" / rel_t / "delivery.md").is_file()
+          and (room / "results" / rel_t / "delivery.md").read_text("utf8") == "纯文本结论：可行"
+          and work_t.get("artifacts", {}).get("delivery.md", {}).get("sha256") == text_digest,
+          "成果：纯文本交付不改 output，验收后自动落 results/<名称>/delivery.md 并计入 artifacts")
+    manifest_t = rt.read(room / "results" / (rel_t + ".json"))
+    check(manifest_t.get("delivery") == "text" and manifest_t.get("reply") == "纯文本结论：可行"
+          and manifest_t["files"][0]["name"] == "delivery.md"
+          and manifest_t["files"][0]["sha256"] == text_digest
+          and manifest_t["files"][0]["size"] == len("纯文本结论：可行".encode("utf8")),
+          "成果：文本成果清单记 delivery=text 与 delivery.md 校验和")
+    entry_t = next(e for e in staff.results(b) if e["id"] == work_t["id"])
+    check(entry_t["delivery"] == "text" and entry_t["text"] == "纯文本结论：可行"
+          and entry_t["files"][0]["name"] == "delivery.md"
+          and entry_t["hasFiles"] is True and entry_t["archived"] is True,
+          "成果：state.results 对文本交付也给统一结构（text + files）")
+    check(evidence.verified(room, work_t)["delivery.md"] == "纯文本结论：可行",
+          "成果：文本成果归档后可稳定读取")
+    check(len(staff.results(b)) >= 2
+          and staff.results(b)[0]["id"] in (work["id"], work_t["id"]),
+          "成果：results 按验收先后列出（最新在前），空结果也不省略字段")
+
+    # 3) 旧看板兼容：无 results 目录、无 release/artifacts 的旧 accepted work 可按需补归档
+    legacy_root = root / "results-legacy"
+    legacy_root.mkdir()
+    b2 = staff.create("p20", legacy_root)
+    room2 = staff.room(b2)
+    staff.employee(b2, {"action": "join", "actor": "alice", "text": "主 AI"})
+    (room2 / "results").rmdir()  # 旧房间没有 results 目录
+    old = dict(id="a" * 32, actor="alice", kind="work", text="旧文本成果", status="accepted",
+               at="2026-12-17T10:00:00+08:00", updated="2026-12-17T10:00:00+08:00",
+               reply="旧文本结论", task="")
+    b2["tickets"].append(old)
+    listed = staff.results(b2)
+    check(len(listed) == 1 and listed[0]["release"] == "" and listed[0]["archived"] is False
+          and listed[0]["text"] == "旧文本结论" and listed[0]["files"] == []
+          and listed[0]["delivery"] == "none",
+          "成果：旧 accepted work（无 release）仍出现在列表，字段安全缺省且不因缺 results 目录报错")
+    state = legacy_root / "state.json"
+    rt.write(state, b2)
+    staff.sync(state, rt.read(state), lambda kind, body: {"ok": True})
+    after = rt.read(state)
+    old_t = next(t for t in after["tickets"] if t["id"] == "a" * 32)
+    rel_old = old_t.get("release", "")
+    check(bool(rel_old) and (room2 / "results" / rel_old / "delivery.md").is_file()
+          and (room2 / "results" / rel_old / "delivery.md").read_text("utf8") == "旧文本结论"
+          and (room2 / "results" / (rel_old + ".json")).is_file(),
+          "成果：sync 为旧 accepted work 按需补归档（results 目录按需创建），文本落 delivery.md")
+    after["tickets"].append(dict(
+        id="e" * 32, actor="alice", kind="work", text="空成果", status="accepted",
+        at="2026-12-17T10:05:00+08:00", updated="2026-12-17T10:05:00+08:00", task=""))
+    rt.write(state, after)
+    staff.sync(state, rt.read(state), lambda kind, body: {"ok": True})
+    after = rt.read(state)
+    empty_t = next(t for t in after["tickets"] if t["id"] == "e" * 32)
+    rel_empty = empty_t.get("release", "")
+    m_empty = room2 / "results" / (rel_empty + ".json")
+    check(bool(rel_empty) and m_empty.is_file() and rt.read(m_empty).get("files") == []
+          and rt.read(m_empty).get("delivery") == "none"
+          and next(e for e in staff.results(after) if e["id"] == "e" * 32)["archived"] is True,
+          "成果：无文件无文字的空结果也成功归档并写空清单，不报错")
+
+
+def engine_compat_checks(root):
+    """兼容：真实 12-17 看板副本在临时目录加载——旧字段不读坏、可补归档、可列成果。"""
+    real = REPO / ".task-center" / "employees" / "board.json"
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        dest = Path(tmp) / "root"
+        room = dest / ".task-center" / "employees"
+        if real.is_file():
+            shutil.copytree(real.parent, room,
+                            ignore=shutil.ignore_patterns("__pycache__", "inbox"))
+            source = "真实 12-17 看板副本"
+        else:
+            staff.create("legacy", dest)
+            legacy = dict(project_id="legacy", people={"oldlead": "旧主 AI", "oldauthor": "旧作者"},
+                          lead="oldlead", events=[], paused=False,
+                          tickets=[
+                              dict(id="a" * 32, actor="oldauthor", kind="work", text="旧文本成果",
+                                   status="accepted", at="2026-12-17T10:00:00+08:00",
+                                   updated="2026-12-17T10:00:00+08:00", reply="旧文本结论", task=""),
+                              dict(id="b" * 32, actor="oldlead", kind="review", parent="a" * 32,
+                                   text="旧文本成果", status="done", verdict="pass",
+                                   at="2026-12-17T10:01:00+08:00",
+                                   updated="2026-12-17T10:01:00+08:00", reply="通过", task="")],
+                          desks={}, probes={})
+            rt.write(room / "board.json", legacy)
+            source = "等价旧结构兜底"
+        b = rt.read(room / "board.json")
+        b["root"] = str(dest)
+        state = dest / "state.json"
+        rt.write(state, b)
+        calls = []
+
+        def api(kind, body):
+            calls.append((kind, body))
+            return {"ok": True}
+
+        staff.sync(state, rt.read(state), api)
+        after = rt.read(state)
+        accepted = [t for t in after["tickets"]
+                    if t.get("kind") == "work" and t.get("status") == "accepted"]
+        check(bool(accepted) and all(t.get("release") for t in accepted),
+              "兼容：%s（%d 条 accepted work）经 sync 后全部补归档 release，旧看板可读"
+              % (source, len(accepted)))
+        listed = staff.results(after)
+        check(len(listed) == len(accepted)
+              and all(r["id"] and r["name"] == r["release"] and isinstance(r["files"], list)
+                      and r["accepted_at"] and r["delivery"] in ("files", "text", "branch", "none")
+                      for r in listed),
+              "兼容：旧看板可列出 results（release/author/accepted_at/files/delivery 齐全，不读坏）")
+        check(any(r["delivery"] == "text" and (room / "results" / r["name"] / "delivery.md").is_file()
+                  and (room / "results" / (r["name"] + ".json")).is_file() for r in listed),
+              "兼容：旧文本交付补归档出 results/<名称>/delivery.md 与清单")
+        reviews = [t for t in after["tickets"]
+                   if t.get("kind") == "review" and t.get("status") == "done"]
+        ctx = joiner.employee_context(room, after, reviews[-1])
+        check(ctx.get("work", {}).get("id") == reviews[-1].get("parent")
+              and isinstance(ctx.get("capabilities"), dict)
+              and len(ctx["capabilities"]) == len(after["people"]),
+              "兼容：旧 review 待办仍能构造复核上下文（新增 work/capabilities 字段不崩）")
+
+
 # ---------------------------------------------------------------- A 段：记忆上下文（T2）
 import memory_ctx  # noqa: E402
 
@@ -1393,6 +1988,31 @@ def e2e_checks():
         out = room / "output" / work["id"]
         check((out / "result.md").is_file() and "第 2 次成果" in (out / "result.md").read_text("utf-8"),
               "派工：终端交付的文件按待办编号落进 output/")
+        state = staff_state()
+        done = next(t for t in state["tickets"] if t["id"] == work["id"])
+        result = next((r for r in state.get("results", []) if r["id"] == work["id"]), None)
+        manifest = room / "results" / (done["release"] + ".json") if done.get("release") else None
+        raw = (out / "result.md").read_bytes()
+        check(isinstance(state.get("results"), list) and result is not None
+              and result["release"] == done["release"]
+              and result["ticket"] == work["id"] and result["actor"] == work["actor"]
+              and result["path"] == "results/" + done["release"]
+              and result["delivery"] == "files"
+              and result["files"][0]["name"] == "result.md"
+              and result["files"][0]["sha256"] == hashlib.sha256(raw).hexdigest()
+              and result["files"][0]["bytes"] == len(raw)
+              and manifest is not None and manifest.is_file(),
+              "成果：真实值守交付验收后落 results/<名称>/ 与清单，/staff/state 顶层 results 可读")
+        dl = front.call("/staff/download", {"project_id": pid, "id": work["id"], "name": "result.md"})
+        check(dl.get("text", "").startswith("第 2 次成果"),
+              "成果：/staff/download 从正式成果快照稳定读取文件")
+        review_done = next((t for t in state["tickets"] if t["kind"] == "review"
+                            and t["parent"] == work["id"]), None)
+        check(review_done is not None and review_done["author"] == work["actor"]
+              and review_done["artifacts"].get("result.md", {}).get("sha256")
+              == hashlib.sha256(raw).hexdigest()
+              and review_done["delivery"] == "交付文件",
+              "复核：真实验收单带作者、交付说明与文件清单快照")
         entry = next((e for e in front.call("/api/v2/report", {})["entries"]
                       if "子任务验收通过" in e.get("summary", "")), None)
         check(entry is not None and entry["task_id"] == tid, "回写：验收通过写进了任务日志")
@@ -1421,6 +2041,27 @@ def e2e_checks():
                                        and "纯文本交付" in t["text"]), None), 120, "纯文本工作")
         check(not (room / "output" / text_work["id"]).exists(),
               "派工：只交文本不交文件的活也能走完验收")
+        state = staff_state()
+        text_row = next(t for t in state["tickets"] if t["id"] == text_work["id"])
+        text_result = next((r for r in state.get("results", []) if r["id"] == text_work["id"]), None)
+        check(text_result is not None and text_result["release"] == text_row.get("release")
+              and text_result["delivery"] == "text"
+              and text_result["files"] and text_result["files"][0]["name"] == "delivery.md"
+              and (room / "results" / text_row["release"] / "delivery.md").is_file()
+              and "文本成果" in (room / "results" / text_row["release"] / "delivery.md").read_text("utf8")
+              and not (room / "output" / text_work["id"]).exists(),
+              "成果：纯文本交付不改 output，验收后自动落 results/<名称>/delivery.md 并进 state.results")
+        dl = front.call("/staff/download", {"project_id": pid, "id": text_work["id"],
+                                            "name": "delivery.md"})
+        check("文本成果" in dl.get("text", ""),
+              "成果：纯文本交付也可通过 /staff/download 稳定读取")
+        invalid = front.call("/staff/folder", {"project_id": pid, "release": "../outside"})
+        check(invalid.get("error") == "成果目录无效",
+              "成果：/staff/folder 的 release 非法时明确报错，不越界打开目录")
+        missing = front.call("/staff/folder", {"project_id": pid,
+                                               "release": "2026-12-17-nobody-" + "0" * 32})
+        check(missing.get("error") == "该成果没有可打开的文件目录",
+              "成果：/staff/folder 指向空/不存在的成果时明确报错，不静默建目录")
 
         front.call("/staff/plan", {"project_id": pid, "text": "做丙功能，升级处理"})
         work = wait(lambda: next((t for t in staff_state()["tickets"] if t["kind"] == "work"
@@ -1431,6 +2072,11 @@ def e2e_checks():
         work = next(t for t in staff_state()["tickets"] if t["id"] == work["id"])
         check(work["status"] == "accepted" and work.get("decision") == "人工采纳样例",
               "裁决：发起人可以采纳或终止，理由留档")
+        state = staff_state()
+        resolved = next(t for t in state["tickets"] if t["id"] == work["id"])
+        check(bool(resolved.get("release"))
+              and any(r["id"] == work["id"] for r in state["results"]),
+              "成果：人工裁决采纳同样归档正式成果并进 results")
 
         front.call("/staff/toggle", {"project_id": pid})
         check(staff_state()["paused"] is True, "值守：发起人可以暂停整个团队")

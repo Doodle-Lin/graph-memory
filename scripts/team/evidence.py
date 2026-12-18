@@ -126,5 +126,8 @@ def verified(room, work):
         require(re.fullmatch(r"[0-9-]{10}-[\w-]+-[0-9a-f]{32}",work["release"]), "成果目录无效")
         base = child(child(room,"results"), work["release"])
     files, reports = inspect(room, work["id"], base=base)
-    require(reports and reports == work.get("artifacts"), "交付物缺失或已被修改，请重新交付")
+    # 文本交付归档后 artifacts 含 delivery.md；空结果（无文件也无文字）允许为空清单。
+    # 有文件清单时仍严格要求逐项 sha256 与归档/交付时一致，防止事后替换。
+    expected = work.get("artifacts") or {}
+    require(reports == expected, "交付物缺失或已被修改，请重新交付")
     return files

@@ -20,6 +20,15 @@ LIMIT = 3
 DEFAULT_REASON = "成员已离职"
 LEAD_LEFT = "原验收人离职"
 LEAD_LEFT_WORK = "原验收人离职，请人工裁决"
+# 成员入职/续岗时声明自己能做什么；未声明按未知处理，不替成员假定能力。
+CAPS = ("read", "run", "write")
+CAP_LABELS = {"read": "读取项目文件", "run": "运行命令", "write": "修改代码"}
+DELIVERABLES = ("text", "files", "branch")
+# 交付形式隐含所需能力：分支交付必须能读源码、跑命令、改代码。
+DELIVERY_REQUIRES = {"": (), "text": (), "files": (), "branch": ("read", "run", "write")}
+# 复核所需能力：files/text 的实际内容会随复核上下文内联给复核人，谁都能复核；
+# branch 的代码在隔离 worktree 里，复核人必须能读源码并跑测试。
+REVIEW_REQUIRES = {"": (), "text": (), "files": (), "branch": ("read", "run")}
 # 本机可被 join.py 驱动的非交互命令。只检测、不执行；一键值守也只允许这些白名单。
 TOOLS = (
     dict(id="dsh", label="DSH", argv=["dsh", "--profile", "headless", "-"],
@@ -96,7 +105,7 @@ def room(b):
 def create(project, root):
     require(root.is_dir(), "请先绑定可用的项目文件夹")
     b = dict(root=str(root.resolve()), project_id=project, people={}, lead="",
-             tickets=[], events=[], receipts={}, logged=[], paused=False)
+             tickets=[], events=[], receipts={}, logged=[], paused=False, capabilities={})
     base = room(b)
     base.mkdir(parents=True, exist_ok=False)
     for name in ("inbox", "receipts", "presence", "output", "members", "former", "results", "inputs"):
@@ -107,6 +116,11 @@ def create(project, root):
 
 def public(b):
     return {k:v for k,v in b.items() if k not in ("root","receipts","logged","_filed","_watch")}
+
+
+def results(b):
+    """对外稳定的正式成果列表（最新验收在前）；空结果返回 []，旧看板缺字段不报错。"""
+    return office.results(room(b),b)
 
 
 def event(b, actor, text, tid=""):
@@ -149,6 +163,45 @@ def optional_text(value, limit=200):
         return ""
     require(isinstance(value, str), "请提交 1 至 12000 字的正文")
     return value.strip()[:limit]
+
+
+def parse_capabilities(value):
+    """把入职/续岗声明的能力归一为 {read,run,write} 布尔表；缺省返回 None。"""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        require(all(k in CAPS for k in value), "capabilities 只支持 read（读文件）、run（跑命令）、write（改代码）")
+        require(all(type(v) is bool for v in value.values()),
+                "capabilities 的每项需要 true 或 false，例如 {\"read\":true,\"run\":false,\"write\":false}")
+        return {key: bool(value.get(key, False)) for key in CAPS}
+    if isinstance(value, list):
+        require(all(isinstance(item, str) for item in value), "capabilities 需要字符串列表")
+        require(all(item in CAPS for item in value),
+                "capabilities 只支持 read（读文件）、run（跑命令）、write（改代码）")
+        return {key: key in value for key in CAPS}
+    raise ValueError("capabilities 需要 {\"read\":true,\"run\":false,\"write\":false} 或 [\"read\",\"run\",\"write\"]")
+
+
+def capability_label(caps):
+    return "、".join(CAP_LABELS[key] for key in CAPS if key in caps)
+
+
+def capabilities_of(b, name):
+    value = b.get("capabilities", {}).get(name)
+    return {key: bool(value.get(key)) for key in CAPS} if isinstance(value, dict) else None
+
+
+def capable_members(b, need):
+    found = []
+    for member in b["people"]:
+        caps = capabilities_of(b, member)
+        if caps is not None and all(caps[key] for key in need):
+            found.append(member)
+    return found
+
+
+def review_need(deliverable):
+    return REVIEW_REQUIRES.get(deliverable or "", ())
 
 
 def discussion_groups(b):
@@ -220,7 +273,10 @@ def offboard(b, actor, reason="", by_owner=True):
                     work.update(status="decision",reason=LEAD_LEFT_WORK,updated=clock())
                 else:
                     t["actor"]=new_lead
+                    t["reviewer"]=new_lead
                     t["updated"]=clock()
+                    if work is not None:
+                        work["reviewer"]=new_lead
     # 成果作者离队：挂在主 AI 手里的待验收不能再退给已离队的人返工。
     # 停止验收并让成果转人工，和主 AI 离队时的自验冲突共用同一出口。
     for t in b["tickets"]:
@@ -229,6 +285,21 @@ def offboard(b, actor, reason="", by_owner=True):
             if work is not None and work["actor"]==actor:
                 t.update(status="stopped",reason=LEAD_LEFT,updated=clock())
                 work.update(status="decision",reason=LEAD_LEFT_WORK,updated=clock())
+    # 交叉复核人离队：pending 验收交回主 AI；主 AI 恰是作者时不能自验，转人工裁决。
+    lead=b.get("lead") or ""
+    for t in b["tickets"]:
+        if t["actor"]==actor and t["status"] in ("pending","blocked") and t["kind"]=="review":
+            work=next((x for x in b["tickets"] if x["id"]==t["parent"]),None)
+            if lead and lead in b["people"] and (work is None or work["actor"]!=lead):
+                t["actor"]=lead
+                t["reviewer"]=lead
+                t["updated"]=clock()
+                if work is not None:
+                    work["reviewer"]=lead
+            else:
+                t.update(status="stopped",reason=LEAD_LEFT,updated=clock())
+                if work is not None:
+                    work.update(status="decision",reason=LEAD_LEFT_WORK,updated=clock())
     # 其余 pending 待办（含无接手人时主 AI 名下的全部）一律停止，历史保留。
     for t in b["tickets"]:
         if t["actor"]==actor and t["status"] in ("pending","blocked"):
@@ -246,6 +317,7 @@ def offboard(b, actor, reason="", by_owner=True):
     except (OSError,ValueError):
         pass
     b.get("probes",{}).pop(actor,None)
+    b.get("capabilities",{}).pop(actor,None)
     office.retire(room(b),b,actor)
     del b["people"][actor]
     # 留痕：写清移出/离职原因与旧、新主 AI，便于看板回溯。
@@ -263,7 +335,14 @@ def transfer(b,t,target,reason,automatic=False):
     uid=enqueue(b,target,"work",t["text"],group=t["group"],task=t["task"],
                 parent=t["id"],attempt=t["attempt"])
     # 旧看板的工单可能没有 criteria 键：转交不能因此崩溃，空标准照样随行。
-    ticket(b,uid).update(handoff=t["actor"],criteria=list(t.get("criteria",[])))
+    new=ticket(b,uid)
+    new.update(handoff=t["actor"],criteria=list(t.get("criteria",[])))
+    for key in ("deliverable","requires","assignedBy","goal"):
+        if key in t:
+            new[key]=copy.deepcopy(t[key])
+    # 复核人随单转交；若新作者恰好是原复核人，则清空让主 AI 复核，避免自验。
+    reviewer=t.get("reviewer","")
+    new["reviewer"]=reviewer if reviewer and reviewer!=target else ""
     t.update(status="stopped",reason=reason[:200]+" · 已转交 "+target,updated=clock())
     event(b,OWNER,("自动转交" if automatic else "人工转交")+" · "+t["actor"]+" → "+target,uid)
 
@@ -272,10 +351,17 @@ def manager(b, action, msg):
     actor=msg.get("actor")
     if action=="lead":
         require(actor in b["people"],"员工不存在")
+        old_lead=b.get("lead","")
         for t in b["tickets"]:
             if t["status"] in ("pending","blocked") and t["kind"] in ("plan","review","summary"):
-                require(t["kind"]!="review" or ticket(b,t["parent"])["actor"]!=actor,
-                        "该成员的成果正在验收，不能由本人验收")
+                if t["kind"]=="review":
+                    # 非主 AI 指派的交叉复核保持原复核人，不因换主 AI 改派。
+                    if t["actor"]!=old_lead and t.get("reviewer") and t.get("reviewer")!=old_lead:
+                        continue
+                    work=ticket(b,t["parent"])
+                    require(work["actor"]!=actor,"该成员的成果正在验收，不能由本人验收")
+                    work["reviewer"]=actor
+                    t["reviewer"]=actor
                 t["actor"]=actor
                 t["updated"]=clock()
         b["lead"]=actor
@@ -305,7 +391,8 @@ def manager(b, action, msg):
         t=ticket(b,msg["id"])
         require(t["status"]=="decision","此任务已处理")
         decision=clean(msg.get("text"))
-        if msg["accept"] is True and t.get("managed"):
+        if msg["accept"] is True and t.get("kind")=="work":
+            # 人工采纳同样归档正式成果；空结果也写清单，不因缺文件/缺文字报错。
             office.release(room(b),t)
         t["status"]="accepted" if msg["accept"] is True else "stopped"
         t["decision"]=decision
@@ -368,10 +455,31 @@ def employee(b,msg):
         require(name in b["people"],"尚未加入团队")
         offboard(b,name,optional_text(msg.get("text")),by_owner=False)
         return
+    if msg.get("action")=="capability":
+        # 续岗声明能力：不改化名、不新建工作区，只更新能力与（可选的）专长简介。
+        require(name in b["people"],"尚未加入团队")
+        caps=parse_capabilities(msg.get("capabilities"))
+        require(caps is not None,"请提供 capabilities（read/run/write）")
+        b.setdefault("capabilities",{})[name]=dict(caps,at=clock())
+        role=msg.get("text")
+        if role is not None and not (isinstance(role,str) and not role.strip()):
+            require(isinstance(role,str),"请提交 1 至 12000 字的正文")
+            b["people"][name]=role.strip()[:160]
+        event(b,name,"续岗声明能力 · "+capability_label(caps))
+        return
     text=clean(msg.get("text"))
     if msg.get("action")=="join":
+        caps=parse_capabilities(msg.get("capabilities"))
+        if name in b["people"] and caps is not None:
+            # 同名续岗声明：老看板里的成员没有能力字段，可随时补声明，不重开工作区。
+            b["people"][name]=text[:160]
+            b.setdefault("capabilities",{})[name]=dict(caps,at=clock())
+            event(b,name,"续岗声明能力 · "+capability_label(caps))
+            return
         require(name.casefold() not in {n.casefold() for n in b["people"]},"化名已被使用")
         b["people"][name]=text[:160]
+        if caps is not None:
+            b.setdefault("capabilities",{})[name]=dict(caps,at=clock())
         office.enroll(room(b),b,name)
         first_lead=not b["lead"]
         if not b["lead"]:
@@ -409,8 +517,12 @@ def employee(b,msg):
         return
     # 先把全部校验做完再落笔：任何一条不满足，看板都保持原样（sync 的副本兜底之外，
     # 引擎自身也必须是原子的，否则直调方会拿到半份状态）。
-    if kind in ("plan","summary","review"):
+    if kind in ("plan","summary"):
         require(name==b["lead"],"仅主 AI 可以处理")
+    if kind=="review":
+        # 复核单只认主 AI 或工单指派的复核人（actor 已按待办归属校验过）。
+        require(name==b["lead"] or name==t.get("reviewer") or not t.get("reviewer"),
+                "仅主 AI 或工单指定的复核人可以验收")
     raw=msg.get("assignments")
     # 分诊：普通 plan 不带分工、不开讨论时，视为主 AI 直接作答收单——
     # 一句话能答的目标不该被迫拆成工单。受控目标（managed）必须拆解，不受此豁免。
@@ -424,8 +536,11 @@ def employee(b,msg):
         for who,job in assignments.items():
             require(who!=name,"主 AI 不能自派自验")
             require(isinstance(who,str) and who in b["people"],"请选择已加入的员工")
-            # 分工值归一为 (job, criteria)：dict 带验收标准，str 是旧格式视为无标准。
-            # criteria 逐条非空、单条不超过 500 字、最多 10 条，超限就拒绝并给可操作提示。
+            # 分工值归一为对象：dict 可带验收标准、交付形式、能力要求与复核人；
+            # 字符串是旧格式，视为只有工作、无标准、无能力要求，完整兼容旧看板与旧客户端。
+            deliverable=""
+            requires=[]
+            reviewer=""
             if isinstance(job,dict):
                 require(isinstance(job.get("job"),str) and job["job"].strip(),
                         'assignments 的 job 需要非空字符串（值格式：{"job":"...","criteria":["..."]}）')
@@ -437,12 +552,92 @@ def employee(b,msg):
                         "criteria 单条不超过 500 字，请拆成多条验收标准")
                 criteria=[c.strip() for c in (clean(c) for c in criteria_raw)]
                 require(len(criteria)<=10,"criteria 最多 10 条，请合并同类验收标准")
+                deliverable=job.get("deliverable","")
+                require(deliverable in ("", *DELIVERABLES),
+                        'deliverable 只能是 "text"、"files" 或 "branch"（缺省按工单类型）')
+                requires_raw=job.get("requires",[])
+                require(isinstance(requires_raw,list) and all(isinstance(c,str) for c in requires_raw),
+                        'requires 需要字符串列表，如 ["read","run"]')
+                require(all(c in CAPS for c in requires_raw),
+                        "requires 只支持 read（读文件）、run（跑命令）、write（改代码）")
+                requires=[c for i,c in enumerate(requires_raw) if c not in requires_raw[:i]]
+                reviewer=job.get("reviewer","")
+                if reviewer:
+                    require(isinstance(reviewer,str) and reviewer in b["people"],
+                            "reviewer 请选择已加入的员工")
+                    require(reviewer!=who,"复核人不能是作者，请指定其他成员")
             else:
                 require(isinstance(job,str),'assignments 的值需要字符串或 {"job","criteria"} 对象')
                 criteria=[]
-            norm[who]=(clean(job if isinstance(job,str) else job["job"]),criteria)
+            require(not (t.get("managed") and deliverable=="text"),
+                    "受控目标必须交付文件，deliverable 不支持 text；请改用 files 或 branch")
+            # 能力校验：显式 requires 与交付形式隐含能力合并；未声明按未知处理，
+            # 给出可行动的改派/附资料/改纯文本提示，而不是等到成员回「无法完成」。
+            need=[]
+            for cap in (*requires,*DELIVERY_REQUIRES[deliverable]):
+                if cap not in need:
+                    need.append(cap)
+            if need:
+                declared=capabilities_of(b,who)
+                capable="、".join(capable_members(b,need)) or "已声明能力的成员"
+                if declared is None:
+                    raise ValueError(
+                        f"员工 {who} 尚未声明能力（{capability_label(need)}）：请让成员续岗声明 capabilities"
+                        f"（action=join 同名或 action=capability），或把资料附进 inputs，或改派给{capable}")
+                missing=[c for c in need if not declared.get(c)]
+                if missing:
+                    raise ValueError(
+                        f"员工 {who} 不能{capability_label(missing)}，无法承担该工单：请改派给{capable}，"
+                        "或把资料附进 inputs 后改派，或改用纯文本交付")
+            norm[who]=dict(job=clean(job if isinstance(job,str) else job["job"]),criteria=criteria,
+                           deliverable=deliverable,requires=requires,reviewer=reviewer)
+        if kind=="plan" and t.get("managed") and len(norm)>=2:
+            # 多人受控目标不能一句话直接拆活：先讨论（opinion→summary），再在汇总里派工。
+            require(False,"受控目标多人分工前请先讨论：把 discuss 设为 true 让全员先给意见，"
+                          "再由 summary 派工；或只派一人")
         if t.get("managed"):
-            require(norm and all(c for _,c in norm.values()),"请为每位执行人列出验收标准")
+            require(norm and all(a["criteria"] for a in norm.values()),"请为每位执行人列出验收标准")
+        structured=all(a["criteria"] for a in norm.values())
+        if len(norm)>=2 and (t.get("managed") or structured):
+            # 多人分工默认由执行人交叉复核（复核人不是作者），显式 reviewer 优先：
+            # 受控目标必走；普通派工只要每项都写了验收标准（结构化分工）也自动交叉复核。
+            workers=list(norm)
+            for index,who in enumerate(workers):
+                if not norm[who]["reviewer"]:
+                    need=review_need(norm[who]["deliverable"])
+                    preferred=[x for x in workers if x!=who and x!=name]
+                    if need:
+                        preferred=[x for x in preferred
+                                   if all((capabilities_of(b,x) or {}).get(c) for c in need)]
+                    norm[who]["reviewer"]=(preferred[0] if preferred else "")
+        # 未指定 reviewer 且不属于交叉复核的工单，由主 AI（派工人）复核并提前落到分工里，
+        # 界面从 plan.assignments / work.reviewer 就能看到谁复核，不必等提交后再补。
+        for who,a in norm.items():
+            if not a["reviewer"]:
+                a["reviewer"]=name
+        # branch 交付复核人能力校验：显式 reviewer、自动复核人与默认主 AI 一视同仁；
+        # 不满足时在派工就拒绝并给出「改派 reviewer / 改用 files」的可行动提示。
+        for who,a in norm.items():
+            if a["deliverable"]!="branch":
+                continue
+            need=review_need("branch")
+            reviewer=a["reviewer"] or b["lead"]
+            if not reviewer or reviewer not in b["people"]:
+                raise ValueError("branch 交付需要指定在团队的复核人：请在 assignments 里写 reviewer，或改用 files 交付")
+            require(reviewer!=who,"复核人不能是作者，请指定其他成员")
+            caps=capabilities_of(b,reviewer)
+            capable="、".join(capable_members(b,need)) or "已声明能力的成员"
+            if caps is None:
+                raise ValueError(
+                    f"复核人 {reviewer} 尚未声明能力（{capability_label(need)}），无法复核 branch 交付："
+                    f"请指定能读源码跑测试的 reviewer（{capable}），或改用 files 交付")
+            missing=[c for c in need if not caps.get(c)]
+            if missing:
+                raise ValueError(
+                    f"复核人 {reviewer} 不能{capability_label(missing)}，无法复核 branch 交付："
+                    f"请改派 reviewer（{capable}），或改用 files 交付")
+            if not a["reviewer"]:
+                a["reviewer"]=reviewer
         assignments=norm
     if kind=="work" and t.get("managed"):
         evidence.inputs(room(b),t)
@@ -451,20 +646,37 @@ def employee(b,msg):
         if t.get("proactive"):
             require("inspection.md" in reports,"请附上 inspection.md 巡检报告")
         t["artifacts"]=reports
+    if kind=="work" and not t.get("managed"):
+        # 非受控工单：文件落在 output/<待办>/ 时同样记录交付清单，复核与归档才看得见真实文件；
+        # 只回文本的工单没有文件清单，按文本交付走。
+        _files,reports=evidence.inspect(room(b),t["id"])
+        if reports:
+            t["artifacts"]=reports
+        if t.get("deliverable")=="files" and not reports:
+            raise ValueError("该工单要求文件交付（deliverable=files）：请在回复里用 files 提交，"
+                             "或把文件写入 output/<待办编号>/，或由主 AI 把 deliverable 改为 text")
+        if t.get("deliverable")=="branch" and not re.search(r"分支|branch",text,re.I):
+            raise ValueError("branch 交付需在 text 写清分支名、基准提交、commit 与测试结果")
     if kind=="review":
         require(ticket(b,t["parent"])["actor"]!=name,"不可验收自己的成果")
         require(msg.get("verdict") in ("pass","change","escalate"),"需要 pass、change 或 escalate")
-        if t.get("managed") and msg["verdict"]=="pass":
+        if msg["verdict"]=="pass":
             work=ticket(b,t["parent"])
-            evidence.inputs(room(b),work)
-            evidence.verified(room(b),work)
-            require(all(r["ok"] for r in work["artifacts"].values()),"格式检查失败，请退回修改")
-            proof=msg.get("proof")
-            require(isinstance(proof,list) and len(proof)==len(t["criteria"])
-                    and all(isinstance(x,str) and 0<len(x.strip())<=1000 for x in proof),
-                    "请按验收标准逐条给出 proof 证据")
+            if t.get("managed"):
+                evidence.inputs(room(b),work)
+                evidence.verified(room(b),work)
+                require(all(r["ok"] for r in work["artifacts"].values()),"格式检查失败，请退回修改")
+                proof=msg.get("proof")
+                require(isinstance(proof,list) and len(proof)==len(t["criteria"])
+                        and all(isinstance(x,str) and 0<len(x.strip())<=1000 for x in proof),
+                        "请按验收标准逐条给出 proof 证据")
+                t["proof"]=proof
+            elif work.get("artifacts"):
+                # 非受控文件交付：归档前再核对一次交付物未被替换
+                evidence.verified(room(b),work)
+            # 验收通过即归档正式成果：文件快照落 results/<名称>/，文本交付落 delivery.md，
+            # 空结果也写清单不报错；归档失败（如文件被替换）则整单拒绝，不产生半状态。
             office.release(room(b),work)
-            t["proof"]=proof
     if msg.get("discuss") is True and kind in ("plan","summary"):
         # 先校验人数再落笔，避免单人团队把单据置 done 后才抛错的半状态。
         require(len(b["people"])>=2,"集体讨论至少需要两位员工")
@@ -476,9 +688,21 @@ def employee(b,msg):
         # 收齐后系统照常生成下一条 summary，每轮都由主 AI 决定收敛还是再议。
         discuss(b,"再议 · "+text,t.get("task",""),parent=t["id"])
     elif kind in ("plan","summary"):
-        for who,(job,criteria) in assignments.items():
-            uid=enqueue(b,who,"work",clean(job),task=t["task"],parent=t["id"])
-            ticket(b,uid)["criteria"]=criteria
+        goal=(t.get("goal") or t.get("text") or "").strip()
+        for who,a in assignments.items():
+            uid=enqueue(b,who,"work",a["job"],task=t["task"],parent=t["id"])
+            w=ticket(b,uid)
+            w["criteria"]=a["criteria"]
+            w["deliverable"]=a["deliverable"]
+            w["requires"]=list(a["requires"])
+            w["assignedBy"]=name
+            w["goal"]=goal
+            w["reviewer"]=a["reviewer"]
+        if assignments:
+            # 分工落在 plan/summary 上，界面无需回溯父单即可展示谁做什么、交付什么、谁复核。
+            t["assignments"]={who:dict(job=a["job"],criteria=list(a["criteria"]),
+                                       deliverable=a["deliverable"],requires=list(a["requires"]),
+                                       reviewer=a["reviewer"]) for who,a in assignments.items()}
     elif kind=="opinion":
         # 意见全部回复或有人离职被停止后即可收敛；重复调用不会重复生成汇总。
         maybe_summary(b,t["group"])
@@ -486,10 +710,41 @@ def employee(b,msg):
         if name==b["lead"]:
             t.update(status="decision",reason="执行人已成为主 AI，请人工验收",updated=clock())
         else:
-            rid=enqueue(b,b["lead"],"review",t["text"],task=t["task"],parent=t["id"],
-                    group=t["group"],attempt=t["attempt"])
-            # 验收单透传该 work 的验收标准（旧状态没有 criteria 字段时为空，不报错）。
-            ticket(b,rid)["criteria"]=list(t.get("criteria",[]))
+            # 复核单真的派给指定 reviewer（受控目标多人分工默认交叉复核）；未指定才由主 AI 复核。
+            # 复核人必须仍在团队、不是作者；branch 交付还须能读源码、跑测试，否则回退主 AI，
+            # 主 AI 也不满足时转人工裁决并写明原因，绝不自验。
+            need=review_need(t.get("deliverable",""))
+
+            def can_review(candidate):
+                if candidate not in b["people"] or candidate==t["actor"]:
+                    return False
+                if not need:
+                    return True
+                caps=capabilities_of(b,candidate)
+                return caps is not None and all(caps.get(c) for c in need)
+
+            reviewer=t.get("reviewer") or ""
+            if not can_review(reviewer):
+                reviewer=b["lead"] if can_review(b["lead"]) else ""
+            if not reviewer:
+                t.update(status="decision",
+                         reason="没有可用的非作者复核人（指定复核人已离队或缺少读源码/跑测试能力），"
+                                "请人工裁决或指定 reviewer 后重试",
+                         updated=clock())
+            else:
+                t["reviewer"]=reviewer
+                rid=enqueue(b,reviewer,"review",t["text"],task=t["task"],parent=t["id"],
+                        group=t["group"],attempt=t["attempt"])
+            # 验收单透传验收标准、作者、交付说明与文件清单快照：复核人打开工单就能看到
+            # 真实交付（而不只是作者的文字总结），旧状态缺字段时按空值处理、不报错。
+                rv=ticket(b,rid)
+                rv["criteria"]=list(t.get("criteria",[]))
+                rv["author"]=t["actor"]
+                rv["reviewer"]=reviewer
+                rv["artifacts"]=copy.deepcopy(t.get("artifacts",{}))
+                rv["delivery"]=t.get("reply","")
+                rv["deliverable"]=t.get("deliverable","")
+                rv["goal"]=t.get("goal","")
     elif kind=="review":
         verdict=msg["verdict"]
         work=ticket(b,t["parent"])
@@ -508,7 +763,12 @@ def employee(b,msg):
                 work["updated"]=clock()
                 uid=enqueue(b,work["actor"],"work",work["text"],parent=t["id"],group=t["group"],
                             attempt=t["attempt"]+1,task=t["task"])
-                ticket(b,uid)["criteria"]=list(work.get("criteria",[]))
+                again=ticket(b,uid)
+                again["criteria"]=list(work.get("criteria",[]))
+                # 返工沿用原分工与复核人：同一人按同一标准复验，避免换人后口径漂移。
+                for key in ("deliverable","requires","assignedBy","goal","reviewer"):
+                    if key in work:
+                        again[key]=copy.deepcopy(work[key])
     # Only owner messages create mention tickets. Replies never trigger other replies.
     event(b,name,text[:200]+("…" if len(text)>200 else ""),tid=t["id"])
 
@@ -650,7 +910,7 @@ def schedule_inspection(b,source,peers,day):
 def sync(path,b,api):
     # 旧看板可能缺字段（预发布版本）；读入时补默认，避免每轮 sync 在 KeyError 上重试。
     for key,default in (("people",{}),("lead",""),("tickets",[]),("events",[]),
-                        ("paused",False),("receipts",{}),("logged",[])):
+                        ("paused",False),("receipts",{}),("logged",[]),("capabilities",{})):
         b.setdefault(key,default)
     base=room(b)
     # 房间里的 SKILL.md 是入职时的快照：源协议更新后它不会自己变，而新入职的
@@ -677,7 +937,17 @@ def sync(path,b,api):
             rt.write(path,b)
         rt.write(child(base,"receipts")/file.name,{"status":b["receipts"][file.name]})
         file.unlink()
-    changed=update_probes(b)
+    # 旧看板的 accepted work 没有正式成果归档：按需补归档（文本→delivery.md，能读到
+    # output 文件则快照），读不到或已损坏就跳过，不让 sync 因旧数据卡死。
+    backfilled=False
+    for t in b["tickets"]:
+        if t.get("kind")=="work" and t.get("status")=="accepted" and not t.get("release"):
+            try:
+                office.release(base,t)
+                backfilled=True
+            except (ValueError,OSError):
+                continue
+    changed=update_probes(b) or backfilled
     changed=check_residents(b) or changed
     scheduled=inspect_idle(b)
     if office.prepare(base,b) or scheduled or changed:
@@ -688,13 +958,13 @@ def sync(path,b,api):
     for t in b["tickets"]:
         if t["status"]=="accepted" and t["task"] and t["id"] not in b["logged"]:
             api("log",dict(task_id=t["task"],actor="项目团队",event_id="staff-"+t["id"],
-                           summary="子任务验收通过 · "+t["actor"]+" · "+t["reply"][:350]))
+                           summary="子任务验收通过 · "+t["actor"]+" · "+(t.get("reply") or "")[:350]))
             # 成果回流：验收通过的交付摘要进项目记忆库。event_id 幂等，
             # 失败不阻塞日志回写，下一轮不会重发（logged 已记）。
             try:
                 api("memory/inject",dict(project_id=b["project_id"],task_id=t["task"],
-                                         title=t["text"].splitlines()[0][:48],
-                                         summary="子任务验收通过 · "+t["actor"]+" · "+t["reply"][:350],
+                                         title=((t.get("text") or "").splitlines() or [""])[0][:48],
+                                         summary="子任务验收通过 · "+t["actor"]+" · "+(t.get("reply") or "")[:350],
                                          event_id="mem-staff-"+t["id"]))
             except (ValueError,OSError,KeyError):
                 pass
