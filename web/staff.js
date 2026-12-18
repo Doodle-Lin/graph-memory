@@ -728,9 +728,9 @@ window.mountStaff=function(p,cols){
       <div class="staff-itemact">
         ${t.kind==="work"&&t.status==="accepted"?`<button class="btn" data-openresults>查看正式成果</button>`:""}
         ${t.status==="pending"?`<button class="btn" data-wake="${esc(t.actor)}|${esc(t.id)}" title="复制唤醒指令，发给该员工所在会话">复制唤醒指令</button><button class="btn" data-cancel="${esc(t.id)}">终止本组</button>`:""}
-        ${position>=0&&t.managed&&t.kind==="work"&&t.status!=="returned"&&!lastState.paused?Object.entries(lastState.workload)
+        ${((position>=0||t.status==="blocked")&&t.kind==="work"&&!lastState.paused)?Object.entries(lastState.workload)
           .filter(([n,x])=>n!==lastState.lead&&n!==t.actor&&x.state==="idle")
-          .map(([n])=>`<button class="btn" data-transfer="${esc(t.id)}" data-to="${esc(n)}" title="把这项未开始的工单转给空闲员工">转交给 ${esc(n)}</button>`).join(""):""}
+          .map(([n])=>`<button class="btn" data-transfer="${esc(t.id)}" data-to="${esc(n)}" title="把这项工单转给空闲员工；值守失联导致的受阻单改派后立即有人接手">转交给 ${esc(n)}</button>`).join(""):""}
         ${retryHtml(t)}
         ${t.status==="decision"?`<button class="btn primary" data-accept="${esc(t.id)}">采纳并归档</button><button class="btn" data-end="${esc(t.id)}">不采纳 · 终止</button>`:""}
       </div>

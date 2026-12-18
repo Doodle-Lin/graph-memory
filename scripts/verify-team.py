@@ -2831,7 +2831,18 @@ def office_checks():
         moved=b["tickets"][-1]
         check(plain["status"]=="stopped" and moved["actor"]=="Spare" and moved["handoff"]=="Maker"
               and moved["criteria"]==[], "失联：普通工单超时同样自动转交，空标准随行")
-        staff.manager(b,"cancel",dict(id=moved["id"]))
+        # 模拟掉线的 Maker 恢复上线，成为受阻单的接手人（probe 已被清掉，需重新验证）
+        joiner.beat(room,"Maker",token="Maker",claim=True)
+        tick()
+        joiner.beat(room,"Maker",token="Maker",ack=b["probes"]["Maker"]["challenge"])
+        tick()
+        staff.employee(b,dict(actor="Spare",id=moved["id"],action="blocked",text="手动受阻"))
+        check(moved["status"]=="blocked","改派：受阻后工单先停在受阻态等处理")
+        staff.manager(b,"transfer",dict(actor="Maker",id=moved["id"]))
+        taken=b["tickets"][-1]
+        check(moved["status"]=="stopped" and taken["actor"]=="Maker" and taken["criteria"]==[]
+              and taken["handoff"]=="Spare","改派：值守失联留下的受阻单可转给空闲同事，标准与来源随行")
+        staff.manager(b,"cancel",dict(id=taken["id"]))
         staff.offboard(b,"Maker")
         staff.employee(b,dict(action="join",actor="Maker",text="重新加入"))
         check(office.home_path(room,b,"Maker")!=desks[1] and (room/"former"/desks[1].name/"jobs"/work["id"]).is_dir(),

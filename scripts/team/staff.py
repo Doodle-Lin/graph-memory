@@ -373,10 +373,12 @@ def manager(b, action, msg):
         event(b,OWNER,"指定主 AI · "+actor)
     elif action=="transfer":
         t=ticket(b,msg.get("id"))
-        require(not b["paused"] and t["kind"]=="work" and t.get("managed")
-                and t["status"]=="pending","只能转交未完成的执行工单")
+        require(not b["paused"] and t["kind"]=="work" and t["status"] in ("pending","blocked"),
+                "只能转交未完成的执行工单")
         loads=workload(b)
-        require(t["id"] in loads[t["actor"]]["queue"],"员工正在处理，不能转交")
+        # 受阻单不在任何人手里，永远可转；排队单保持原校验，不许抢正在办的事。
+        if t["status"]=="pending":
+            require(t["id"] in loads[t["actor"]]["queue"],"员工正在处理，不能转交")
         require(isinstance(actor,str) and actor not in (b["lead"],t["actor"])
                 and loads.get(actor,{}).get("state")=="idle","请选择空闲的非主 AI 员工")
         transfer(b,t,actor,"发起人调整分工")
