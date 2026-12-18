@@ -2934,8 +2934,36 @@ def desktop_wait_checks():
             load=staff.workload(b)["Desk"]
             check(load["state"]=="busy" and load["current"]==answer["tickets"][0]
                   and load["queue"]==[b["tickets"][-1]["id"]],"负载：区分正在办理和排队工单")
-            staff.employee(b,dict(actor="Desk",id=load["current"],text="核对完毕"))
-            check(staff.workload(b)["Desk"]["state"]=="queued","负载：上一项结束不误报下一项已开始")
+            renew_cmd=answer.get("renew","")
+            check(renew_cmd.startswith(sys.executable) and "--renew" in renew_cmd
+                  and answer["tickets"][0] in renew_cmd and result["session"] in renew_cmd,
+                  "续跳：接单返回附带可直接后台执行的续跳命令")
+            keeper=subprocess.Popen(renew_cmd.split(),stdout=subprocess.DEVNULL)
+            try:
+                beat_file=room/"presence"/"member-Desk.json"
+                seen=False
+                for _ in range(50):
+                    tick()
+                    if rt.read(beat_file).get("current")==load["current"]:
+                        seen=True
+                        break
+                    time.sleep(.2)
+                check(seen and staff.workload(b)["Desk"]["state"]=="busy",
+                      "续跳：办理期间代会话续报忙碌，不因沉默被判失联")
+                staff.employee(b,dict(actor="Desk",id=load["current"],text="核对完毕"))
+                check(staff.workload(b)["Desk"]["state"]=="queued","负载：上一项结束不误报下一项已开始")
+                left=False
+                for _ in range(160):
+                    tick()
+                    if keeper.poll() is not None:
+                        left=True
+                        break
+                    time.sleep(.2)
+                check(left,"续跳：工单收束后自行退出，不冒充还在工作")
+            finally:
+                if keeper.poll() is None:
+                    keeper.terminate()
+                    keeper.wait()
         finally:
             if proc.poll() is None:
                 proc.terminate()

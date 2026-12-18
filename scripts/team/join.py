@@ -26,7 +26,7 @@ SELF_STAMP = None
 def self_stamp():
     """本进程在跑的这份团队代码的指纹：join.py 连同它 import 的模块一起算。"""
     digest = hashlib.sha256()
-    for name in ("join.py", "roundtable.py", "staff.py", "office.py", "evidence.py", "memory_ctx.py"):
+    for name in ("join.py", "roundtable.py", "staff.py", "office.py", "evidence.py", "memory_ctx.py", "goal_flow.py"):
         path = rt.HERE / name
         if path.is_file():
             digest.update(path.read_bytes())
@@ -347,6 +347,10 @@ def employee_context(room,b,t):
         context["inputs"]=evidence.inputs(room,t)
         activity=staff.activity(dict(b,root=str(room.parents[1])))
         context["online"]=[n for n,age in activity.items() if age<=90]
+    if t["kind"]=="final":
+        context["components"]=staff.goal_flow.components(room,b,t)
+        if sum(len(v.encode()) for part in context["components"] for v in part["files"].values())>512000:
+            raise ValueError("总验收资料超过 512 KB，请使用文件会话")
     if t["kind"] in ("work","review"):
         if t["kind"]=="review" and t.get("parent"):
             # 复核单直接带出被验成果的关键事实，复核人不必在 history 里猜哪条是作者交付。
@@ -366,7 +370,9 @@ def employee_context(room,b,t):
                                for x in b["tickets"] if x["status"] in ("blocked","decision","returned")][-20:]
         prior=next((x for x in reversed(history) if x["kind"]=="work" and x["id"]!=t["id"]
                     and x["group"]==t["group"] and x.get("artifacts",not t.get("managed"))),None)
-        if prior:
+        if t.get("revisionOf"):
+            context["files"]=evidence.verified(room,staff.ticket(b,t["revisionOf"]))
+        elif prior:
             context["files"]=(evidence.verified(room,prior) if t.get("managed") and t["kind"]=="review"
                               else work_files(room,prior["id"]))
         # T2 开始：项目记忆上下文（任务目标/历史日志/最近交付），缺料静默降级
@@ -413,6 +419,11 @@ def wait_desktop(room,actor,session,confirm,seconds):
             if ids:
                 rt.require(beat(room,actor,session,current=ids[0]),"接单时值守已被接管")
                 answer=dict(session=session,status="pending",tickets=ids[:1],queued=len(ids)-1)
+                # 长任务期间由这条命令在后台续报忙碌：没有它，正在干活的桌面会话
+                # 在协议看来与失联无异，工单五分钟后就会被看护转走。
+                answer["renew"]=" ".join([sys.executable,"-B",str(rt.HERE/"join.py"),
+                                          "--renew","--name",actor,"--session",session,
+                                          "--ticket",ids[0],str(room)])
                 if actor==b["lead"]:
                     loads=staff.workload(dict(b,root=str(room.parents[1])))
                     answer["workload"]={n:dict(state=x["state"],queued=len(x["queue"])) for n,x in loads.items()}
@@ -420,6 +431,28 @@ def wait_desktop(room,actor,session,confirm,seconds):
         if time.monotonic()>=end:
             return dict(session=session,status="paused" if b["paused"] else "idle")
         time.sleep(min(3,max(0,end-time.monotonic())))
+
+
+def renew_presence(room,actor,session,ticket):
+    """长任务期间的后台续跳：每 20 秒代桌面会话续报忙碌。
+
+    由会话在开始办理时作为子进程启动（会话结束它也随之结束）；工单收束、
+    被转交、值守被接管或心跳写不进去时自行退出。没有它，会话干活越久越
+    像失联——昨天的实况就是这样丢了两张游戏工单。
+    """
+    while True:
+        if not owns_presence(room,actor,session):
+            print(actor,"值守被接管，续跳结束",flush=True)
+            return
+        b=rt.read(rt.child(room,"board.json"))
+        t=next((x for x in b.get("tickets",[]) if x["id"]==ticket),None)
+        if not t or t["status"]!="pending" or t["actor"]!=actor:
+            print(actor,"工单已收束，续跳结束",flush=True)
+            return
+        if not beat(room,actor,session,current=ticket):
+            print(actor,"心跳失败，续跳结束",flush=True)
+            return
+        time.sleep(20)
 
 
 def serve_employee(room,actor,command,limit,role):
@@ -520,6 +553,7 @@ def serve_employee(room,actor,command,limit,role):
                 "多人受控目标先设 discuss=true 讨论，再在 summary 里派工；多人分工（受控目标或每项都带验收标准）默认由其他执行人交叉复核，也可用 reviewer 指定非作者复核人。"
                 "派工只指定成果文件名，禁止写 output 路径或工单编号。work 按 current.deliverable 交付：text 直接写 text；"
                 "files 用 files 对象交付完整文本，键为相对文件名，程序自动添加目录；branch 在 text 写清分支名、基准提交、commit 与测试结果。"
+                "final 是总验收。对照原目标核对 components 整体可用性。通过需 verdict=pass、text 最终结论、usage 使用方法、limits 局限和按 parts 顺序的 proof 字符串数组；需要整改时 verdict=change、target 分项编号、text 具体要求。"
                 "review 必须对照 current.author、current.artifacts、current.delivery 与 work.files 的实际内容核验，不能只看作者总结。"
                 "不虚构运行记录。缺少必要权限或资料时返回 action=blocked 并说明。"
                 "managed=true 时严格遵循文件交付和 proof 规则。\n"+json.dumps(context,ensure_ascii=False))
@@ -549,7 +583,7 @@ def serve_employee(room,actor,command,limit,role):
             time.sleep(1)
             continue
         try:
-            msg={k:result[k] for k in ("text","verdict","discuss","assignments","proof") if k in result}
+            msg={k:result[k] for k in ("text","verdict","discuss","assignments","proof","usage","limits","target") if k in result}
             msg.update(actor=actor,id=t["id"],text=rt.clean(msg.get("text")))
             if result.get("action")=="blocked":
                 msg["action"]="blocked"
@@ -658,6 +692,8 @@ if __name__=="__main__":
     parser.add_argument("--limit",type=int,default=12)
     parser.add_argument("--employee",action="store_true")
     parser.add_argument("--wait",action="store_true",help="桌面会话前台等待一次")
+    parser.add_argument("--renew",action="store_true",help="长任务期间后台续跳（会话办理时启动）")
+    parser.add_argument("--ticket",help="续跳针对的工单编号")
     parser.add_argument("--session")
     parser.add_argument("--confirm")
     parser.add_argument("--seconds",type=int,default=45)
@@ -668,10 +704,17 @@ if __name__=="__main__":
     cmd=args.command
     if cmd[:1]==["--"]:
         cmd=cmd[1:]
-    if not args.wait and (not cmd or not shutil.which(cmd[0])):
+    if not args.wait and not args.renew and (not cmd or not shutil.which(cmd[0])):
         parser.error("请指定从标准输入接收任务并输出 JSON 的本机命令")
     if not re.fullmatch(r"[\w-]{1,32}",args.name) or args.name=="项目发起人":
         parser.error("请使用 1 至 32 位字母、汉字、数字、下划线或短横线")
+    if args.renew:
+        rt.require(args.session and args.ticket,"续跳需要 --session 与 --ticket")
+        try:
+            renew_presence(args.room.resolve(),args.name,args.session,args.ticket)
+        except (ValueError,OSError) as exc:
+            raise SystemExit(str(exc))
+        raise SystemExit(0)
     if args.wait:
         if cmd or args.employee:
             parser.error("--wait 不能同时启动其他命令")
