@@ -15,6 +15,8 @@
 | `verify-task-center.py` | 三期能力 + 新用户路径 | 接口 + 磁盘 |
 | `verify-task-mcp.py` | MCP 五个任务工具（真走 stdio） | 协议 |
 | `verify-team.py` | AI 员工全链路（入职→派工→退回返工→验收→回写）+ 协作最小链路，真起服务、用假终端 CLI 值守 | 接口 + 磁盘 + 子进程 |
+| `verify-team-ui.py` | AI 员工页：成果清单（有/无两种状态）、分工-讨论-复核三栏、按钮文案与反馈（隔离服务 + 真浏览器；不依赖真实房间） | 界面 |
+| `verify-worktree.py` | 员工隔离 worktree 脚本（临时 git 仓库） | 工具 |
 | `verify-first-run-ui.py` | 新用户五步，真浏览器点到底 | 界面 |
 | `verify-ui-flows.py` | 键盘、恢复、解绑、周报、批量接入、窄窗口、对比度、规模 | 界面 |
 | `verify-offline-recovery.py` | 服务先坏后好时页面自己恢复（自动重试），不需要人点 | 界面 + 假服务夹具 |

@@ -82,6 +82,7 @@ graph-memory-cli task doctor
 python scripts/verify-task-mcp.py     # MCP 五个任务工具（真走 stdio）
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
 python scripts/verify-team.py        # AI 员工全链路 + 协作最小链路（真起服务，假终端值守）
+python scripts/verify-team-ui.py     # AI 员工页：成果清单/空态、分工-讨论-复核、按钮审核（隔离服务 + 真浏览器）
 python scripts/verify-worktree.py    # 员工隔离 worktree 脚本（临时 git 仓库）
 python scripts/verify-first-run-ui.py # 新用户五步，真浏览器点到底
 python scripts/verify-ui-flows.py     # 键盘 / 恢复 / 解绑 / 周报 / 批量接入 / 窄窗口 / 对比度 / 规模
@@ -104,7 +105,7 @@ python scripts/patch-selftest.py      # 多行替换工具的自测：改不到�
 .\scripts\install-git-hooks.ps1 -Remove  # 卸载
 ```
 
-完整的十一项仍在 `verify-all.ps1` 里：钩子只放"几秒能跑完、失败一定是真问题"的检查。
+完整的十四项仍在 `verify-all.ps1` 里：钩子只放"几秒能跑完、失败一定是真问题"的检查。
 临时跳过：`git commit --no-verify`。
 
 `-BuildDir` 指向独立构建时，`verify-all` 会先比较二进制与 `src/` 的时间戳，旧了直接拒绝运行——省得从一条 `no v2 route` 里猜半天；确认旧构建无所谓就加 `-AllowStaleBuild`。

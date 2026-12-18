@@ -577,7 +577,7 @@ EMPTY_STATES = r"""
       location.hash = "#/p/" + pid;
       ok(await until(function () {
         var txt = q("#view").innerText || "";
-        return txt.indexOf("未绑定工作区") >= 0 && txt.indexOf("这个项目还没有任务") >= 0 && txt.indexOf("三步就能让它活起来") >= 0;
+        return txt.indexOf("未绑定工作区") >= 0 && txt.indexOf("这个项目还没有任务") >= 0 && txt.indexOf("这个项目要完成什么？") >= 0;
       }, 12000), "U7 没绑工作区 + 0 任务：项目页把两件事都说清楚");
       q("#btnDoc").click();
       ok(await until(function () {

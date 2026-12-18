@@ -43,7 +43,7 @@ PROBE = r"""
       ok(recovered, "没人点任何按钮，页面自己连上了");
       await wait(500);
       ok(!q("#demoBanner"), "横幅自动消失");
-      ok((document.body.innerText || "").indexOf("服务连接正常") >= 0, "渲染的是真实（空库）状态");
+      ok((document.body.innerText || "").indexOf("从工作文件夹开始") >= 0, "渲染的是真实（空库）状态");
     } catch (e) {
       out.push("FAIL  异常: " + (e && e.message));
     }

@@ -58,17 +58,20 @@ HARNESS_JS = r"""
       q("#pickFolder").click(); await wait(500);
       setVal(q('[data-f="path"]'), WS);
       q("#formGo").click(); await wait(1800);
-      ok(q("#dialog").innerText.indexOf("可以导入") >= 0, "   从文件夹导入先给预览");
+      ok(q("#dialog").innerText.indexOf("确认项目") >= 0, "   从文件夹导入先给预览");
       q("#doImport").click(); await waitModal(false); await wait(1500);
       ok(location.hash.indexOf("#/p/") === 0, "2. 建好后进入项目页");
-      ok(q("#view").innerText.indexOf("三步就能让它活起来") >= 0, "   项目页给出三步引导");
+      ok(q("#view").innerText.indexOf("这个项目要完成什么？") >= 0, "   项目页给出空态引导");
+function expandGuide(){ var d = q("details.advanced-setup"); if (d && !d.open) { var s = d.querySelector("summary"); if (s) s.click(); } }
+await wait(200); expandGuide(); await wait(200);
+ok(q("#view").innerText.indexOf("自动记录") >= 0 && q("#view").innerText.indexOf("生成状态文档") >= 0, "   可选设置里有自动记录与状态文档两项");
 
       q("#firstAdopt").click(); await wait(1600);
       ok(q("#dialog").innerText.indexOf("接入前的预览") >= 0, "3. 接入先给预览，不直接写");
       q("#doAdopt").click();
       for (var i = 0; i < 25; i++) { await wait(300); if (q("#dialog").innerText.indexOf("接入 AI 工具") >= 0) break; }
       ok(q("#dialog").innerText.indexOf("新建") >= 0, "   写入后给出结果弹窗");
-      q("#dialog [data-close]").click(); await wait(1200);
+      q("#dialog [data-close]").click(); await wait(1200); expandGuide(); await wait(300);
       ok(q("#view").innerText.indexOf("已完成") >= 0, "   关掉弹窗后卡片标为已完成");
       ok(q("#firstAdopt").innerText.indexOf("查看接入") >= 0, "   按钮变成「查看接入」");
 

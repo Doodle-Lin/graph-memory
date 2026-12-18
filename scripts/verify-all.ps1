@@ -110,6 +110,12 @@ Run-Step "verify-team" "AI 员工全链路 + 协作最小链路（真起服务�
 }
 
 if (-not $SkipUi) {
+  Run-Step "verify-team-ui" "AI 员工页：成果清单/空态、分工-讨论-复核、按钮审核（隔离服务）" {
+    & $py (Join-Path $PSScriptRoot "verify-team-ui.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+  }
+  Run-Step "verify-worktree" "员工隔离 worktree 脚本（临时 git 仓库）" {
+    & $py (Join-Path $PSScriptRoot "verify-worktree.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+  }
   Run-Step "verify-first-run-ui" "新用户五步（真浏览器，界面点到底）" {
     & $py (Join-Path $PSScriptRoot "verify-first-run-ui.py") 2>&1 | Select-Object -Last 30 | ForEach-Object { "  " + $_ }
   }
