@@ -858,6 +858,74 @@ def engine_presence_checks(root):
     check(joiner.beat(room, "bob", token_b, claim=True) is False,
           "在线记录：已离队成员不能重新 claim 在线记录")
 
+    # 瞬时文件占用（Windows 上别人正读这份文件时 os.replace 会 PermissionError）：
+    # 真实演练里 sim-reader 就因此打过「无法写入在线记录，值守结束」并退出。
+    # rt.write 重试几次应成功；beat 遇到一次写失败也应重试，不把抖动当成被接管。
+    real_replace = os.replace
+    seq = {"n": 0}
+
+    def flaky_replace(src, dst):
+        seq["n"] += 1
+        if seq["n"] <= 2:
+            raise PermissionError("file in use (simulated)")
+        return real_replace(src, dst)
+
+    os.replace = flaky_replace
+    try:
+        rt.write(room / "presence" / "member-carol.json", {"at": rt.clock()})
+    finally:
+        os.replace = real_replace
+    check(seq["n"] == 3 and rt.read(room / "presence" / "member-carol.json").get("at"),
+          "在线记录：瞬时占用时 rt.write 重试后成功，不丢心跳")
+
+    real_write = rt.write
+    calls = {"n": 0}
+
+    def flaky_write(path, obj):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError("file in use (simulated)")
+        return real_write(path, obj)
+
+    rt.write = flaky_write
+    try:
+        ok = joiner.beat(room, "alice", token_a, claim=True)
+    finally:
+        rt.write = real_write
+    check(ok is True and calls["n"] == 2,
+          "在线记录：beat 遇到瞬时写失败会重试，不把一次抖动当成被接管/被移出")
+
+    # 入职竞态：sync 必须先写 board.json 再写 receipts/<msg>.json。
+    # 反过来的话，runner 收到 join 的 ok 立刻读看板，读不到刚加入的自己，就会以
+    # 「无法写入在线记录」退出（真实演练里偶发过两次：sim-reader 入职后立即退出）。
+    with tempfile.TemporaryDirectory() as tmp3:
+        sb = staff.create("p14", Path(tmp3))
+        sroom = staff.room(sb)
+        (sroom / "inbox").mkdir(exist_ok=True)
+        msg = sroom / "inbox" / ("a" * 32 + ".json")
+        msg.write_text(json.dumps({"action": "join", "actor": "late", "text": "新成员"},
+                                  ensure_ascii=False), encoding="utf-8")
+        order = []
+        orig_write = rt.write
+
+        def tracking(path, obj):
+            name = Path(path).name
+            if name == "board.json":
+                order.append("board")
+            elif name == msg.name and Path(path).parent.name == "receipts":
+                order.append("receipt")
+            return orig_write(path, obj)
+
+        rt.write = tracking
+        try:
+            staff.sync(Path(tmp3) / "state.json", sb, None)
+        finally:
+            rt.write = orig_write
+        check("late" in rt.read(sroom / "board.json")["people"]
+              and "board" in order and "receipt" in order
+              and order.index("board") < order.index("receipt"),
+              "入职竞态：回执在 board.json 写盘之后才写，runner 拿到 ok 时看板已有自己")
+
 
 def engine_routing_checks(root):
     """A 段补充：成员能力声明 + 分工里的交付形式/能力要求校验。
@@ -902,6 +970,27 @@ def engine_routing_checks(root):
     check(raises(lambda: staff.employee(b, {"action": "capability", "actor": "bob",
                                             "capabilities": ["admin"]}), "只支持 read"),
           "能力声明：未知能力项被拒并列出支持项")
+
+    # 受控目标的拒绝提示不能建议一个会被拒的选项：受控目标本来就不允许 text 交付。
+    mb_dir = base / "managed"
+    mb_dir.mkdir()
+    mb = staff.create("p13m", mb_dir)
+    staff.employee(mb, {"action": "join", "actor": "mlead", "text": "主 AI",
+                        "capabilities": {"read": True, "run": True, "write": False}})
+    staff.employee(mb, {"action": "join", "actor": "mjson", "text": "JSON 值守",
+                        "capabilities": {"read": False, "run": False, "write": False}})
+    staff.manager(mb, "plan", {"text": "只读审查源码", "managed": True})
+    mplan = last_pending(mb, "plan")
+    merr = None
+    try:
+        staff.employee(mb, {"actor": "mlead", "id": mplan["id"], "text": "分工",
+                            "assignments": {"mjson": {"job": "读源码", "criteria": ["有行号"],
+                                                      "deliverable": "files", "requires": ["read"]}}})
+    except ValueError as exc:  # noqa: BLE001 - 断言要检查错误文案本身
+        merr = str(exc)
+    check(merr is not None and "受控目标必须 files 或 branch 交付" in merr
+          and "改用纯文本交付" not in merr,
+          "能力匹配：受控目标的拒绝提示不再建议纯文本交付（那在受控目标里会被拒）")
 
     def snapshot():
         return json.dumps(staff.public(b), ensure_ascii=False, sort_keys=True)
@@ -2634,6 +2723,41 @@ def office_checks():
         staff.employee(b,dict(action="join",actor="Maker",text="重新加入"))
         check(office.home_path(room,b,"Maker")!=desks[1] and (room/"former"/desks[1].name/"jobs"/work["id"]).is_dir(),
               "离职：旧工作区归档，同名新员工使用独立目录")
+        # 巡检也要看能力：branch 成果在隔离 worktree 里，巡检人要能读源码/跑测试。
+        with tempfile.TemporaryDirectory() as tmp2:
+            ib=staff.create("personal",Path(tmp2))
+            ir=staff.room(ib)
+            st2=Path(tmp2)/"state.json"
+            for actor,caps in (("ILead",{"read":True,"run":True}),
+                               ("IWorker",{"read":True,"run":True}),
+                               ("IJson",{"read":False,"run":False})):
+                staff.employee(ib,dict(actor=actor,action="join",text="值守",capabilities=caps))
+            rt.write(st2,ib); staff.sync(st2,ib,None)
+            for n in ib["people"]:
+                joiner.beat(ir,n,token=n,claim=True)
+            rt.write(st2,ib); staff.sync(st2,ib,None)
+            for n,probe in ib["probes"].items():
+                joiner.beat(ir,n,token=n,ack=probe["challenge"])
+            rt.write(st2,ib); staff.sync(st2,ib,None)
+            cid="c"*32
+            ib["tickets"].append(dict(id=cid,actor="IWorker",kind="work",text="改代码",
+                                      status="accepted",release="2026-01-01-IWorker-"+cid,
+                                      inspectable=True,deliverable="branch",goal="改代码",
+                                      criteria=["有 commit"],group=cid,
+                                      at="2026-01-01T00:00:00+08:00"))
+            ib["lastInspection"]="2000-01-01"
+            check(staff.inspect_idle(ib) and ib["tickets"][-1]["actor"]=="IWorker"
+                  and ib["tickets"][-1]["requires"]==["read","run"]
+                  and ib["tickets"][-1].get("proactive") is True,
+                  "巡检：branch 成果的巡检不会派给只能回 JSON 的成员（退回有能力的作者），并写明 requires")
+            ib["tickets"][-1]["status"]="stopped"
+            ib["lastInspection"]="2000-01-01"
+            next(t for t in ib["tickets"] if t["id"]==cid).pop("inspectionId",None)
+            staff.employee(ib,{"action":"capability","actor":"IJson","text":"补声明",
+                               "capabilities":{"read":True,"run":True,"write":False}})
+            check(staff.inspect_idle(ib) and ib["tickets"][-1]["actor"]=="IJson"
+                  and ib["tickets"][-1]["requires"]==["read","run"],
+                  "巡检：补声明能力后优先派给能读能跑的非原作者")
         with tempfile.TemporaryDirectory() as old:
             legacy=staff.create("personal",Path(old))
             legacy.update(people={"old":"前版本","other":"前版本"},lead="old",

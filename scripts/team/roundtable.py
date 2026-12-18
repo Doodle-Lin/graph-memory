@@ -22,7 +22,22 @@ def read(path):
 def write(path, obj):
     tmp = path.with_name(uuid.uuid4().hex + ".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf8")
-    tmp.replace(path)
+    # Windows：另一个进程正读着目标文件时 os.replace 会 PermissionError（读句柄不带
+    # FILE_SHARE_DELETE）。读窗口很短，重试几次即可；不重试会把一次心跳抖动放大成
+    # 值守进程退出（真实演练里出现过：sim-reader 读板/写在线记录时撞上读窗口）。
+    last = None
+    for attempt in range(6):
+        try:
+            tmp.replace(path)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(0.02 * (attempt + 1))
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    raise last
 
 
 def clock():

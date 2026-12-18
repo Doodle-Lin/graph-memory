@@ -586,9 +586,12 @@ def employee(b,msg):
                         f"（action=join 同名或 action=capability），或把资料附进 inputs，或改派给{capable}")
                 missing=[c for c in need if not declared.get(c)]
                 if missing:
+                    # 受控目标本来就不允许 text 交付（见上一条规则），不能建议一个会被拒的选项。
+                    tail=("（受控目标必须 files 或 branch 交付，不能用纯文本）" if t.get("managed")
+                          else "，或改用纯文本交付")
                     raise ValueError(
                         f"员工 {who} 不能{capability_label(missing)}，无法承担该工单：请改派给{capable}，"
-                        "或把资料附进 inputs 后改派，或改用纯文本交付")
+                        f"或把资料附进 inputs 后改派{tail}")
             norm[who]=dict(job=clean(job if isinstance(job,str) else job["job"]),criteria=criteria,
                            deliverable=deliverable,requires=requires,reviewer=reviewer)
         if kind=="plan" and t.get("managed") and len(norm)>=2:
@@ -822,6 +825,11 @@ def inspect_idle(b):
         return False
     active=[n for n,load in workload(b).items() if load["state"]=="idle"]
     peers=[n for n in active if n!=b["lead"]]
+    need=review_need(source.get("deliverable",""))
+    if need:
+        # branch 成果在隔离 worktree 里，巡检要读源码、跑测试：只派给声明了所需能力的成员。
+        # files/text 的成果会内联给巡检人，谁都能做，保持原行为。
+        peers=[n for n in peers if all((capabilities_of(b,n) or {}).get(c) for c in need)]
     if not peers or b["lead"] not in active:
         return False
     return schedule_inspection(b,source,peers,day)
@@ -900,6 +908,7 @@ def schedule_inspection(b,source,peers,day):
                 "交付 inspection.md，附证据、影响与可验证的改进方案。没有问题也如实说明，不虚构缺陷，不修改原件。",
                 parent=source["id"])
     ticket(b,uid).update(proactive=True,inspectable=False,sourceWork=source["id"],
+        requires=list(review_need(source.get("deliverable",""))),
         criteria=["逐项对照原目标和实际文件，给出可复核证据","区分已确认问题和改进建议，说明验证办法与未覆盖范围"])
     source["inspectionId"]=uid
     b["lastInspection"]=day
@@ -921,6 +930,7 @@ def sync(path,b,api):
         event(b,OWNER,"协议更新 · 房间规则已同步为最新版本")
         rt.write(path,b)
     inbox=child(base,"inbox")
+    pending_receipts=[]
     for file in sorted(inbox.glob("*.json"))[:32]:
         if file.is_symlink() or not file.is_file() or not re.fullmatch(r"[\w-]{1,90}\.json",file.name):
             continue
@@ -935,8 +945,7 @@ def sync(path,b,api):
                 result=str(exc)
             b["receipts"][file.name]=result
             rt.write(path,b)
-        rt.write(child(base,"receipts")/file.name,{"status":b["receipts"][file.name]})
-        file.unlink()
+        pending_receipts.append((file,b["receipts"][file.name]))
     # 旧看板的 accepted work 没有正式成果归档：按需补归档（文本→delivery.md，能读到
     # output 文件则快照），读不到或已损坏就跳过，不让 sync 因旧数据卡死。
     backfilled=False
@@ -955,6 +964,11 @@ def sync(path,b,api):
     board=base/"board.json"
     if not board.exists() or board.stat().st_mtime_ns<=path.stat().st_mtime_ns:
         rt.write(board,public(b))
+    # 回执必须放在看板写盘之后：runner 收到 ok 会立刻读看板（join 后马上 claim 在线记录），
+    # 看板若还是旧的，它读不到刚加入的自己就会以「无法写入在线记录」退出。
+    for file,status in pending_receipts:
+        rt.write(child(base,"receipts")/file.name,{"status":status})
+        file.unlink()
     for t in b["tickets"]:
         if t["status"]=="accepted" and t["task"] and t["id"] not in b["logged"]:
             api("log",dict(task_id=t["task"],actor="项目团队",event_id="staff-"+t["id"],

@@ -187,31 +187,36 @@ def beat(room,actor,token=None,claim=False,ack=None,current=""):
 
     token 让同名重新入职的新进程能接管，而旧进程在下一次心跳或调用返回后
     发现 token 变了就退出，不会两个进程抢同一化名。
+
+    瞬时 I/O 错误（Windows 上别人正读这份文件时 os.replace 会 PermissionError）
+    重试几次再放弃：一次抖动不该被当成「被移出/被接管」而让值守退出。
     """
-    try:
-        b=rt.read(rt.child(room,"board.json"))
-        if actor not in b.get("people",{}):
-            return False
-        presence=rt.child(room,"presence")
-        file=rt.child(presence,"member-"+actor+".json")
-        if token is not None and not claim:
-            if not file.is_file() or file.is_symlink():
+    for attempt in range(5):
+        try:
+            b=rt.read(rt.child(room,"board.json"))
+            if actor not in b.get("people",{}):
                 return False
-            data=rt.read(file)
-            old=data.get("token") if isinstance(data,dict) else None
-            if old and old!=token:
-                return False
-        payload={"at":rt.clock(),"office":1,"current":current}
-        if token is not None:
-            payload["token"]=token
-        if not claim and token is not None:
-            challenge=b.get("probes",{}).get(actor,{})
-            if challenge.get("session")==token and challenge.get("challenge") in (ack,data.get("ack")):
-                payload["ack"]=challenge["challenge"]
-        rt.write(file,payload)
-        return True
-    except (OSError,ValueError):
-        return False
+            presence=rt.child(room,"presence")
+            file=rt.child(presence,"member-"+actor+".json")
+            if token is not None and not claim:
+                if not file.is_file() or file.is_symlink():
+                    return False
+                data=rt.read(file)
+                old=data.get("token") if isinstance(data,dict) else None
+                if old and old!=token:
+                    return False
+            payload={"at":rt.clock(),"office":1,"current":current}
+            if token is not None:
+                payload["token"]=token
+            if not claim and token is not None:
+                challenge=b.get("probes",{}).get(actor,{})
+                if challenge.get("session")==token and challenge.get("challenge") in (ack,data.get("ack")):
+                    payload["ack"]=challenge["challenge"]
+            rt.write(file,payload)
+            return True
+        except (OSError,ValueError):
+            time.sleep(0.05*(attempt+1))
+    return False
 
 
 def owns_presence(room,actor,token):
