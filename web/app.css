@@ -586,3 +586,121 @@ button.staff-current,.staff-queue button,.staff-queue summary {cursor:pointer}
   .mact .btn { flex: 1 1 auto; }
   .mact .btn[data-remove] { flex: 0 0 auto; }
 }
+
+/* ---------- 员工页：成果清单 / 协作进度 / 分工与复核（只追加） ----------
+   正式成果改成页内弹层：空态、清单、下载、复制路径、打开归档目录都在这里，
+   不再让「正式成果」直接弹一个空文件夹。 */
+.staff-badge { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border: 1px solid var(--line2); border-radius: 9px; background: var(--surface2); color: var(--ink3); font-size: 11px; line-height: 1.6; text-align: center; font-variant-numeric: tabular-nums; }
+.staff-badge.has { border-color: #cfe3db; background: var(--accent2); color: var(--accent); }
+.staff-topact { flex-wrap: wrap; }
+
+/* 协作进度：分工 / 讨论 / 复核 */
+.staff-overview { margin-bottom: 14px; }
+.staff-ovhint { margin-left: 6px; font-weight: 400; font-size: 11.5px; color: var(--ink4); }
+.staff-ovgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.staff-ovcol { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.staff-ovtitle { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; color: var(--ink2); }
+.staff-ovtitle span { font-size: 11px; font-weight: 400; color: var(--ink4); }
+.staff-ovrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; padding: 6px 7px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ink2); font: inherit; font-size: 12px; line-height: 1.6; text-align: left; cursor: pointer; }
+.staff-ovrow:hover { border-color: var(--line); background: var(--surface2); color: var(--ink); }
+.staff-ovrow b { font-weight: 600; flex: none; }
+.staff-ovrow .chip { font-size: 10.5px; padding: 1px 6px; flex: none; }
+.staff-ovtext { min-width: 0; overflow-wrap: anywhere; }
+.staff-ovwho { font-size: 11px; color: var(--ink3); overflow-wrap: anywhere; }
+.staff-ovlink { align-self: flex-start; border: 0; padding: 2px 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.staff-ovlink:hover { text-decoration: underline; }
+.staff-ovcol .sub { margin: 0; font-size: 12px; line-height: 1.7; }
+
+/* 工单卡里的分工、验收标准、文件与复核人 */
+.staff-item > .staff-assign,
+.staff-item > .staff-criteria,
+.staff-item > .staff-files,
+.staff-item > .staff-replywrap { display: block; }
+.staff-replywrap { margin-top: 10px; }
+.staff-replylabel { margin-bottom: 4px; font-size: 11.5px; color: var(--ink3); }
+.staff-replywrap .staff-reply { margin-top: 0; }
+.staff-assign { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); }
+.staff-assign-title, .staff-criteria-title, .staff-files-title { margin-bottom: 4px; font-size: 11.5px; font-weight: 600; color: var(--ink3); letter-spacing: .01em; }
+.staff-assign-row { display: flex; align-items: baseline; gap: 5px 8px; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.65; }
+.staff-assign-row:first-of-type { border-top: 0; padding-top: 2px; }
+.staff-assign-row b { flex: none; }
+.staff-assign-job { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; color: var(--ink2); white-space: pre-wrap; }
+.staff-assign-tags { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.staff-assign-row .chip { font-size: 10.5px; padding: 1px 6px; }
+.staff-assign-row .btn { padding: 3px 8px; font-size: 11.5px; }
+.staff-criteria { margin-top: 10px; }
+.staff-criteria-row { display: flex; gap: 6px; padding: 3px 0; font-size: 12px; line-height: 1.7; color: var(--ink2); overflow-wrap: anywhere; }
+.staff-criteria-no { flex: none; color: var(--ink4); font-variant-numeric: tabular-nums; }
+.staff-proof { display: block; margin-top: 2px; color: var(--ink3); }
+.staff-files { margin-top: 10px; }
+.staff-file-row { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line); }
+.staff-file-row:first-of-type { border-top: 0; }
+.staff-file-name { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; flex: 1 1 200px; min-width: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.staff-file-name .sub { font-size: 11px; color: var(--ink3); overflow-wrap: anywhere; }
+.staff-file-act { display: flex; gap: 6px; flex-wrap: wrap; }
+.staff-file-act .btn { padding: 3px 8px; font-size: 11.5px; }
+.staff-reviewline b { color: var(--ink2); }
+.staff-assignline b { color: var(--ink2); }
+.staff-reqwarn { font-size: 10.5px; padding: 1px 6px; }
+.mcaps { margin-top: 4px; }
+.staff-cap { font-size: 10.5px; padding: 1px 6px; }
+
+/* 顶部的最近验收与等待处理 */
+.staff-inlinebtn { margin-left: 8px; padding: 3px 8px; font-size: 11.5px; vertical-align: middle; }
+.staff-inboxrow { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+.staff-inboxrow:first-child { border-top: 0; }
+.staff-inboxmeta { min-width: 0; font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
+.staff-inboxact { display: flex; gap: 6px; flex-wrap: wrap; }
+.staff-inboxact .btn { padding: 3px 8px; font-size: 11.5px; }
+.staff-needrow { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.staff-needrow span { min-width: 0; font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
+
+/* 正式成果弹层 */
+.staff-results-body { gap: 10px; }
+.staff-results-body code { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+.staff-results-hint { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; line-height: 1.65; color: var(--ink3); }
+.staff-results-body > .sub { margin: 0; font-size: 11.5px; color: var(--ink4); }
+.staff-result-list { display: flex; flex-direction: column; gap: 10px; }
+.staff-result-card { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); min-width: 0; }
+.staff-result-head { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.staff-result-head .chip { font-size: 10.5px; padding: 1px 6px; flex: none; }
+.staff-result-title { flex: 1 1 180px; min-width: 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.staff-result-head time { margin-left: auto; font-size: 11.5px; color: var(--ink3); white-space: nowrap; }
+.staff-result-meta { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; font-size: 12px; line-height: 1.65; color: var(--ink3); overflow-wrap: anywhere; }
+.staff-result-meta b { color: var(--ink2); }
+.staff-result-archive { font-size: 11.5px; color: var(--ink4); overflow-wrap: anywhere; }
+.staff-result-files { display: flex; flex-direction: column; }
+.staff-result-file { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.staff-result-file:first-child { border-top: 0; padding-top: 2px; }
+.staff-result-fname { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; font-size: 12.5px; overflow-wrap: anywhere; }
+.staff-result-fname .sub { font-size: 11px; color: var(--ink3); overflow-wrap: anywhere; }
+.staff-result-fpath { display: block; padding: 4px 7px; border-radius: 5px; background: var(--surface2); color: var(--ink3); font-family: var(--mono); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.staff-result-fact { display: flex; gap: 6px; flex-wrap: wrap; }
+.staff-result-fact .btn { padding: 3px 8px; font-size: 11.5px; }
+.staff-results-body .btn[data-download],
+.staff-file-act .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.staff-result-decision { margin: 0; font-size: 12px; line-height: 1.7; color: var(--ink2); overflow-wrap: anywhere; }
+.staff-result-label { display: block; margin-bottom: 2px; font-size: 11.5px; color: var(--ink3); }
+.staff-result-card .staff-replywrap { margin-top: 0; }
+.staff-result-empty { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px dashed var(--line2); border-radius: 9px; background: var(--surface2); }
+.staff-result-empty > b { font-size: 14px; }
+.staff-result-empty p { margin: 0; font-size: 12.5px; line-height: 1.75; color: var(--ink2); overflow-wrap: anywhere; }
+.staff-result-empty p.sub { font-size: 12px; color: var(--ink3); }
+
+/* 定位到某条动态时闪一下，别让人找不着 */
+.staff-flash { animation: staffFlash 1.3s ease-out; }
+@keyframes staffFlash {
+  0% { background: var(--accent2); box-shadow: inset 3px 0 0 var(--accent); }
+  100% { background: transparent; box-shadow: inset 3px 0 0 transparent; }
+}
+
+@media (max-width: 900px) {
+  .staff-ovgrid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .staff-ovcol + .staff-ovcol { padding-top: 10px; border-top: 1px solid var(--line); }
+  .staff-result-head time { margin-left: 0; }
+}
+@media (max-width: 640px) {
+  .staff-result-fact .btn, .staff-file-act .btn, .staff-inboxact .btn { flex: 0 1 auto; }
+  .staff-result-title { flex-basis: 100%; }
+  .staff-assign-job { flex-basis: 100%; }
+}

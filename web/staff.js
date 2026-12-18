@@ -88,6 +88,210 @@ window.mountStaff=function(p,cols){
     return Number.isFinite(n)?n:0;
   }
 
+  /* --------------------------------------------------- 成果 / 分工 / 复核数据
+     字段契约来自 /staff/state（team-engine 定稿）：顶层 results、work 的
+     assignedBy/goal/deliverable/requires/reviewer、plan/summary 的 assignments、
+     review 的 author/reviewer/artifacts/delivery、capabilities。
+     旧房间没有这些字段时回退到 tickets 里的 parent/actor/artifacts/release，
+     两种状态都能如实渲染，不假装新字段一定存在。 */
+  const REQUIREMENTS={read:"读文件",run:"运行命令",write:"写文件"};
+  const DELIVERABLES={text:"文本",files:"文件",branch:"分支"};
+
+  function errText(e){
+    const raw=String((e&&e.message)||e||"未知错误");
+    return typeof friendlyError==="function"?friendlyError(raw):raw;
+  }
+
+  function sizeText(n){
+    const v=Number(n)||0;
+    if(v<1024)return v+" B";
+    if(v<1024*1024)return (v/1024).toFixed(v<10240?1:0)+" KB";
+    return (v/1024/1024).toFixed(1)+" MB";
+  }
+
+  function firstLine(text,limit=72){
+    const raw=String(text||"");
+    const line=raw.split(/\r?\n/).find(x=>x.trim())||"";
+    const s=line.trim();
+    return s.length>limit?s.slice(0,limit)+"…":s;
+  }
+
+  function shortName(name,limit=26){
+    const base=String(name||"").split("/").pop()||"";
+    return base.length>limit?base.slice(0,limit)+"…":base;
+  }
+
+  const verdictLabel=v=>v==="pass"?"通过":v==="change"?"要求修改":v==="escalate"?"升级裁决":String(v||"");
+
+  function ticketById(b,id){
+    return (b&&Array.isArray(b.tickets)?b.tickets:[]).find(x=>x.id===id)||null;
+  }
+
+  function reviewsOf(b,workId){
+    return (b&&Array.isArray(b.tickets)?b.tickets:[]).filter(x=>x.kind==="review"&&x.parent===workId)
+      .sort((a,c)=>stamp(c.updated||c.at)-stamp(a.updated||a.at));
+  }
+
+  function latestReview(b,workId){return reviewsOf(b,workId)[0]||null;}
+
+  function originOf(b,t){
+    if(!t)return null;
+    if(t.assignedBy){
+      return {actor:t.assignedBy,kind:"",goal:String(t.goal||""),ticket:null};
+    }
+    let p=ticketById(b,t.parent),seen=0;
+    while(p&&seen++<8){
+      if(p.kind==="plan"||p.kind==="summary")return {actor:p.actor,kind:p.kind,goal:p.goal||p.text||"",ticket:p};
+      p=ticketById(b,p.parent);
+    }
+    return null;
+  }
+
+  function capabilitiesOf(b,name){
+    const caps=b&&b.capabilities&&typeof b.capabilities==="object"?b.capabilities[name]:null;
+    return caps&&typeof caps==="object"?caps:null;
+  }
+
+  function capabilityText(caps){
+    if(!caps)return null;
+    const on=[],off=[];
+    for(const k of Object.keys(REQUIREMENTS)){
+      if(caps[k]===true)on.push(REQUIREMENTS[k]);
+      else if(caps[k]===false)off.push(REQUIREMENTS[k]);
+    }
+    const onlyChat=!on.length&&off.length>0;
+    return {short:on.length?"可"+on.join("/"):(onlyChat?"仅对话":""),
+            full:[...on.map(x=>"可"+x),...off.map(x=>"不可"+x)].join(" · ")||"能力未声明",
+            onlyChat};
+  }
+
+  function capabilityChip(b,name){
+    const caps=capabilitiesOf(b,name);
+    const info=caps&&capabilityText(caps);
+    if(!info||!info.short)return "";
+    return `<span class="chip ${info.onlyChat?"danger":"ghost"} staff-cap" title="入职声明 · ${esc(info.full)}${caps.at?" · "+esc(timeText(caps.at)):""}">${esc(info.short)}</span>`;
+  }
+
+  function requirementWarning(b,name,requires){
+    const caps=capabilitiesOf(b,name);
+    if(!caps||!Array.isArray(requires)||!requires.length)return "";
+    const missing=requires.filter(k=>REQUIREMENTS[k]&&caps[k]===false).map(k=>REQUIREMENTS[k]);
+    if(!missing.length)return "";
+    return `<span class="chip danger staff-reqwarn" title="这项分工需要的${esc(missing.map(x=>"可"+x).join("、"))}，但「${esc(name)}」入职时声明不具备">未声明${esc(missing.map(x=>"可"+x).join("/"))}</span>`;
+  }
+
+  function deliverableText(value){
+    const v=String(value||"");
+    return DELIVERABLES[v]||v||"";
+  }
+
+  function requirementText(requires){
+    if(!Array.isArray(requires)||!requires.length)return "";
+    return requires.map(k=>REQUIREMENTS[k]||k).join("、");
+  }
+
+  function resultRelPath(dir,id,name){
+    if(dir)return `.task-center/employees/${dir}/${name}`;
+    if(id)return `.task-center/employees/output/${id}/${name}`;
+    return name;
+  }
+
+  /* 正式成果：优先用后端 results（含归档信息），旧状态回退到 accepted work。
+     两种来源统一成同一结构，渲染与测试只看这一份。 */
+  function resultList(b){
+    const tickets=Array.isArray(b&&b.tickets)?b.tickets:[];
+    const fromTickets=()=>tickets.filter(t=>t.kind==="work"&&t.status==="accepted").map(t=>{
+      const review=latestReview(b,t.id);
+      const files=Object.entries(t.artifacts||{}).map(([name,r])=>{
+        const info=r&&typeof r==="object"?r:{};
+        return {name,size:Number(info.size)||0,ok:info.ok!==false,detail:String(info.detail||""),sha256:String(info.sha256||"")};
+      });
+      return {
+        id:t.id,author:String(t.actor||""),title:firstLine(t.text,64)||"未命名成果",goal:String(t.goal||""),
+        at:t.updated||t.at||"",acceptedAt:t.updated||t.at||"",
+        files,hasFiles:files.length>0,delivery:files.length?"files":"text",text:String(t.reply||""),
+        reviewer:review?String(review.actor||""):String(t.reviewer||""),release:String(t.release||""),
+        dir:t.release?`results/${t.release}`:"",archived:!!t.release,proactive:!!t.proactive,
+        criteria:Array.isArray(t.criteria)?t.criteria:[],proof:Array.isArray(review&&review.proof)?review.proof:[],
+        ticket:t,review
+      };
+    });
+    let raw=null;
+    if(Array.isArray(b&&b.results)){
+      raw=b.results.map(r=>{
+        const item=r&&typeof r==="object"?r:{};
+        const t=ticketById(b,item.ticket||item.id);
+        const review=t?latestReview(b,t.id):null;
+        const files=(Array.isArray(item.files)?item.files:[]).map(f=>{
+          const info=f&&typeof f==="object"?f:{};
+          return {name:String(info.name||""),size:Number(info.size!=null?info.size:info.bytes)||0,ok:info.ok!==false,
+                  detail:String(info.detail||""),sha256:String(info.sha256||"")};
+        }).filter(f=>f.name);
+        const release=String(item.release||item.name||(t&&t.release)||"");
+        const acceptedAt=String(item.accepted_at||item.acceptedAt||item.at||(t&&(t.updated||t.at))||"");
+        const legacyId=String(item.id||item.ticket||(t&&t.id)||"");
+        const itemPath=String(item.path||item.dir||"");
+        return {
+          id:legacyId,author:String(item.author||item.actor||(t&&t.actor)||""),
+          actor:String(item.actor||""),
+          title:String(item.title||firstLine(item.goal||(t&&t.text)||"",64)||"未命名成果"),
+          goal:String(item.goal||(t&&t.goal)||""),
+          at:acceptedAt,acceptedAt,
+          files,hasFiles:item.hasFiles!=null?!!item.hasFiles:files.length>0,
+          delivery:String(item.delivery||(files.length?"files":"text")),text:String(item.text||(t&&t.reply)||""),
+          reviewer:String((review&&review.actor)||item.reviewer||""),release,
+          dir:String(itemPath||(release?`results/${release}`:"")),
+          archived:item.archived!=null?!!item.archived:!!release,
+          proactive:!!item.proactive,criteria:Array.isArray(item.criteria)?item.criteria:[],
+          proof:Array.isArray(item.proof)?item.proof:[],ticket:t,review,manifest:String(item.manifest||""),
+          ticketShort:String(item.ticket_short||""),manifestPath:String(item.manifest||"")
+        };
+      }).filter(r=>r.id||r.title);
+    }
+    const list=raw&&raw.length?raw:fromTickets();
+    list.sort((a,c)=>stamp(c.at)-stamp(a.at));
+    for(const r of list){
+      const dir=r.dir||(r.release?`results/${r.release}`:"");
+      for(const f of r.files)f.path=resultRelPath(dir,r.id,f.name);
+      // 人工采纳：成果有 decision 但最新 review 不是 pass（例如升级裁决后你采纳）。
+      r.byUser=!!(r.ticket&&r.ticket.decision&&!(r.review&&r.review.verdict==="pass"));
+      r.reviewerText=r.reviewer
+        ? (r.byUser?"人工采纳 · 你":`复核通过 · ${r.reviewer}（非作者）`)
+        : (r.byUser?"人工采纳 · 你":"验收通过");
+      r.canDownload=!!(r.hasFiles&&r.files.length);
+      r.kindLabel=r.delivery==="branch"?"分支成果":r.delivery==="text"?"文本成果":
+        r.delivery==="none"?"无文件成果":(r.canDownload?"文件成果":"文本成果");
+      r.reviewText=r.review&&r.review.reply?String(r.review.reply):"";
+      r.decision=String((r.ticket&&r.ticket.decision)||"");
+    }
+    return list;
+  }
+
+  /* 讨论聚合：overview 与动态流共用同一份分组，避免两处各算各的。 */
+  function discussionGroups(b){
+    const tickets=Array.isArray(b&&b.tickets)?b.tickets:[];
+    const groups=new Map();
+    tickets.forEach((t,index)=>{
+      if(t.kind!=="opinion"&&t.kind!=="summary")return;
+      const gid=String(t.group||t.id||"");
+      if(!groups.has(gid))groups.set(gid,[]);
+      groups.get(gid).push(t);
+    });
+    const out=[];
+    for(const [gid,list] of groups){
+      const opinions=list.filter(t=>t.kind==="opinion");
+      const summary=list.find(t=>t.kind==="summary")||null;
+      const first=opinions[0]||summary||list[0]||{};
+      const time=Math.max(...list.map(t=>stamp(t.updated||t.at)),0);
+      const seq=Math.max(...list.map(t=>tickets.indexOf(t)),0);
+      out.push({gid,list,opinions,summary,issue:issueOf(first.text),
+                done:opinions.filter(t=>t.status==="done").length,
+                waiting:opinions.filter(t=>t.status==="pending").map(t=>t.actor),time,seq});
+    }
+    out.sort((a,c)=>(c.time-a.time)||(c.seq-a.seq));
+    return out;
+  }
+
   function isSystemEvent(e){
     if(!e)return false;
     const text=String(e.text||"").trim();
@@ -96,9 +300,9 @@ window.mountStaff=function(p,cols){
     return String(e.actor||"")===OWNER&&SYSTEM_TEXT.test(text);
   }
 
-  async function copy(text){
-    try{await navigator.clipboard.writeText(text);toast("已复制");}
-    catch{prompt("复制以下内容",text);}
+  async function copy(text,okMsg="已复制"){
+    try{await navigator.clipboard.writeText(text);toast(okMsg);}
+    catch{prompt("无法自动复制，请手动复制以下内容",text);}
   }
 
   function randomSuffix(){
@@ -107,16 +311,16 @@ window.mountStaff=function(p,cols){
   }
 
   function inviteText(b){
-    return dutyText(b,"请作为本团队长期 AI 员工入职，登记唯一化名和专长。");
+    return dutyText(b,"请作为本团队长期 AI 员工入职，登记唯一化名和专长，并先说明：你能否在本会话持续前台值守（常驻式），还是只能被唤醒（被唤醒式，不会自动接单）；能否读取本机文件、运行命令、写入文件。");
   }
 
   function dutyText(b,start,name){
     const room=b.entry.slice(0,-9);
-    return `${start}阅读并遵循「${b.entry}」。默认持续轮询，处理指派、讨论和提及。请先实际尝试在当前会话前台执行 python -B "${b.runner}" --wait --name "${name||"你的化名"}" "${room}"${name?"":"（替换化名）"}，按协议响应验证并反复等待。没有待办或等待超时也要再次调用，直到我要求停止或你被移出。若宿主限制前台等待，检查可用的本地监听和定时唤醒能力。仅当确实无法持续接单时才降级，说明尝试和具体限制，不要只写一次心跳就宣称常驻。`;
+    return `${start}阅读并遵循「${b.entry}」。默认按常驻式持续轮询，处理指派、讨论和提及。请先实际尝试在当前会话前台执行 python -B "${b.runner}" --wait --name "${name||"你的化名"}" "${room}"${name?"":"（替换化名）"}，按协议响应验证并反复等待。没有待办或等待超时也要再次调用，直到我要求停止或你被移出。若宿主限制前台等待，检查可用的本地监听和定时唤醒能力。仅当确实无法持续接单时才降级为被唤醒式，说明尝试和具体限制，不要只写一次心跳就宣称常驻；被唤醒式不会自动接单，需要我每次另发唤醒指令。`;
   }
 
   function wakeText(b,n,tid){
-    return `请以员工「${n}」身份值守一轮：读取并遵循「${b.entry}」，查看 .task-center/employees/board.json，办完你名下全部 status=pending 的待办${tid?`（先办 ${tid}）`:""}，一次一件、从早到晚，按协议回复。没有常驻能力，结束时请如实说明，不要声称仍在监听。`;
+    return `请以员工「${n}」身份值守一轮：读取并遵循「${b.entry}」，查看 .task-center/employees/board.json，办完你名下全部 status=pending 的待办${tid?`（先办 ${tid}）`:""}，一次一件、从早到晚，按协议回复。没有常驻能力，结束时请如实说明，不要声称仍在监听；本轮结束后停在当前会话等待下一次唤醒（被唤醒式不会自动接单）。`;
   }
 
   function toolCommand(t){
@@ -142,7 +346,10 @@ window.mountStaff=function(p,cols){
       String(b.entry||""),String(b.runner||""),people,String(b.lead||""),!!b.paused,String(b.warning||""),
       b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
       tickets.map(t=>[t.id,t.kind,t.actor,t.status,t.attempt,t.updated||t.at,t.text,t.reply,t.reason,
-                     t.decision,t.verdict,t.group,t.task,t.parent]),
+                     t.decision,t.verdict,t.group,t.task,t.parent,t.release,t.goal,t.handoff,
+                     t.assignedBy,t.deliverable,t.requires,t.reviewer,t.author,t.delivery,t.managed,!!t.proactive,
+                     t.criteria,t.proof,t.sources,t.assignments,
+                     t.artifacts?Object.keys(t.artifacts).sort().map(n=>[n,t.artifacts[n]&&t.artifacts[n].size,t.artifacts[n]&&t.artifacts[n].ok]):null]),
       events.map(e=>[e.at,e.actor,e.text,e.tid||""]),
       Object.keys(presence).sort().map(n=>[n,Math.floor(Number(presence[n])/PRESENCE_BUCKET)||0]),
       tools.map(t=>{
@@ -150,6 +357,7 @@ window.mountStaff=function(p,cols){
         return [String(tool.id||""),String(tool.label||""),!!tool.available,toolCommand(tool),
                 String(tool.hint||""),String(tool.reason||"")];
       }),
+      b.results,b.capabilities,
       b.hired?[b.hired.name,b.hired.label]:null
     ]);
   }
@@ -261,7 +469,7 @@ window.mountStaff=function(p,cols){
         ${note?`<div class="staff-toolnote ${ok?"":"warn"}">${esc(note)}</div>`:""}
         <div class="staff-toolact">
           <button class="btn primary" data-hire="${esc(id)}" ${ok?"":"disabled"} title="${ok?"":"本机当前无法启动，原因见上方"}">启动值守</button>
-          <button class="btn" data-copytool="${esc(id)}">复制命令</button>
+          <button class="btn" data-copytool="${esc(id)}" title="复制完整启动命令，可粘贴到已有凭据的终端里运行">复制命令</button>
         </div>
       </div>`;
     }).join("");
@@ -272,11 +480,11 @@ window.mountStaff=function(p,cols){
     return `<section class="panel staff-hire" id="staffHire" ${hireOpen?"":"hidden"}>
       <h3>邀请员工</h3>
       <div class="sbody">
-        <div class="staff-hirefoot"><button class="btn primary" id="staffInvite">复制通用邀请</button>
-          <span class="hint">发给任意能读写本地文件的 AI 会话。持续自动处理需要常驻值守。</span>
+        <div class="staff-hirefoot"><button class="btn primary" id="staffInvite" title="复制一段邀请指令，发给能读写本机文件的 AI 会话">复制员工邀请</button>
+          <span class="hint">推荐用下面的<b>本机常驻值守</b>：它会自动持续接单。复制邀请适合已有会话，但对方必须能<b>常驻轮询</b>才会自动处理；只能被唤醒的成员不会自动接单，需要你在成员卡点「复制唤醒指令」逐次叫醒。</span>
         </div>
         <details class="staff-details" data-dkey="local-tools" ${openDetails.has("local-tools")?"open":""}><summary>本机常驻值守</summary>
-        <p class="hint">一键启动的是<b>本机常驻值守进程</b>（join.py --employee 轮询待办），不设调用次数上限；它不是子 agent，关闭那个窗口就停止值守，不会留下后台进程。标为“不可用”的工具仍可复制命令，在已有凭据的终端里自行运行。</p>
+        <p class="hint">一键启动的是<b>本机常驻值守进程</b>（join.py --employee 轮询待办），不设调用次数上限；它不是子 agent，关闭那个窗口就停止值守，不会留下后台进程。标为“不可用”的工具仍可复制命令，在已有凭据的终端里自行运行。入职时成员会声明能否读文件/运行命令，成员卡会显示这些能力。</p>
         ${note?`<p class="staff-hired">已启动 ${esc(note.label||"值守")} 值守 · ${esc(note.name||"")}，等它响应看板验证后显示常驻。</p>`:""}
         <div class="staff-tools">${toolRows(b,tools)}</div>
         </details>
@@ -312,12 +520,13 @@ window.mountStaff=function(p,cols){
           ${load.queue.map((id,i)=>{const t=tickets.find(x=>x.id===id);return t?`<button data-find="${esc(id)}">${i+1}. ${esc(types[t.kind])} · ${esc(t.text.slice(0,42))}</button>`:"";}).join("")}
         </details>`:""}
         <div class="mmeta">${esc(pr.text)}</div>
+        ${capabilityChip(b,n)?`<div class="mcaps">${capabilityChip(b,n)}</div>`:""}
         <p class="msub" title="${esc(expertise)}">${esc(expertise||"未填写专长")}</p>
         <div class="mact">
-          ${b.desks?.[n]?`<button class="btn" data-desk="${esc(n)}">工作区</button>`:""}
-          ${pr.on?"":`<button class="btn" data-resume="${esc(n)}">复制续岗指令</button>`}
-          <button class="btn" data-wake="${esc(n)}">仅唤醒一轮</button>
-          ${n===b.lead?"":`<button class="btn" data-lead="${esc(n)}">设为主 AI</button>`}
+          ${b.desks?.[n]?`<button class="btn" data-desk="${esc(n)}" title="在系统文件管理器中打开该员工的工作区">工作区</button>`:""}
+          ${pr.on?"":`<button class="btn" data-resume="${esc(n)}" title="复制续岗指令，发给它原来的会话；恢复常驻值守">复制续岗指令</button>`}
+          <button class="btn" data-wake="${esc(n)}" title="唤醒只复制指令：请把复制的内容发给该员工所在会话，它会处理一轮（被唤醒式不会自动接单）">复制唤醒指令</button>
+          ${n===b.lead?"":`<button class="btn" data-lead="${esc(n)}" title="改派主 AI；待处理的规划、汇总与验收会移交">设为主 AI</button>`}
           <button class="btn" data-remove="${esc(n)}">移出</button>
         </div>
       </article>`;
@@ -331,18 +540,157 @@ window.mountStaff=function(p,cols){
   }
 
   /* ------------------------------------------------------------- 动态流条目 */
+  function replyLabel(t){
+    return t.kind==="plan"?"主 AI 规划":t.kind==="summary"?"主 AI 汇总":t.kind==="review"?"验收意见":
+      t.kind==="work"?"交付说明":t.kind==="opinion"?"意见":t.kind==="mention"?"回复":"回复";
+  }
+
   function replyHtml(t){
     const reply=String(t.reply||"");
     if(!reply)return "";
     const dkey="r-"+t.id;
+    const label=replyLabel(t);
     // 验收回复默认展开；其余过长折叠，避免一条千字回复把页面撑爆。
     if(t.kind==="review"||reply.length<=REPLY_OPEN_LIMIT){
-      return `<blockquote class="staff-reply">${esc(reply)}</blockquote>`;
+      return `<div class="staff-replywrap"><div class="staff-replylabel">${esc(label)}</div><blockquote class="staff-reply">${esc(reply)}</blockquote></div>`;
     }
     return `<details class="staff-details" data-dkey="${esc(dkey)}" ${openDetails.has(dkey)?"open":""}>
-      <summary>回复 · ${reply.length} 字</summary>
-      <blockquote class="staff-reply">${esc(reply)}</blockquote>
+      <summary>${esc(label)} · ${reply.length} 字</summary>
+      <div class="staff-replywrap"><blockquote class="staff-reply">${esc(reply)}</blockquote></div>
     </details>`;
+  }
+
+  function chipForStatus(st){
+    return ["blocked","decision"].includes(st)?"danger":st==="pending"?"stage":"done";
+  }
+
+  function workStatusLabel(t){
+    return t.status==="pending"?"待执行":t.status==="blocked"?"受阻":t.status==="decision"?"待你裁决":
+      t.status==="accepted"?"已通过":t.status==="stopped"?"已停止":t.status==="returned"?"已退回":
+      t.status==="done"?"已交付":t.status||"";
+  }
+
+  function assignmentLine(t){
+    if(t.kind!=="work")return "";
+    const origin=originOf(lastState,t);
+    if(!origin)return `<p class="staff-meta staff-assignline">派工 · 直接指派</p>`;
+    const via=origin.kind==="summary"?"汇总":"规划";
+    const deliverable=deliverableText(t.deliverable);
+    const requires=requirementText(t.requires);
+    return `<p class="staff-meta staff-assignline">派工 · 由 <b>${esc(origin.actor)}</b> 在${via}中分配${origin.goal?` · 目标「${esc(firstLine(origin.goal,48))}」`:""}${deliverable?` · 交付形式：${esc(deliverable)}`:""}${requires?` · 需要：${esc(requires)}`:""} ${requirementWarning(lastState,t.actor,t.requires)}</p>`;
+  }
+
+  function reviewContext(b,t){
+    if(t.kind!=="review")return "";
+    const work=ticketById(b,t.parent);
+    const author=String(t.author||(work&&work.actor)||"");
+    const reviewer=String(t.actor||t.reviewer||"");
+    if(!author&&!reviewer)return "";
+    const self=!!author&&author===reviewer;
+    return `<p class="staff-meta staff-reviewline">复核人 · <b>${esc(reviewer)}</b>${author?` · 复核对象 · <b>${esc(author)}</b> 的交付`:""}${self?' <span class="chip danger">作者自验</span>':"（非作者）"}${t.goal?` · 目标「${esc(firstLine(t.goal,48))}」`:""}${t.deliverable?` · 交付形式：${esc(deliverableText(t.deliverable))}`:""}</p>`;
+  }
+
+  function reviewerMeta(b,t){
+    if(t.kind!=="work")return "";
+    const review=latestReview(b,t.id);
+    const reviewer=String((review&&review.actor)||t.reviewer||"");
+    if(!review&&!reviewer)return "";
+    if(review){
+      const self=review.actor===t.actor;
+      if(review.status==="pending"){
+        return `<p class="staff-meta staff-reviewline">复核人 · <b>${esc(review.actor)}</b>${self?' <span class="chip danger">作者自验</span>':"（非作者）"} · 正在验收</p>`;
+      }
+      if(review.status==="done"){
+        return `<p class="staff-meta staff-reviewline">复核人 · <b>${esc(review.actor)}</b>${self?' <span class="chip danger">作者自验</span>':"（非作者）"} · ${esc(verdictLabel(review.verdict))}${t.status==="decision"?" · 待你裁决":""} · ${esc(timeText(review.updated||review.at))}</p>`;
+      }
+      return `<p class="staff-meta staff-reviewline">复核人 · <b>${esc(review.actor)}</b> · ${esc(status[review.status]||review.status||"已停止")}${review.reason?" · "+esc(review.reason):""}</p>`;
+    }
+    return t.status==="pending"||t.status==="blocked"
+      ?`<p class="staff-meta staff-reviewline">复核人 · <b>${esc(reviewer)}</b>（非作者）· 交付后验收</p>`:"";
+  }
+
+  function assignmentsHtml(b,t){
+    if(t.kind!=="plan"&&t.kind!=="summary")return "";
+    const tickets=Array.isArray(b.tickets)?b.tickets:[];
+    const children=tickets.filter(x=>x.kind==="work"&&x.parent===t.id);
+    const declared=t.assignments&&typeof t.assignments==="object"?Object.entries(t.assignments):[];
+    if(!declared.length&&!children.length){
+      if(t.status==="pending")return `<p class="staff-meta staff-assignline">等待主 AI 给出分工${t.kind==="summary"?"与结论":""}。</p>`;
+      if(t.kind==="plan")return `<p class="staff-meta staff-assignline">未派工：主 AI 直接作答或转为讨论，本次没有执行工单。</p>`;
+      return "";
+    }
+    if(declared.length){
+      return `<div class="staff-assign">
+        <div class="staff-assign-title">分工 · 谁做什么 · ${declared.length} 项</div>
+        ${declared.map(([who,a])=>{
+          const info=a&&typeof a==="object"?a:{job:String(a||""),criteria:[],deliverable:"",requires:[],reviewer:""};
+          const job=String(info.job||"");
+          const child=children.find(w=>w.actor===who&&w.text===job)||children.find(w=>w.actor===who);
+          const criteria=Array.isArray(info.criteria)?info.criteria:[];
+          const reviewer=String(info.reviewer||(child&&child.reviewer)||"");
+          return `<div class="staff-assign-row" data-assignee="${esc(who)}">
+            <b>${esc(who)}</b>
+            <span class="staff-assign-job">${esc(job)}</span>
+            <span class="staff-assign-tags">
+              ${info.deliverable?`<span class="chip ghost">交付 ${esc(deliverableText(info.deliverable))}</span>`:""}
+              ${criteria.length?`<span class="chip ghost">${criteria.length} 条验收标准</span>`:""}
+              ${Array.isArray(info.requires)&&info.requires.length?`<span class="chip ghost">需要 ${esc(requirementText(info.requires))}</span>`:""}
+              ${requirementWarning(b,who,info.requires)}
+              ${reviewer?`<span class="chip ghost">复核 ${esc(reviewer)}</span>`:""}
+            </span>
+            ${child?`<button class="btn" data-find="${esc(child.id)}">查看执行</button>`:""}
+          </div>`;
+        }).join("")}
+      </div>`;
+    }
+    return `<div class="staff-assign">
+      <div class="staff-assign-title">分工 · 谁做什么 · ${children.length} 项</div>
+      ${children.map(w=>{
+        const rv=latestReview(b,w.id);
+        return `<div class="staff-assign-row" data-assignee="${esc(w.actor)}">
+          <b>${esc(w.actor)}</b>
+          <span class="staff-assign-job">${esc(w.text)}</span>
+          <span class="staff-assign-tags">
+            <span class="chip ${chipForStatus(w.status)}">${esc(workStatusLabel(w))}${w.attempt>1?` · 第 ${w.attempt} 次`:""}</span>
+            ${Array.isArray(w.criteria)&&w.criteria.length?`<span class="chip ghost">${w.criteria.length} 条验收标准</span>`:""}
+            ${requirementWarning(b,w.actor,w.requires)}
+            ${rv?`<span class="chip ghost">${rv.status==="pending"?"验收人 "+esc(rv.actor):rv.status==="done"?esc(verdictLabel(rv.verdict))+" · "+esc(rv.actor):""}</span>`:""}
+          </span>
+          <button class="btn" data-find="${esc(w.id)}">查看执行</button>
+        </div>`;
+      }).join("")}
+    </div>`;
+  }
+
+  function criteriaHtml(t){
+    const criteria=Array.isArray(t.criteria)?t.criteria:[];
+    if(!criteria.length)return "";
+    const proof=Array.isArray(t.proof)?t.proof:[];
+    const showProof=t.kind==="review"||proof.length;
+    return `<div class="staff-criteria">
+      <div class="staff-criteria-title">${showProof?"验收标准与证据":"验收标准"} · ${criteria.length} 条</div>
+      ${criteria.map((c,i)=>`<div class="staff-criteria-row"><span class="staff-criteria-no">${i+1}.</span><span>${esc(c)}${proof[i]?`<span class="staff-proof">证据：${esc(proof[i])}</span>`:""}</span></div>`).join("")}
+    </div>`;
+  }
+
+  function filesHtml(t,downloadId){
+    const entries=Object.entries(t.artifacts||{});
+    if(!entries.length)return "";
+    const id=downloadId||t.id;
+    return `<div class="staff-files">
+      <div class="staff-files-title">${t.kind==="review"?"待复核交付文件":"交付文件"} · ${entries.length} 个</div>
+      ${entries.map(([name,r])=>{
+        const info=r&&typeof r==="object"?r:{};
+        const ok=info.ok!==false;
+        return `<div class="staff-file-row">
+          <div class="staff-file-name"><b>${esc(name)}</b><span class="sub">${esc(sizeText(info.size))}${info.sha256?` · sha256 ${esc(String(info.sha256).slice(0,12))}…`:""}${info.detail?" · "+esc(info.detail):""}${ok?"":" · 检查未通过"}</span></div>
+          <div class="staff-file-act">
+            <button class="btn" data-download="${esc(id)}" data-file="${esc(name)}" title="下载 ${esc(name)}">下载 ${esc(shortName(name))}</button>
+            <button class="btn" data-copyresult="${esc(resultRelPath("",id,name))}">复制路径</button>
+          </div>
+        </div>`;
+      }).join("")}
+    </div>`;
   }
 
   function ticketHtml(t){
@@ -350,35 +698,41 @@ window.mountStaff=function(p,cols){
     const load=lastState?.workload?.[t.actor];
     const position=load?.queue.indexOf(t.id)??-1;
     const st=load?.current===t.id?"处理中":position>=0?"排队第 "+(position+1)+" 位":status[t.status]||t.status||"";
-    const chip=["blocked","decision"].includes(t.status)?"danger":t.status==="pending"?"stage":"done";
+    const chip=chipForStatus(t.status);
     const attempt=Number(t.attempt)||1;
-    const verdict=t.kind==="review"&&t.verdict
-      ?(t.verdict==="pass"?"通过":t.verdict==="change"?"要求修改":t.verdict==="escalate"?"升级裁决":String(t.verdict))
-      :"";
-    return `<article class="rt-event staff-item" data-tid="${esc(t.id)}">
+    const verdict=t.kind==="review"&&t.verdict?verdictLabel(t.verdict):"";
+    const delivery=t.kind==="review"&&t.delivery?String(t.delivery):"";
+    return `<article class="rt-event staff-item" data-tid="${esc(t.id)}" data-kind="${esc(t.kind||"")}">
       <div class="staff-itemhead">
         <span class="chip ${chip}">${esc(ty)}</span>
         <span class="chip ghost">${esc(st)}</span>
         <b>${esc(t.actor)}</b>
         ${t.kind==="work"||t.kind==="review"?`<span class="staff-attempt">第 ${attempt}/3 次</span>`:""}
+        ${t.kind==="work"&&t.status==="accepted"?`<span class="chip done">已进正式成果</span>`:""}
         <time>${esc(timeText(t.updated||t.at))}</time>
       </div>
+      ${assignmentLine(t)}
+      ${reviewContext(lastState,t)}
       <p class="staff-text">${esc(t.text)}</p>
       ${t.handoff?`<p class="staff-meta">接手自 ${esc(t.handoff)}</p>`:""}
       ${t.sources?.length?`<p class="staff-meta">原始资料 · ${esc(t.sources.join("、"))}</p>`:""}
+      ${assignmentsHtml(lastState,t)}
+      ${delivery?`<div class="staff-replywrap"><div class="staff-replylabel">作者交付说明</div><blockquote class="staff-reply">${esc(delivery)}</blockquote></div>`:""}
       ${replyHtml(t)}
-      ${(t.criteria||[]).map((c,i)=>`<p class="staff-meta">${i+1}. ${esc(c)}${t.proof?.[i]?" · "+esc(t.proof[i]):""}</p>`).join("")}
-      ${Object.entries(t.artifacts||{}).map(([name,r])=>`<p class="staff-meta"><button class="btn" data-download="${esc(t.id)}" data-file="${esc(name)}">下载 ${esc(name)}</button> ${r.ok?"":"检查失败 · "}${esc(r.detail)}</p>`).join("")}
-      ${t.reason?`<p class="staff-meta">转交理由 · ${esc(t.reason)}</p>`:""}
-      ${t.decision?`<p class="staff-meta">${t.status==="accepted"?"采纳理由":"裁决"} · ${esc(t.decision)}</p>`:""}
+      ${criteriaHtml(t)}
+      ${filesHtml(t,t.kind==="review"?(t.parent||t.id):t.id)}
+      ${t.reason?`<p class="staff-meta">${t.kind==="work"?"受阻或退回原因":"转交理由"} · ${esc(t.reason)}</p>`:""}
+      ${t.decision?`<p class="staff-meta">${t.kind==="work"&&t.status==="accepted"?"采纳理由":"裁决"} · ${esc(t.decision)}</p>`:""}
+      ${t.kind==="work"?reviewerMeta(lastState,t):""}
       ${verdict?`<p class="staff-meta">验收结论 · ${esc(verdict)}</p>`:""}
       <div class="staff-itemact">
-        ${t.status==="pending"?`<button class="btn" data-wake="${esc(t.actor)}|${esc(t.id)}">唤醒</button><button class="btn" data-cancel="${esc(t.id)}">终止本组</button>`:""}
-        ${position>=0&&t.managed&&t.kind==="work"&&!lastState.paused?Object.entries(lastState.workload)
+        ${t.kind==="work"&&t.status==="accepted"?`<button class="btn" data-openresults>查看正式成果</button>`:""}
+        ${t.status==="pending"?`<button class="btn" data-wake="${esc(t.actor)}|${esc(t.id)}" title="复制唤醒指令，发给该员工所在会话">复制唤醒指令</button><button class="btn" data-cancel="${esc(t.id)}">终止本组</button>`:""}
+        ${position>=0&&t.managed&&t.kind==="work"&&t.status!=="returned"&&!lastState.paused?Object.entries(lastState.workload)
           .filter(([n,x])=>n!==lastState.lead&&n!==t.actor&&x.state==="idle")
-          .map(([n])=>`<button class="btn" data-transfer="${esc(t.id)}" data-to="${esc(n)}">转交给 ${esc(n)}</button>`).join(""):""}
+          .map(([n])=>`<button class="btn" data-transfer="${esc(t.id)}" data-to="${esc(n)}" title="把这项未开始的工单转给空闲员工">转交给 ${esc(n)}</button>`).join(""):""}
         ${retryHtml(t)}
-        ${t.status==="decision"?`<button class="btn primary" data-accept="${esc(t.id)}">采纳</button><button class="btn" data-end="${esc(t.id)}">终止</button>`:""}
+        ${t.status==="decision"?`<button class="btn primary" data-accept="${esc(t.id)}">采纳并归档</button><button class="btn" data-end="${esc(t.id)}">不采纳 · 终止</button>`:""}
       </div>
     </article>`;
   }
@@ -401,6 +755,7 @@ window.mountStaff=function(p,cols){
     const first=opinions[0]||summary||list[0]||{};
     const issue=issueOf(first.text);
     const done=opinions.filter(t=>t.status==="done").length;
+    const waiting=opinions.filter(t=>t.status==="pending").map(t=>t.actor);
     // 意见和汇总都可能是等待中的待办；只按 opinion 算会让“意见已收齐、汇总
     // 挂在主 AI 手里”的讨论失去终止入口。
     const pending=[...opinions,...(summary?[summary]:[])].filter(t=>t.status==="pending");
@@ -409,28 +764,31 @@ window.mountStaff=function(p,cols){
       const pr=presenceInfo(t.actor);
       const isDone=t.status==="done";
       const chipText=isDone?"已回复":t.status==="pending"?"等待回复":(status[t.status]||"未回复");
-      return `<div class="dreply ${isDone?"":"pending"}">
+      return `<div class="dreply ${isDone?"":"pending"}" data-opinion="${esc(t.id)}" data-actor="${esc(t.actor)}">
         <div class="dwho">
           <span class="mdot ${pr.on?"on":""}"></span><b>${esc(t.actor)}</b>
+          ${t.actor===lastState?.lead?'<span class="chip ghost">主 AI</span>':""}
           <span class="chip ${isDone?"done":t.status==="pending"?"stage":"ghost"}">${esc(chipText)}</span>
           ${retryHtml(t)}
-          ${t.status==="pending"?`<button class="btn" data-wake="${esc(t.actor)}|${esc(t.id)}">唤醒</button>`:""}
+          ${t.status==="pending"?`<button class="btn" data-wake="${esc(t.actor)}|${esc(t.id)}" title="复制唤醒指令，发给该员工所在会话">复制唤醒指令</button>`:""}
         </div>
-        ${isDone?`<p>${esc(t.reply||"（空回复）")}</p>`:`<p class="sub">${t.status==="pending"?"还没有回复。":esc(status[t.status]||t.status||"未回复")}</p>`}
+        ${isDone?`<p>${esc(t.reply||"（空回复）")}</p>`:`<p class="sub">${t.status==="pending"?"还没有回复。":esc(status[t.status]||t.status||"未回复")}${t.reason?" · "+esc(t.reason):""}</p>`}
       </div>`;
     }).join("");
     const sumBlock=`<div class="dsum">
-      <div class="dwho"><span class="chip stage">汇总</span>${summary&&summary.status==="done"&&summary.actor?`<b>${esc(summary.actor)}</b>`:""}</div>
+      <div class="dwho"><span class="chip stage">汇总</span>${summary&&summary.actor?`<b>${esc(summary.actor)}</b>`:""}${summary?`<span class="chip ${summary.status==="done"?"done":summary.status==="pending"?"stage":"ghost"}">${esc(summary.status==="done"?"已汇总":summary.status==="pending"?"待汇总":status[summary.status]||summary.status)}</span>`:""}</div>
       ${summary
         ?(summary.status==="done"?`<p>${esc(summary.reply||summary.text||"（空汇总）")}</p>`
           :summary.status==="stopped"?'<p class="sub">讨论已停止，没有汇总。</p>'
           :'<p class="sub">等待主 AI 汇总。</p>')
         :'<p class="sub">全员回复后由主 AI 汇总。</p>'}
     </div>`;
+    const progress=`已回复 ${done}/${opinions.length}`+(waiting.length?` · 等待 ${waiting.map(esc).join("、")}`:"")+
+      (summary?(summary.status==="done"?" · 已汇总":summary.status==="pending"?" · 待汇总":""):"");
     return `<article class="rt-event discussion" data-gid="${esc(gid)}">
       <div class="dhead">
         <span class="chip stage">讨论</span>
-        <span class="staff-attempt">已回复 ${done}/${opinions.length}</span>
+        <span class="staff-attempt">${esc(progress)}</span>
         <time>${esc(timeText(time))}</time>
       </div>
       <p class="dissue">${esc(issue)}</p>
@@ -476,18 +834,186 @@ window.mountStaff=function(p,cols){
     </div>`;
   }
 
-  function inboxHtml(tickets){
-    const ready=tickets.filter(t=>t.status==="accepted"&&t.artifacts).reverse();
+  /* 协作进度：把“谁做什么、讨论谁回了、谁在复核”从工单里提炼到页面顶部。
+     只用 state 里已有的字段（以及 team-engine 已确认的 assignments/reviewer 等），
+     缺字段时按 parent 回退；没有对应工单就不显示这一栏，不写死文案。 */
+  function overviewHtml(b){
+    const tickets=Array.isArray(b.tickets)?b.tickets:[];
+    const works=tickets.filter(t=>t.kind==="work");
+    const active=works.filter(t=>["pending","blocked","decision"].includes(t.status))
+      .sort((a,c)=>stamp(c.updated||c.at)-stamp(a.updated||a.at));
+    const accepted=works.filter(t=>t.status==="accepted")
+      .sort((a,c)=>stamp(c.updated||c.at)-stamp(a.updated||a.at));
+    const groups=discussionGroups(b);
+    const reviews=tickets.filter(t=>t.kind==="review");
+    const pendingReviews=reviews.filter(t=>t.status==="pending")
+      .sort((a,c)=>stamp(c.updated||c.at)-stamp(a.updated||a.at));
+    if(!works.length&&!groups.length&&!reviews.length)return "";
+    const workRows=active.slice(0,4).map(w=>{
+      const rv=latestReview(b,w.id);
+      const reviewer=rv?`${rv.status==="pending"?"验收人 "+esc(rv.actor):rv.status==="done"?esc(verdictLabel(rv.verdict))+" · "+esc(rv.actor):""}`
+        :(w.reviewer?`复核人 ${esc(w.reviewer)}`:"");
+      return `<button class="staff-ovrow" data-find="${esc(w.id)}">
+        <span class="chip ${chipForStatus(w.status)}">${esc(workStatusLabel(w))}</span>
+        <b>${esc(w.actor)}</b>
+        <span class="staff-ovtext">${esc(firstLine(w.text,48))}</span>
+        ${reviewer?`<span class="staff-ovwho">${reviewer}</span>`:""}
+      </button>`;
+    }).join("");
+    const workEmpty=!workRows
+      ?`<p class="sub">${works.length?"当前没有进行中的分工；已通过的成果见正式成果。":"还没有分工：给主 AI 发目标，它会拆成谁做什么，并写清验收标准。"}</p>`
+      :"";
+    const workMore=active.length>4?`<p class="sub">另有 ${active.length-4} 项进行中的分工，见下方团队动态。</p>`:"";
+    const workFoot=accepted.length?`<button class="staff-ovlink" data-openresults>已通过 ${accepted.length} 项 · 查看正式成果</button>`:"";
+    const discRows=groups.slice(0,3).map(g=>{
+      const wait=g.waiting.length?`等待 ${g.waiting.map(esc).join("、")}`:"";
+      const sum=g.summary
+        ?(g.summary.status==="done"?`已汇总 · ${esc(g.summary.actor)}`:g.summary.status==="pending"?`待汇总 · ${esc(g.summary.actor)}`:"汇总已停止")
+        :(g.waiting.length?"待全员回复":"待汇总");
+      const chip=!g.waiting.length&&g.opinions.length?"done":"stage";
+      return `<button class="staff-ovrow" data-find="${esc(g.gid)}">
+        <span class="chip ${chip}">${esc(!g.waiting.length&&g.opinions.length?"已收齐":"讨论中")}</span>
+        <span class="staff-ovtext">${esc(firstLine(g.issue,44))}</span>
+        <span class="staff-ovwho">已回复 ${g.done}/${g.opinions.length}${wait?" · "+wait:""} · ${sum}</span>
+      </button>`;
+    }).join("");
+    const reviewRows=[];
+    pendingReviews.slice(0,3).forEach(r=>{
+      const w=ticketById(b,r.parent);
+      const author=String(r.author||(w&&w.actor)||"");
+      const self=!!author&&author===r.actor;
+      reviewRows.push(`<button class="staff-ovrow" data-find="${esc(r.id)}">
+        <span class="chip stage">待验收</span><b>${esc(r.actor)}</b>
+        <span class="staff-ovtext">${author?esc(firstLine(author+" 的交付",36)):"验收中"}${self?' <span class="chip danger">作者自验</span>':""}</span>
+        <span class="staff-ovwho">${esc(timeText(r.updated||r.at))}</span>
+      </button>`);
+    });
+    active.filter(w=>w.status==="decision").slice(0,3).forEach(w=>{
+      reviewRows.push(`<button class="staff-ovrow" data-find="${esc(w.id)}">
+        <span class="chip danger">等你裁决</span><b>${esc(w.actor)}</b>
+        <span class="staff-ovtext">${esc(firstLine(w.text,40))}</span>
+        <span class="staff-ovwho">${esc(w.reason?firstLine(w.reason,26):"采纳后进正式成果")}</span>
+      </button>`);
+    });
+    accepted.slice(0,2).forEach(w=>{
+      const rv=latestReview(b,w.id);
+      const who=rv?String(rv.actor||""):String(w.reviewer||"");
+      reviewRows.push(`<button class="staff-ovrow" data-find="${esc(w.id)}">
+        <span class="chip done">已通过</span><b>${esc(w.actor)}</b>
+        <span class="staff-ovtext">${esc(firstLine(w.text,34))}</span>
+        <span class="staff-ovwho">${who?esc(who)+" 验收":"验收人未记录"} · ${esc(timeText(w.updated||w.at))}</span>
+      </button>`);
+    });
+    const reviewHtml=reviewRows.slice(0,5).join("")||`<p class="sub">${reviews.length?"当前没有待验收或待裁决的交付。":"还没有复核：员工交付后由主 AI 独立验收（作者不能验收自己的成果），通过后进入正式成果。"}</p>`;
+    return `<section class="panel staff-overview" id="staffOverview">
+      <h3>协作进度 <span class="staff-ovhint">谁做什么 · 谁回了 · 谁在复核</span></h3>
+      <div class="sbody staff-ovgrid">
+        <div class="staff-ovcol">
+          <div class="staff-ovtitle">分工 <span>谁做什么</span></div>
+          ${workRows||workEmpty}${workMore}${workFoot}
+        </div>
+        <div class="staff-ovcol">
+          <div class="staff-ovtitle">讨论 <span>谁回了、还差谁</span></div>
+          ${discRows||'<p class="sub">还没有讨论：用 <code>/讨论 议题</code> 召集全员，或由主 AI 发起；各成员独立回复，主 AI 汇总。</p>'}
+        </div>
+        <div class="staff-ovcol">
+          <div class="staff-ovtitle">复核 <span>谁在验收</span></div>
+          ${reviewHtml}
+        </div>
+      </div>
+    </section>`;
+  }
+
+  /* 正式成果弹层：有成果列清单（作者/时间/验收人/文件/大小/下载/复制路径/打开），
+     没成果给空态与下一步入口。任何情况下点击「正式成果」都会打开这个弹层，
+     不再直接弹系统文件夹或静默创建空目录。 */
+  function resultsDialogHtml(b){
+    const all=resultList(b);
+    const tickets=Array.isArray(b.tickets)?b.tickets:[];
+    const works=tickets.filter(t=>t.kind==="work");
+    const decisions=works.filter(t=>t.status==="decision");
+    const pendingWorks=works.filter(t=>["pending","blocked"].includes(t.status));
+    const pendingReviews=tickets.filter(t=>t.kind==="review"&&t.status==="pending");
+    const archived=all.some(r=>r.archived||r.release);
+    const emptyHtmlBlock=`<div class="staff-result-empty">
+      <b>还没有正式成果</b>
+      <p>主 AI 验收通过（或你人工采纳）的交付会出现在这里：文件成果归档到 <code>.task-center/employees/results/</code>，可下载、复制路径；纯文本成果也会列在这里，可直接复制正文。</p>
+      <p class="sub">${decisions.length?`有 ${decisions.length} 项成果等你裁决：采纳后会进入正式成果。`:""}${pendingReviews.length?` 有 ${pendingReviews.length} 项交付正在等主 AI 验收。`:""}${pendingWorks.length?` 有 ${pendingWorks.length} 项工作还在执行或排队。`:""}${!decisions.length&&!pendingReviews.length&&!pendingWorks.length?"当前没有待验收或待裁决的交付。给主 AI 发送目标，员工交付、主 AI 验收通过后就会出现在这里。":""}</p>
+      <div class="staff-itemact">
+        ${decisions.length?`<button class="btn primary" data-results-jump="${esc(decisions[0].id)}">查看等你的裁决 · ${decisions.length}</button>`:""}
+        ${pendingReviews.length||pendingWorks.length?`<button class="btn" data-results-jump="${esc((pendingReviews[0]||pendingWorks[0]).id)}">查看进行中的工作 · ${pendingReviews.length+pendingWorks.length}</button>`:""}
+      </div>
+    </div>`;
+    const cards=all.map(r=>{
+      const showFiles=!!(r.canDownload&&r.files.length);
+      const files=showFiles?`<div class="staff-result-files">
+        ${r.files.map(f=>`<div class="staff-result-file">
+          <div class="staff-result-fname"><b>${esc(f.name)}</b><span class="sub">${esc(sizeText(f.size))}${f.sha256?` · sha256 ${esc(f.sha256.slice(0,12))}…`:""}${f.detail?" · "+esc(f.detail):""}${f.ok?"":" · 检查未通过"}</span></div>
+          <code class="staff-result-fpath">${esc(f.path)}</code>
+          <div class="staff-result-fact">
+            <button class="btn" data-download="${esc(r.id)}" data-file="${esc(f.name)}" title="下载 ${esc(f.name)}">下载 ${esc(shortName(f.name))}</button>
+            <button class="btn" data-copyresult="${esc(f.path)}">复制路径</button>
+          </div>
+        </div>`).join("")}
+      </div>`:"";
+      const showProof=Array.isArray(r.proof)&&r.proof.length&&(r.delivery==="branch"||!r.text);
+      const proofBlock=showProof
+        ?`<div class="staff-replywrap"><div class="staff-replylabel">${r.delivery==="branch"?"分支与验证证据":"验收证据"}</div><blockquote class="staff-reply">${r.proof.map((x,i)=>`${i+1}. ${esc(x)}`).join("\n")}</blockquote></div>`:"";
+      const textBlock=r.text?`<div class="staff-replywrap"><div class="staff-replylabel">${r.delivery==="text"?"文本成果 · 作者交付说明":(showFiles?"作者交付说明":(r.delivery==="branch"?"分支交付说明":"文本成果 · 作者交付说明"))}</div><blockquote class="staff-reply">${esc(r.text)}</blockquote></div>`:"";
+      const decisionBlock=r.decision?`<p class="staff-result-decision"><span class="staff-result-label">${r.byUser?"采纳理由":"验收意见"}</span>${esc(r.decision)}</p>`:"";
+      const reviewBlock=r.reviewText&&r.reviewText!==r.decision?`<p class="staff-result-decision"><span class="staff-result-label">复核意见</span>${esc(r.reviewText)}</p>`:"";
+      const archiveBlock=r.archived
+        ?`<span class="staff-result-archive">归档目录 · <code>.task-center/employees/${esc(r.dir)}/</code></span>`
+        :(r.release?`<span class="staff-result-archive">未归档</span>`:(r.files.length?`<span class="staff-result-archive">未归档 · 仍在待验收区 output/${esc(r.id)}/</span>`:""));
+      const noBody=!showFiles&&!r.text&&!proofBlock&&!r.decision&&!reviewBlock
+        ?`<p class="sub">这项成果没有附带文件、交付说明或验收意见；可查看团队动态里的工单记录。</p>`:"";
+      return `<article class="staff-result-card" data-result="${esc(r.id)}">
+        <div class="staff-result-head">
+          <span class="chip done">${esc(r.kindLabel)}</span>
+          <b class="staff-result-title" title="${esc(r.ticket?r.ticket.text:r.title)}">${esc(r.title)}</b>
+          <time>${esc(timeText(r.at))||"时间未知"}</time>
+        </div>
+        <div class="staff-result-meta">
+          <span>作者 · <b>${esc(r.author)}</b></span>
+          <span>${esc(r.reviewerText)}</span>
+          ${r.proactive?`<span class="chip ghost">主动巡检</span>`:""}
+          ${archiveBlock}
+        </div>
+        ${r.goal&&r.goal!==(r.ticket&&r.ticket.text)?`<p class="staff-meta">目标 · ${esc(r.goal)}</p>`:""}
+        ${files}${textBlock}${proofBlock}${decisionBlock}${reviewBlock}${noBody}
+        <div class="staff-itemact">
+          ${r.archived?`<button class="btn" data-openresult-release="${esc(r.release)}" title="在系统文件管理器中打开这项成果的归档目录">打开成果文件夹</button>`:""}
+          ${r.archived?`<button class="btn" data-copyresult="${esc(`.task-center/employees/${r.dir}/`)}">复制归档目录</button>`:(showFiles?`<button class="btn" data-copyresult="${esc(`.task-center/employees/output/${r.id}/`)}">复制目录</button>`:"")}
+        </div>
+      </article>`;
+    }).join("");
+    return `<header><b>正式成果${all.length?` · ${all.length} 项`:" · 0 项"}</b><button class="btn" data-results-close>Esc</button></header>
+      <div class="body staff-results-body">
+        <div class="formerr" id="resultsErr"></div>
+        ${all.length?`<div class="staff-results-hint">
+            <span>验收通过的交付都会列在这里。${archived?"文件已归档，下载时会重新核对 SHA-256；":"当前还没有已归档的文件成果。"}纯文本成果可直接复制正文。</span>
+            ${archived?`<button class="btn" id="resultsOpenFolder" title="在系统文件管理器中打开 results 目录">打开成果文件夹</button>`:""}
+          </div>
+          <p class="sub">归档位置 · <code>.task-center/employees/results/</code>${archived?"":"（本页成果尚未生成归档目录）"}</p>
+          <div class="staff-result-list">${cards}</div>`:emptyHtmlBlock}
+      </div>`;
+  }
+
+  function inboxHtml(b,tickets){
+    const all=resultList(b);
+    const ready=all.slice(0,3);
     const needs=tickets.filter(t=>["blocked","decision"].includes(t.status));
     if(!ready.length&&!needs.length)return "";
     return `<section class="panel staff-results">
       ${needs.length?`<h3>等你处理 · ${needs.length}</h3><div class="sbody">${needs.map(t=>
-        `<p><button class="btn" data-find="${esc(t.id)}">${esc(t.actor)} · ${esc(status[t.status])}</button> ${esc((t.reason||t.text).slice(0,100))}</p>`
+        `<p class="staff-needrow"><button class="btn" data-find="${esc(t.id)}">${esc(t.actor)} · ${esc(status[t.status])}</button> <span>${esc((t.reason||t.text||"").slice(0,100))}</span></p>`
       ).join("")}</div>`:""}
-      ${ready.length?`<h3>最近验收 · ${ready.length} 项已采纳</h3><div class="sbody">${ready.slice(0,3).map(t=>
-        `<div class="staff-itemact"><span>${t.proactive?"巡检 · ":""}${esc(t.actor)} · ${esc((t.goal||t.text).slice(0,48))}</span>
-        ${Object.keys(t.artifacts).map(name=>`<button class="btn" title="${esc(name)}" data-download="${esc(t.id)}" data-file="${esc(name)}">下载 ${esc(name.split("/").pop())}</button>`).join("")}</div>`
-      ).join("")}</div>`:""}
+      ${ready.length?`<h3>最近验收 · 共 ${all.length} 项已通过 <button class="btn staff-inlinebtn" data-openresults>查看全部正式成果</button></h3><div class="sbody">${ready.map(r=>{
+        return `<div class="staff-inboxrow">
+          <span class="staff-inboxmeta">${r.proactive?"巡检 · ":""}<b>${esc(r.author)}</b> · ${esc(r.title)} · ${esc(timeText(r.at))}</span>
+          <span class="staff-inboxact">${r.canDownload?r.files.map(f=>`<button class="btn" title="${esc(f.name)}" data-download="${esc(r.id)}" data-file="${esc(f.name)}">下载 ${esc(shortName(f.name))}</button>`).join(""):`<button class="btn" data-openresults>查看成果</button>`}</span>
+        </div>`;
+      }).join("")}</div>`:""}
     </section>`;
   }
 
@@ -498,6 +1024,7 @@ window.mountStaff=function(p,cols){
     const tickets=Array.isArray(b.tickets)?b.tickets:[];
     const events=Array.isArray(b.events)?b.events:[];
     const tools=Array.isArray(b.tools)?b.tools:[];
+    planTexts=tickets.filter(t=>t.kind==="plan"&&t.text).map(t=>String(t.text));
     const lead=b.lead||"";
     const emptyTeam=names.length===0;
     const noLead=!lead;
@@ -510,17 +1037,18 @@ window.mountStaff=function(p,cols){
     const loads=Object.values(b.workload||{});
     const capacity=loads.length?` · 忙碌 ${loads.filter(x=>x.state==="busy").length} · 空闲 ${loads.filter(x=>x.state==="idle").length} · 排队 ${loads.reduce((sum,x)=>sum+x.queue.length,0)}`:"";
     const todo=tickets.filter(t=>["pending","blocked","decision"].includes(t.status)).length;
+    const results=resultList(b);
     const options=(typeof openTasks==="function"?openTasks(p):[]).map(t=>
       `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("");
     return `<section class="panel staff-top">
       <div class="staff-topmain">
         <span class="chip ${b.paused?"danger":"stage"}">${b.paused?"已暂停":personal?"独立团队":"项目团队"}</span>
         <span class="staff-count">${names.length} 人 · 常驻 ${online}${capacity||" · 待处理 "+todo}</span>
-        <span class="staff-count">· 主 AI · ${lead?esc(lead):"待定"}</span>
+        <span class="staff-count">主 AI · ${lead?esc(lead):"待定"}</span>
       </div>
       <div class="staff-topact">
-        ${Array.isArray(b.residents)?'<button class="btn" id="openResults">正式成果</button>':""}
-        <button class="btn primary" id="staffHireBtn" aria-expanded="${hireOpen?"true":"false"}">邀请员工</button>
+        <button class="btn" id="openResults" title="查看验收通过的正式成果（文本与文件）">正式成果 <span class="staff-badge ${results.length?"has":""}">${results.length}</span></button>
+        <button class="btn primary" id="staffHireBtn" aria-expanded="${hireOpen?"true":"false"}">${hireOpen?"收起邀请":"邀请员工"}</button>
       </div>
     </section>
     ${b.warning?`<p class="staff-warn">同步异常 · ${esc(b.warning)}</p>`:""}
@@ -558,7 +1086,8 @@ window.mountStaff=function(p,cols){
           :names.length<2?'<p class="staff-note">只有一位成员时，主 AI 无法分工；先邀请第二位。</p>':""}
       <div class="staff-slash" id="staffSlash" hidden>/讨论 召集全员</div>
     </section>
-    ${inboxHtml(tickets)}
+    ${overviewHtml(b)}
+    ${inboxHtml(b,tickets)}
     <div class="staff-grid">
       <section class="panel staff-feedpanel">
         <h3>团队动态 · 最新在上</h3>
@@ -656,7 +1185,13 @@ window.mountStaff=function(p,cols){
     if(!b.entry){
       view.innerHTML=emptyHtml();
       const btn=view.querySelector("#createTeam");
-      if(btn)btn.onclick=()=>change("create");
+      if(btn)btn.onclick=async()=>{
+        if(busy){toast("上一个操作还在处理，请稍候");return;}
+        const old=btn.textContent;
+        btn.disabled=true;btn.textContent="正在创建…";
+        const ok=await change("create");
+        if(!ok&&btn.isConnected){btn.disabled=false;btn.textContent=old;}
+      };
       return;
     }
     // 新团队一个人都没有时直接把入职面板展开；用户手动关过一次就不再抢开。
@@ -670,36 +1205,134 @@ window.mountStaff=function(p,cols){
     if(snap.suggest)updateSuggest();
   }
 
+  /* ------------------------------------------------------------ 弹层与跳转 */
+  function closeDialog(){
+    if(typeof closeModal==="function")closeModal();
+    else document.getElementById("modal")?.classList.remove("on");
+  }
+
+  function resultsError(msg){
+    const box=document.getElementById("resultsErr");
+    if(!box)return;
+    box.textContent=msg||"";
+    box.classList.toggle("on",!!msg);
+  }
+
+  function modalOpen(){
+    const m=document.getElementById("modal");
+    return !!(m&&m.classList.contains("on"));
+  }
+
+  function openResults(){
+    if(!lastState){toast("团队状态还没加载好，请稍候再试");return;}
+    const dlg=document.getElementById("dialog");
+    if(!dlg){toast("弹窗不可用，请刷新页面后重试");return;}
+    dlg.innerHTML=resultsDialogHtml(lastState);
+    document.getElementById("modal").classList.add("on");
+    dlg.querySelectorAll("[data-results-close]").forEach(x=>x.onclick=closeDialog);
+    dlg.querySelectorAll("[data-copyresult]").forEach(btn=>btn.onclick=()=>copy(btn.dataset.copyresult,"已复制成果路径"));
+    dlg.querySelectorAll("[data-download]").forEach(btn=>btn.onclick=()=>downloadFile(btn));
+    dlg.querySelectorAll("[data-results-jump]").forEach(btn=>btn.onclick=()=>{closeDialog();jumpTo(btn.dataset.resultsJump);});
+    dlg.querySelectorAll("[data-openresult-release]").forEach(btn=>btn.onclick=()=>openResultsFolder(btn,btn.dataset.openresultRelease));
+    const open=dlg.querySelector("#resultsOpenFolder");
+    if(open)open.onclick=()=>openResultsFolder(open,"");
+  }
+
+  async function openResultsFolder(btn,release){
+    resultsError("");
+    const old=btn?btn.textContent:"";
+    if(btn){btn.disabled=true;btn.textContent="正在打开…";}
+    try{
+      await call("folder",release?{release}:{});
+      toast(release?`已请求打开归档目录「${release}」`:"已请求打开成果文件夹，请在系统文件管理器中查看");
+    }catch(e){
+      const msg="打开成果文件夹失败："+errText(e);
+      resultsError(msg);
+      toast(msg);
+    }finally{if(btn&&btn.isConnected){btn.disabled=false;btn.textContent=old;}}
+  }
+
+  async function openDesk(btn){
+    const name=btn.dataset.desk;
+    const old=btn.textContent;
+    btn.disabled=true;btn.textContent="打开中…";
+    try{
+      await call("folder",{actor:name});
+      toast(`已请求打开「${name}」的工作区，请在系统文件管理器中查看`);
+    }catch(e){
+      toast("打开工作区失败："+errText(e));
+    }finally{if(btn.isConnected){btn.disabled=false;btn.textContent=old;}}
+  }
+
+  async function downloadFile(btn){
+    const id=btn.dataset.download;
+    const name=btn.dataset.file||"";
+    const short=name.split("/").pop()||"文件";
+    const old=btn.textContent;
+    btn.disabled=true;btn.textContent="下载中…";
+    try{
+      const file=await call("download",{id,name});
+      const blob=new Blob([file.text],{type:"application/octet-stream"});
+      const url=URL.createObjectURL(blob);
+      const link=document.createElement("a");
+      link.href=url;
+      link.download=short;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+      toast("已开始下载 "+short);
+    }catch(e){
+      const msg="下载失败："+errText(e);
+      if(modalOpen())resultsError(msg);
+      toast(msg);
+    }finally{if(btn.isConnected){btn.disabled=false;btn.textContent=old;}}
+  }
+
+  function jumpTo(id,group){
+    const safe=s=>typeof CSS!=="undefined"&&CSS.escape?CSS.escape(String(s)):String(s).replace(/["\\]/g,"\\$&");
+    let target=id?view.querySelector('[data-tid="'+safe(id)+'"]'):null;
+    if(!target&&group)target=view.querySelector('[data-gid="'+safe(group)+'"]');
+    if(!target&&id)target=view.querySelector('[data-gid="'+safe(id)+'"]');
+    if(!target){toast("这条动态已不在当前列表，可能已超出最近 200 条");return false;}
+    target.scrollIntoView({block:"center"});
+    target.classList.remove("staff-flash");
+    void target.offsetWidth;
+    target.classList.add("staff-flash");
+    return true;
+  }
+
   /* ---------------------------------------------------------------- 交互绑定 */
   function bind(b){
     const tools=(Array.isArray(b.tools)?b.tools:[]).filter(t=>t&&typeof t==="object");
     const initiative=view.querySelector("#initiative");
     if(initiative)initiative.onchange=async()=>{
+      const want=initiative.checked;
       initiative.disabled=true;
-      await change("initiative",{enabled:initiative.checked});
-      initiative.checked=lastState.proactiveEnabled!==false;
-      initiative.disabled=false;
+      const ok=await change("initiative",{enabled:want},want?"已开启主动巡检":"已关闭主动巡检");
+      if(initiative.isConnected){
+        initiative.checked=lastState?lastState.proactiveEnabled!==false:!want;
+        initiative.disabled=false;
+      }
+      if(!ok&&initiative.isConnected)initiative.checked=lastState?lastState.proactiveEnabled!==false:!want;
     };
-    const openFolder=async body=>{
-      try{await call("folder",body);}catch(e){toast(e.message);}
-    };
-    view.querySelector("#openResults")?.addEventListener("click",()=>openFolder({}));
-    view.querySelectorAll("[data-desk]").forEach(btn=>btn.onclick=()=>openFolder({actor:btn.dataset.desk}));
+    view.querySelector("#openResults")?.addEventListener("click",openResults);
+    view.querySelectorAll("[data-openresults]").forEach(btn=>btn.onclick=openResults);
+    view.querySelectorAll("[data-desk]").forEach(btn=>btn.onclick=()=>openDesk(btn));
+    view.querySelectorAll("[data-copyresult]").forEach(btn=>btn.onclick=()=>copy(btn.dataset.copyresult,"已复制成果路径"));
+    view.querySelectorAll("[data-download]").forEach(btn=>btn.onclick=()=>downloadFile(btn));
     const hireBtn=view.querySelector("#staffHireBtn");
     if(hireBtn)hireBtn.onclick=()=>{
       hireTouched=true;
       hireOpen=!hireOpen;
       hireBtn.setAttribute("aria-expanded",hireOpen?"true":"false");
+      hireBtn.textContent=hireOpen?"收起邀请":"邀请员工";
       const panel=view.querySelector("#staffHire");
       if(panel)panel.hidden=!hireOpen;
     };
 
     view.querySelectorAll("[data-find]").forEach(btn=>btn.onclick=()=>{
-      const t=b.tickets.find(x=>x.id===btn.dataset.find);
-      if(!t)return;
-      const target=view.querySelector('[data-tid="'+CSS.escape(t.id)+'"]')||
-        view.querySelector('[data-gid="'+CSS.escape(t.group)+'"]');
-      target?.scrollIntoView({block:"center"});
+      const id=btn.dataset.find;
+      const t=ticketById(b,id);
+      jumpTo(id,t?t.group:"");
     });
     const picker=view.querySelector("#teamFiles"),clear=view.querySelector("#clearInputs");
     const showFiles=()=>{
@@ -718,27 +1351,16 @@ window.mountStaff=function(p,cols){
       showFiles();
     };
     clear.onclick=()=>{attachments=[];showFiles();};
-    view.querySelectorAll("[data-retry]").forEach(btn=>btn.onclick=()=>change("retry",{id:btn.dataset.retry}));
-    view.querySelectorAll("[data-download]").forEach(btn=>btn.onclick=async()=>{
-      try{
-        const name=btn.dataset.file;
-        const file=await call("download",{id:btn.dataset.download,name});
-        const link=document.createElement("a");
-        link.href=URL.createObjectURL(new Blob([file.text],{type:"application/octet-stream"}));
-        link.download=name.split("/").pop();
-        link.click();
-        setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-      }catch(e){toast(e.message);}
-    });
+    view.querySelectorAll("[data-retry]").forEach(btn=>btn.onclick=()=>change("retry",{id:btn.dataset.retry},"已重新派发，员工下次值守会处理"));
     const invite=view.querySelector("#staffInvite");
-    if(invite)invite.onclick=()=>copy(inviteText(b));
+    if(invite)invite.onclick=()=>copy(inviteText(b),"已复制员工邀请，请发给能读写本机文件的 AI 会话");
 
     view.querySelectorAll("[data-hire]").forEach(btn=>{
       btn.onclick=async()=>{
         const id=btn.dataset.hire;
         const tool=tools.find(t=>String(t.id)===id);
-        if(busy)return;
-        if(!tool||!tool.available){toast("未检测到 "+(tool?tool.label||id:"该工具"));return;}
+        if(busy){toast("上一个操作还在处理，请稍候");return;}
+        if(!tool||!tool.available){toast("未检测到 "+(tool?tool.label||id:"该工具")+"，可复制命令到已有凭据的终端运行");return;}
         const label=tool.label||id;
         busy=true;
         view.querySelectorAll("[data-hire]").forEach(x=>{x.disabled=true;});
@@ -748,11 +1370,11 @@ window.mountStaff=function(p,cols){
         catch(e){err=e;}
         finally{busy=false;}
         if(err){
-          toast(err.message);
+          toast("启动失败："+errText(err));
           if(lastState)renderStaff(lastState,{force:true});
           return;
         }
-        toast(`已启动 ${label} 值守，等它入职`);
+        toast(`已启动 ${label} 值守，等它入职后成员卡会显示常驻验证状态`);
         hiredNote=(next&&next.hired)||null;
         actionAt=Date.now();
         if(next&&next.tools)renderStaff(next,{force:true});
@@ -763,23 +1385,25 @@ window.mountStaff=function(p,cols){
     view.querySelectorAll("[data-copytool]").forEach(btn=>{
       btn.onclick=()=>{
         const tool=tools.find(t=>String(t.id)===btn.dataset.copytool);
-        if(!tool)return;
-        copy(hireCommand(b,tool));
+        if(!tool){toast("找不到这个值守工具，请刷新后重试");return;}
+        copy(hireCommand(b,tool),"已复制启动命令，可粘贴到已有凭据的终端运行");
       };
     });
 
     const toggle=view.querySelector("#toggle");
-    if(toggle)toggle.onclick=()=>change("toggle");
+    if(toggle)toggle.onclick=()=>change("toggle",{},b.paused?"已恢复团队，可继续发送目标":"已暂停团队，不再收新回复");
 
     view.querySelectorAll("[data-resume]").forEach(btn=>{
-      btn.onclick=()=>copy(dutyText(b,`请以现有员工「${btn.dataset.resume}」身份恢复常驻值守，沿用原化名和工作区，不要重复入职。`,btn.dataset.resume));
+      const name=btn.dataset.resume;
+      btn.onclick=()=>copy(dutyText(b,`请以现有员工「${name}」身份恢复常驻值守，沿用原化名和工作区，不要重复入职。`,name),
+        `已复制「${name}」的续岗指令，请发给它原来的会话`);
     });
     view.querySelectorAll("[data-wake]").forEach(btn=>{
       const raw=String(btn.dataset.wake||"");
       const cut=raw.indexOf("|");
       const name=cut<0?raw:raw.slice(0,cut);
       const tid=cut<0?"":raw.slice(cut+1);
-      btn.onclick=()=>copy(wakeText(b,name,tid));
+      btn.onclick=()=>copy(wakeText(b,name,tid),`已复制唤醒指令，请发给「${name}」所在会话；被唤醒式员工不会自动接单`);
     });
 
     view.querySelectorAll("[data-transfer]").forEach(btn=>{
@@ -787,11 +1411,21 @@ window.mountStaff=function(p,cols){
         title:`转交给「${btn.dataset.to}」？`,
         body:"原工单将停止接收提交。新工单沿用原资料和验收标准，未提交的草稿仍留在原工作区。",
         okLabel:"确认转交",
-        onOk:async()=>apply(await call("transfer",{id:btn.dataset.transfer,actor:btn.dataset.to}))
+        onOk:async()=>{
+          const next=await call("transfer",{id:btn.dataset.transfer,actor:btn.dataset.to});
+          apply(next);
+          toast(`已转交给「${btn.dataset.to}」`);
+        }
       });
     });
     view.querySelectorAll("[data-lead]").forEach(btn=>{
-      btn.onclick=()=>change("lead",{actor:btn.dataset.lead});
+      const name=btn.dataset.lead;
+      btn.onclick=()=>confirmDialog({
+        title:`把主 AI 改派给「${name}」？`,
+        body:`改派后，待处理的规划、汇总与验收会移交给「${name}」；若某项验收的正是「${name}」自己的成果，该验收会改为等你裁决。历史发言与交付保留。`,
+        okLabel:"确认改派",
+        onOk:async()=>{await change("lead",{actor:name},`主 AI 已改由「${name}」担任`);}
+      });
     });
 
     view.querySelectorAll("[data-remove]").forEach(btn=>{
@@ -813,28 +1447,40 @@ window.mountStaff=function(p,cols){
         }
         confirmDialog({
           title,body,okLabel:"移出",danger:true,
-          onOk:async()=>{await change("remove",{actor:name});}
+          onOk:async()=>{await change("remove",{actor:name},`已移出「${name}」，历史发言与交付保留`);}
         });
       };
     });
 
     view.querySelectorAll("[data-cancel]").forEach(btn=>{
-      btn.onclick=()=>confirmDialog({
-        title:"终止本组待办？",
-        body:"未完成的同组待办将停止接收回复。",
-        okLabel:"终止",
-        danger:true,
-        onOk:async()=>{apply(await call("cancel",{id:btn.dataset.cancel}));}
-      });
+      const id=btn.dataset.cancel;
+      btn.onclick=()=>{
+        const t=ticketById(b,id);
+        const groupTickets=t?(b.tickets||[]).filter(x=>x.group===t.group):[];
+        const isDisc=groupTickets.some(x=>x.kind==="opinion");
+        confirmDialog({
+          title:isDisc?"终止这场讨论？":"终止本组待办？",
+          body:isDisc?"未回复的意见将停止；已回复的意见保留，主 AI 仍会收到汇总。":"未完成的同组待办将停止接收回复，已回复的内容保留。",
+          okLabel:"终止",
+          danger:true,
+          onOk:async()=>{apply(await call("cancel",{id}));toast(isDisc?"已终止这场讨论":"已终止本组待办");}
+        });
+      };
     });
 
     view.querySelectorAll("[data-accept],[data-end]").forEach(btn=>{
       const accept=!!btn.dataset.accept;
       const id=btn.dataset.accept||btn.dataset.end;
       btn.onclick=()=>formDialog({
-        title:btn.textContent,
-        fields:[{name:"text",label:"裁决理由",required:true}],
-        onSubmit:async v=>{apply(await call("resolve",{...v,id,accept}));}
+        title:accept?"采纳并归档这项成果？":"不采纳并终止这项成果？",
+        hint:accept?"采纳后这项成果会进入正式成果（受控目标归档到 results/），理由会留档。":"终止后该成果不会进入正式成果，理由会留档。",
+        submitLabel:accept?"采纳并归档":"终止",
+        fields:[{name:"text",label:accept?"采纳理由":"终止理由",required:true,placeholder:accept?"例如：符合验收标准，采用。":"例如：与目标不符，不采用。"}],
+        onSubmit:async v=>{
+          const next=await call("resolve",{...v,id,accept});
+          apply(next);
+          toast(accept?"已采纳，成果已进入正式成果":"已终止该成果");
+        }
       });
     });
 
@@ -910,7 +1556,7 @@ window.mountStaff=function(p,cols){
 
   /* -------------------------------------------------------------- 发送与动作 */
   async function send(){
-    if(sending||busy)return;
+    if(sending||busy){toast("上一个操作还在处理，请稍候");return;}
     const b=lastState;
     if(!b||!b.entry)return;
     const members=Object.keys(b.people||{});
@@ -944,7 +1590,7 @@ window.mountStaff=function(p,cols){
     finally{sending=false;}
     if(err){
       busy=false;
-      toast(err.message);
+      toast("发送失败："+errText(err));
       syncSendButton();
       return;
     }
@@ -967,15 +1613,17 @@ window.mountStaff=function(p,cols){
     else if(lastState)renderStaff(lastState,{force:true});
   }
 
-  async function change(action,body={}){
-    if(busy)return;
+  async function change(action,body={},okMsg=""){
+    if(busy){toast("上一个操作还在处理，请稍候");return false;}
     busy=true;
     let next=null,err=null;
     try{next=await call(action,body);}
     catch(e){err=e;}
     finally{busy=false;}
-    if(err){toast(err.message);return;}
+    if(err){toast("操作失败："+errText(err));return false;}
     apply(next);
+    if(okMsg)toast(okMsg);
+    return true;
   }
 
   /* ------------------------------------------------------------------ 实时 */
@@ -988,7 +1636,7 @@ window.mountStaff=function(p,cols){
       return true;
     }catch(e){
       if(view.isConnected&&!lastState){
-        view.innerHTML=`<div class="panel rt-intro"><h2>暂时读不到团队状态</h2><p>${esc(e.message)}</p><p class="sub">页面会每 3 秒自动重试。</p></div>`;
+        view.innerHTML=`<div class="panel rt-intro"><h2>暂时读不到团队状态</h2><p>${esc(errText(e))}</p><p class="sub">页面会每 3 秒自动重试。</p></div>`;
       }
       return false;
     }
