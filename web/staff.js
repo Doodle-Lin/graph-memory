@@ -1038,6 +1038,7 @@ window.mountStaff=function(p,cols){
     const capacity=loads.length?` · 忙碌 ${loads.filter(x=>x.state==="busy").length} · 空闲 ${loads.filter(x=>x.state==="idle").length} · 排队 ${loads.reduce((sum,x)=>sum+x.queue.length,0)}`:"";
     const todo=tickets.filter(t=>["pending","blocked","decision"].includes(t.status)).length;
     const results=resultList(b);
+    const pkg=(b.package&&typeof b.package==="object")?b.package:{ready:false};
     const options=(typeof openTasks==="function"?openTasks(p):[]).map(t=>
       `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("");
     return `<section class="panel staff-top">
@@ -1047,6 +1048,7 @@ window.mountStaff=function(p,cols){
         <span class="staff-count">主 AI · ${lead?esc(lead):"待定"}</span>
       </div>
       <div class="staff-topact">
+        ${results.length?`<button class="btn" id="openPackage" title="${pkg.ready?(pkg.stale?"有新验收的成果未纳入，重新整理会更新交付包":"最终交付包：一个文件夹装全部已验收成果，可打包下载或复制链接"):"把全部已验收成果整理成一个文件夹（README + 清单 + 文件）"}">${pkg.ready?"交付包":"整理交付包"}${pkg.ready&&pkg.stale?' <span class="staff-badge has">!</span>':""}</button>`:""}
         <button class="btn" id="openResults" title="查看验收通过的正式成果（文本与文件）">正式成果 <span class="staff-badge ${results.length?"has":""}">${results.length}</span></button>
         <button class="btn primary" id="staffHireBtn" aria-expanded="${hireOpen?"true":"false"}">${hireOpen?"收起邀请":"邀请员工"}</button>
       </div>
@@ -1252,6 +1254,145 @@ window.mountStaff=function(p,cols){
     }finally{if(btn&&btn.isConnected){btn.disabled=false;btn.textContent=old;}}
   }
 
+  /* ------------------------------------------------------------ 最终交付包
+     团队工作收口：由主 AI（或发起人）把全部已验收成果整理进**一个文件夹**
+     .task-center/employees/deliverables/（README + manifest.json + files/），
+     旁边生成 deliverables.zip。可打开文件夹、下载压缩包、复制路径或下载链接。 */
+  function packageLink(){
+    return location.origin+"/staff/package?project_id="+encodeURIComponent(p.id);
+  }
+
+  function packageError(msg){
+    const box=document.getElementById("packageErr");
+    if(!box)return;
+    box.textContent=msg||"";
+    box.classList.toggle("on",!!msg);
+  }
+
+  function packageDialogHtml(b){
+    const pkg=(b.package&&typeof b.package==="object")?b.package:{ready:false};
+    const results=resultList(b);
+    if(!pkg.ready){
+      return `<header><b>最终交付包</b><button class="btn" data-results-close>Esc</button></header>
+        <div class="body staff-results-body">
+          <div class="formerr" id="packageErr"></div>
+          <div class="staff-pkg-empty">
+            <b>把团队成果收进一个文件夹</b>
+            <p>整理后会在 <code>.task-center/employees/deliverables/</code> 生成一个完整的交付包：</p>
+            <ul class="staff-pkg-list">
+              <li><code>README.md</code> — 目标、团队与分工、讨论结论、逐项验收记录、<b>未完成或未通过验收的条目</b>、说明与局限</li>
+              <li><code>manifest.json</code> — 机器可读清单（每项成果的验收标准、证据、文件大小与 sha256）</li>
+              <li><code>files/</code> — 全部已验收成果文件（按 作者-工单 归好，内容原样）</li>
+              <li>同目录还有 <code>deliverables.zip</code>，可以直接发压缩包，或复制链接给人下载</li>
+            </ul>
+            <p class="sub">由一个人整理：主 AI 或你点这个按钮；重新整理会整体替换上一版，不会混入旧文件。${results.length?`当前有 ${results.length} 项已验收成果。`:"当前还没有已验收成果。"}</p>
+            <div class="staff-itemact">
+              ${results.length?`<button class="btn primary" id="assemblePackage">整理交付包</button>`:`<button class="btn" data-results-close>关闭</button>`}
+            </div>
+          </div>
+        </div>`;
+    }
+    const files=Array.isArray(pkg.files)?pkg.files:[];
+    return `<header><b>最终交付包${pkg.results?` · ${pkg.results} 项成果`:""}</b><button class="btn" data-results-close>Esc</button></header>
+      <div class="body staff-results-body">
+        <div class="formerr" id="packageErr"></div>
+        ${pkg.stale?`<p class="staff-warn">有新验收的成果还没纳入交付包（现有 ${pkg.results||0} 项）。重新整理后才会包含新成果。</p>`:""}
+        <div class="staff-pkg-meta">
+          <div class="kv2"><span class="k">文件夹</span><span class="v"><code>.task-center/employees/deliverables/</code></span></div>
+          <div class="kv2"><span class="k">压缩包</span><span class="v">${pkg.zip?`<code>.task-center/employees/deliverables.zip</code>（${esc(sizeText(pkg.zip_bytes||0))}）`:"（尚未生成）"}</span></div>
+          <div class="kv2"><span class="k">包内结构</span><span class="v"><code>README.md</code> · <code>manifest.json</code> · <code>files/</code></span></div>
+          <div class="kv2"><span class="k">整理时间</span><span class="v">${esc(timeText(pkg.generated_at)||pkg.generated_at||"未知")}</span></div>
+          <div class="kv2"><span class="k">整理人</span><span class="v">${esc(pkg.generated_by||"未知")}</span></div>
+          <div class="kv2"><span class="k">内容</span><span class="v">${pkg.results||0} 项已验收成果 · ${files.length} 个文件</span></div>
+        </div>
+        <div class="staff-itemact">
+          <button class="btn" id="openPackageFolder" title="在系统文件管理器中打开 deliverables 目录">打开文件夹</button>
+          <button class="btn primary" id="downloadPackage" ${pkg.zip?"":"disabled"} title="${pkg.zip?"下载 deliverables.zip":"压缩包尚未生成"}">下载压缩包</button>
+          <button class="btn" id="copyPackageLink" title="复制下载链接，可发给能访问本机的人">复制下载链接</button>
+          <button class="btn" id="copyPackagePath">复制文件夹路径</button>
+          <button class="btn" id="assemblePackage" title="按最新成果重新整理，整体替换旧包">重新整理</button>
+        </div>
+        <p class="sub">链接 · <code>${esc(packageLink())}</code></p>
+        <h3 class="staff-pkg-files-title">包内文件 · ${files.length}</h3>
+        <div class="staff-result-list">
+          ${files.length?files.map(f=>`<div class="staff-result-card staff-pkg-file">
+            <div class="staff-result-head"><b class="staff-result-title">${esc(f.name)}</b><span class="sub">${esc(sizeText(f.bytes||0))}${f.sha256?` · sha256 ${esc(String(f.sha256).slice(0,12))}…`:""}</span></div>
+            <div class="staff-result-meta">${f.author?`<span>作者 · <b>${esc(f.author)}</b></span>`:""}${f.note?`<span class="staff-pkg-note">${esc(f.note)}</span>`:""}</div>
+            <code class="staff-result-fpath">${esc(f.path||"")}</code>
+          </div>`).join(""):`<p class="sub">交付包里没有文件（可能有只有文字说明的成果）。</p>`}
+        </div>
+      </div>`;
+  }
+
+  function openPackageDialog(){
+    if(!lastState){toast("团队状态还没加载好，请稍候再试");return;}
+    const dlg=document.getElementById("dialog");
+    if(!dlg){toast("弹窗不可用，请刷新页面后重试");return;}
+    dlg.innerHTML=packageDialogHtml(lastState);
+    document.getElementById("modal").classList.add("on");
+    dlg.querySelectorAll("[data-results-close]").forEach(x=>x.onclick=closeDialog);
+    const asm=dlg.querySelector("#assemblePackage");
+    if(asm)asm.onclick=()=>assemblePackage(asm);
+    const dl=dlg.querySelector("#downloadPackage");
+    if(dl)dl.onclick=()=>downloadPackage(dl);
+    const ol=dlg.querySelector("#openPackageFolder");
+    if(ol)ol.onclick=()=>openPackageFolder(ol);
+    const cl=dlg.querySelector("#copyPackageLink");
+    if(cl)cl.onclick=()=>copy(packageLink(),"已复制交付包下载链接");
+    const cp=dlg.querySelector("#copyPackagePath");
+    if(cp)cp.onclick=()=>copy(".task-center/employees/deliverables/","已复制交付包文件夹路径");
+  }
+
+  async function assemblePackage(btn){
+    if(busy){toast("上一个操作还在处理，请稍候");return;}
+    busy=true;
+    const old=btn?btn.textContent:"";
+    if(btn){btn.disabled=true;btn.textContent="整理中…";}
+    try{
+      const next=await call("assemble",{});
+      if(next&&next.package){lastState=next;renderStaff(next,{force:true});}
+      openPackageDialog();
+      toast("已整理成交付包：deliverables/ 与 deliverables.zip");
+    }catch(e){
+      const msg="整理交付包失败："+errText(e);
+      toast(msg);packageError(msg);
+      if(btn&&btn.isConnected){btn.disabled=false;btn.textContent=old;}
+    }finally{busy=false;}
+  }
+
+  async function downloadPackage(btn){
+    const old=btn.textContent;
+    btn.disabled=true;btn.textContent="打包中…";
+    try{
+      const r=await call("package");
+      const bin=atob(String(r.b64||""));
+      const bytes=new Uint8Array(bin.length);
+      for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+      const blob=new Blob([bytes],{type:"application/zip"});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement("a");
+      a.href=url;a.download=String(r.name||"deliverables.zip");
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(url),30000);
+      toast("已开始下载交付包压缩包（"+sizeText(r.bytes||0)+"）");
+    }catch(e){
+      const msg="下载交付包失败："+errText(e);
+      packageError(msg);toast(msg);
+    }finally{if(btn.isConnected){btn.disabled=false;btn.textContent=old;}}
+  }
+
+  async function openPackageFolder(btn){
+    const old=btn?btn.textContent:"";
+    if(btn){btn.disabled=true;btn.textContent="正在打开…";}
+    try{
+      await call("folder",{package:true});
+      toast("已请求打开交付包文件夹，请在系统文件管理器中查看");
+    }catch(e){
+      const msg="打开交付包文件夹失败："+errText(e);
+      packageError(msg);toast(msg);
+    }finally{if(btn&&btn.isConnected){btn.disabled=false;btn.textContent=old;}}
+  }
+
   async function openDesk(btn){
     const name=btn.dataset.desk;
     const old=btn.textContent;
@@ -1315,6 +1456,7 @@ window.mountStaff=function(p,cols){
       if(!ok&&initiative.isConnected)initiative.checked=lastState?lastState.proactiveEnabled!==false:!want;
     };
     view.querySelector("#openResults")?.addEventListener("click",openResults);
+    view.querySelector("#openPackage")?.addEventListener("click",openPackageDialog);
     view.querySelectorAll("[data-openresults]").forEach(btn=>btn.onclick=openResults);
     view.querySelectorAll("[data-desk]").forEach(btn=>btn.onclick=()=>openDesk(btn));
     view.querySelectorAll("[data-copyresult]").forEach(btn=>btn.onclick=()=>copy(btn.dataset.copyresult,"已复制成果路径"));

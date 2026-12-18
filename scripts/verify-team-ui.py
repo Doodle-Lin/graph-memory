@@ -68,7 +68,7 @@ def ago(seconds):
 
 
 # --------------------------------------------------------------- 隔离服务与浏览器
-def build_page(body="", early="", auto_open=False):
+def build_page(body="", early="", auto_open=False, auto_package=False):
     index = (REPO / "web" / "index.html").read_text(encoding="utf-8")
     head = (
         "<script>window.__earlyErrors=[];"
@@ -86,6 +86,15 @@ def build_page(body="", early="", auto_open=False):
         auto = (
             "<script>var __n=0;var __iv=setInterval(function(){var b=document.getElementById('openResults');"
             "if(b){clearInterval(__iv);b.click();}else if(++__n>80){clearInterval(__iv);}},80);</script>"
+        )
+        index = index.replace("</body>", auto + "</body>")
+    if auto_package:
+        auto = (
+            "<script>var __pk=0;var __piv=setInterval(function(){var b=document.getElementById('openPackage');"
+            "if(b){clearInterval(__piv);b.click();var __pk2=0;var __piv2=setInterval(function(){"
+            "var a=document.getElementById('assemblePackage');if(a){clearInterval(__piv2);a.click();}"
+            "else if(++__pk2>120){clearInterval(__piv2);}},60);}"
+            "else if(++__pk>100){clearInterval(__piv);}},60);</script>"
         )
         index = index.replace("</body>", auto + "</body>")
     if body:
@@ -267,6 +276,22 @@ def shot(name, seed, filename, window_size="1440,1400", open_results=False, wait
     out.parent.mkdir(parents=True, exist_ok=True)
     page = build_page("", auto_open=open_results)
     rc, _ = run_chrome(page, "shot-" + name, window_size, wait_ms, dump=False, shot_path=str(out))
+    ok = out.is_file() and out.stat().st_size > 8000
+    check(ok, f"截图 {filename}（rc={rc}，{out.stat().st_size if out.is_file() else 0} 字节）")
+
+
+def shot_package(seed, filename, window_size="1440,1200", wait_ms=12000):
+    """打开「整理交付包」并点整理，截交付包弹层。"""
+    cache = WORK / "scenarios" / "shot-package" / "roundtable"
+    cache.mkdir(parents=True, exist_ok=True)
+    team_server.cache = cache
+    FOLDERS.clear()
+    kill_spawned()
+    seed(cache)
+    out = REPO / "artifacts" / "team-ui" / filename
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page = build_page("", auto_package=True)
+    rc, _ = run_chrome(page, "shot-package", window_size, wait_ms, dump=False, shot_path=str(out))
     ok = out.is_file() and out.stat().st_size > 8000
     check(ok, f"截图 {filename}（rc={rc}，{out.stat().st_size if out.is_file() else 0} 字节）")
 
@@ -563,6 +588,7 @@ ok(q("#modal").classList.contains("on"), "点正式成果会打开页内弹层�
 ok(has("#dialog","还没有正式成果"), "空态说明：还没有正式成果");
 ok(has("#dialog","当前没有待验收或待裁决的交付"), "空态说明下一步该做什么");
 ok(!q("#resultsOpenFolder") && !q("#dialog [data-download]"), "空态不提供打开文件夹/下载假按钮");
+ok(!q("#openPackage"), "没有已验收成果时不显示「交付包」按钮（不引导整理空包）");
 await click("[data-results-close]");
 await until(function(){return !q("#modal").classList.contains("on");},2000);
 
@@ -904,11 +930,46 @@ errorsOk();
 
 
 # ---------------------------------------------------------------------- 断言场景
+JS_PACKAGE = r"""
+await until(function(){return q(".staff-top");}, 12000);
+ok(!!q("#openPackage"), "有已验收成果时顶部出现交付包按钮");
+ok(qtxt("#openPackage").indexOf("整理交付包")===0, "还没整理时按钮叫「整理交付包」：" + qtxt("#openPackage"));
+ok(!q("#downloadPackage"), "没点开前不直接生成或下载");
+
+await click("#openPackage");
+await until(function(){return q("#modal").classList.contains("on");}, 2000);
+ok(has("#dialog","最终交付包") && has("#dialog","收进一个文件夹"), "先给交付包说明弹层（不是直接动手）");
+ok(!!q("#assemblePackage"), "未整理时给出「整理交付包」按钮");
+ok(has("#dialog","README.md") && has("#dialog","deliverables.zip"), "说明讲清包里有什么：README、清单、文件、zip");
+ok(has("#dialog","未完成或未通过验收的条目"), "说明明确会列出未完成/未通过的条目");
+
+await click("#assemblePackage");
+await until(function(){return !!q("#downloadPackage") && !!q("#openPackageFolder");}, 20000);
+ok(q("#modal").classList.contains("on"), "整理完成仍停留在交付包弹层");
+ok(has("#dialog","项已验收成果") && has("#dialog","个文件"), "整理后显示成果数与文件数");
+ok(has("#dialog",".task-center/employees/deliverables/") && has("#dialog","/staff/package?project_id="),
+   "显示文件夹路径与可复制的下载链接");
+ok(!!q("#downloadPackage") && !q("#downloadPackage").disabled, "有 zip 时「下载压缩包」按钮可用");
+ok(has("#dialog","README.md") && has("#dialog","manifest.json") && has("#dialog","files/")
+   && has("#dialog","作者"), "包内结构说明与文件清单（含作者）都在弹层里");
+ok(qtxt("#openPackage").indexOf("交付包")===0, "整理后顶部按钮变成「交付包」：" + qtxt("#openPackage"));
+ok(!!q("#copyPackageLink") && !!q("#copyPackagePath") && !!q("#assemblePackage"), "有复制链接、复制路径与重新整理按钮");
+
+await click("#downloadPackage");
+await until(function(){return (document.body.innerText||"").indexOf("已开始下载交付包压缩包")>=0;}, 4000);
+ok((document.body.innerText||"").indexOf("已开始下载交付包压缩包")>=0, "点「下载压缩包」有可见反馈（toast）");
+
+await click("#openPackageFolder");
+await wait(900);
+errorsOk();
+"""
+
 SCENARIOS = {
     "create": (JS_CREATE, seed_create, "1440,1000"),
     "empty": (JS_EMPTY, seed_empty, "1440,1000"),
     "legacy": (JS_LEGACY, seed_legacy, "1440,1000"),
     "results": (JS_RESULTS, seed_results, "1440,1000"),
+    "package": (JS_PACKAGE, seed_results, "1440,1000"),
     "narrow900": (JS_NARROW, seed_results, "900,1000"),
     "narrow720": (JS_NARROW, seed_results, "720,1000"),
 }
@@ -947,6 +1008,25 @@ def run_all():
                   "采纳后服务端把 work5 置为 accepted 并归档 release=%r" % (w5.get("release"),))
             check(any("人工采纳" in e.get("text", "") for e in state.get("events", [])),
                   "采纳动作写入人工采纳事件")
+        if name == "package":
+            norm = [p.replace("\\", "/") for p in folders]
+            check(any(p.endswith("/employees/deliverables") for p in norm),
+                  "「打开文件夹」确实指向 deliverables 目录（本次：%s）" % " | ".join(norm[-3:]))
+            room = WORK / "scenarios" / "package" / "roundtable" / "personal" / ".task-center" / "employees"
+            import zipfile
+            zip_path = room / "deliverables.zip"
+            names = zipfile.ZipFile(zip_path).namelist() if zip_path.is_file() else []
+            check((room / "deliverables" / "README.md").is_file()
+                  and (room / "deliverables" / "manifest.json").is_file()
+                  and (room / "deliverables" / "files").is_dir()
+                  and zip_path.is_file(),
+                  "整理后磁盘上确有 deliverables/（README、manifest、files）与 deliverables.zip")
+            check("deliverables/README.md" in names and "deliverables/manifest.json" in names
+                  and any(n.startswith("deliverables/files/") for n in names),
+                  "zip 里有 README、manifest 与 files/ 成果")
+            state = right_state("package")
+            check(any("整理交付包" in e.get("text", "") for e in state.get("events", [])),
+                  "整理动作写入了「整理交付包」事件（留痕可查）")
         if name == "empty":
             state = right_state("empty")
             check(any("启动值守" in e.get("text", "") for e in state.get("events", [])),
@@ -984,6 +1064,7 @@ def main():
             shot("results-main-900", seed_results, "team-results-900.png", "900,1400", open_results=False)
             shot("results-modal", seed_results, "team-results-modal-1440.png", "1440,1100", open_results=True)
             shot("results-modal-900", seed_results, "team-results-modal-900.png", "900,1100", open_results=True)
+            shot_package(seed_results, "team-package-1440.png", "1440,1200")
             shot("legacy-main", seed_legacy, "team-legacy-1440.png", "1440,1100", open_results=False)
     finally:
         kill_spawned()

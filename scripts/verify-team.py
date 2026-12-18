@@ -281,6 +281,7 @@ def engine_checks():
         engine_review_checks(root)
         engine_results_checks(root)
         engine_compat_checks(root)
+        engine_package_checks(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -1542,6 +1543,89 @@ def engine_compat_checks(root):
 import memory_ctx  # noqa: E402
 
 
+def engine_package_checks(root):
+    """A 段补充：最终交付包 —— 由主 AI（或发起人）把全部已验收成果整理进一个文件夹 + zip。"""
+    import zipfile
+    import office
+    base = root / "package"
+    base.mkdir()
+    b = staff.create("pkg", base)
+    room = staff.room(b)
+    staff.employee(b, {"action": "join", "actor": "lead", "text": "主 AI"})
+    staff.employee(b, {"action": "join", "actor": "bob", "text": "执行"})
+    staff.employee(b, {"action": "join", "actor": "carol", "text": "复核"})
+
+    def reply(**kw):
+        t = b["tickets"][-1]
+        staff.employee(b, dict(actor=t["actor"], id=t["id"], text="已核对", **kw))
+
+    # 一项通过验收的文件成果
+    staff.manager(b, "plan", {"text": "写报告", "managed": True})
+    reply(assignments={"bob": {"job": "写最终报告", "criteria": ["有文件", "有结论"],
+                               "deliverable": "files", "reviewer": "carol"}})
+    work = b["tickets"][-1]
+    office.prepare(room, b)
+    joiner.deliver(room, "draft", {"report.md": "结论：一切正常\n"},
+                   destination=office.job_path(room, b, work))
+    reply()
+    reply(verdict="pass", proof=["文件存在", "有结论"])
+
+    # 一项未通过（受阻）的工单——必须如实列进交付包，而不是悄悄丢掉
+    staff.manager(b, "plan", {"text": "另一项", "managed": True})
+    reply(assignments={"bob": {"job": "查资料", "criteria": ["有引用"],
+                               "deliverable": "files", "reviewer": "carol"}})
+    t2 = b["tickets"][-1]
+    staff.employee(b, {"actor": "bob", "id": t2["id"], "action": "blocked", "text": "缺资料"})
+
+    st = staff.package_state(b)
+    check(st["ready"] is False and not (room / "deliverables").exists()
+          and "整理" in st["note"],
+          "交付包：未整理时 package_state 如实说没有，且不创建目录")
+
+    check(raises(lambda: staff.employee(b, {"action": "assemble", "actor": "bob", "text": "x"}),
+                 "仅主 AI 可以整理交付包"),
+          "交付包：只有主 AI 能整理（其他成员各写一份会被拒）")
+
+    staff.employee(b, {"action": "assemble", "actor": "lead", "text": "本轮收口"})
+    st = staff.package_state(b)
+    d = room / "deliverables"
+    readme = (d / "README.md").read_text(encoding="utf-8")
+    manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    check(st["ready"] is True and st["count"] == 1 and st["results"] == 1
+          and st["stale"] is False and st["generated_by"] == "lead"
+          and st["zip"] == "deliverables.zip",
+          "交付包：整理后有一个 deliverables/ 文件夹、zip 与可读摘要")
+    f0 = manifest["results"][0]["files"][0]
+    check(f0["path"].startswith("files/") and (d / f0["path"]).read_text(encoding="utf-8") == "结论：一切正常\n"
+          and f0["ok"] is True and f0["sha256"],
+          "交付包：已验收文件按作者/工单放进 files/，内容原样且带 sha256")
+    check((room / "deliverables.zip").is_file()
+          and "deliverables/README.md" in zipfile.ZipFile(room / "deliverables.zip").namelist()
+          and any(n.endswith("report.md") for n in zipfile.ZipFile(room / "deliverables.zip").namelist()),
+          "交付包：zip 含 README、manifest 与成果文件，可直接发压缩包")
+    check("写最终报告" in readme and "缺资料" in readme and "本轮收口" in readme
+          and manifest["unfinished"] and manifest["unfinished"][0]["status"] == "blocked",
+          "交付包：README 列出分工、未完成项（如实列出 blocked）与整理说明")
+
+    # 新验收一项 → 包标记过期；重新整理（发起人触发）→ 包含 2 项、不重复累计
+    staff.manager(b, "plan", {"text": "第三项", "managed": True})
+    reply(assignments={"bob": {"job": "补一份说明", "criteria": ["有说明"],
+                               "deliverable": "files", "reviewer": "carol"}})
+    w3 = b["tickets"][-1]
+    office.prepare(room, b)
+    joiner.deliver(room, "draft", {"note.md": "补充说明\n"}, destination=office.job_path(room, b, w3))
+    reply()
+    reply(verdict="pass", proof=["有说明"])
+    st = staff.package_state(b)
+    check(st["ready"] is True and st["stale"] is True and "新" in st["note"],
+          "交付包：出现新成果后标记为过期，并提示重新整理")
+    staff.manager(b, "assemble", {"text": "重新整理"})
+    st = staff.package_state(b)
+    check(st["ready"] is True and st["stale"] is False and st["results"] == 2
+          and st["count"] == 2 and st["generated_by"] == "项目发起人",
+          "交付包：发起人也能触发重新整理，包内为最新的 2 项且不重复累计")
+
+
 def memory_ctx_checks():
     """A 段：员工值守的项目记忆上下文。
 
@@ -2095,6 +2179,35 @@ def e2e_checks():
         dl = front.call("/staff/download", {"project_id": pid, "id": work["id"], "name": "result.md"})
         check(dl.get("text", "").startswith("第 2 次成果"),
               "成果：/staff/download 从正式成果快照稳定读取文件")
+
+        # 最终交付包：一个文件夹收齐全部已验收成果 + zip + 可直接发人的链接（完整走真实前门）
+        assembled = front.call("/staff/assemble", {"project_id": pid, "text": "e2e 收口"})
+        pkg = assembled.get("package") or {}
+        check(pkg.get("ready") is True and pkg.get("results") == 1 and pkg.get("stale") is False
+              and pkg.get("zip") == "deliverables.zip" and pkg.get("generated_by") == "项目发起人",
+              "交付包：/staff/assemble 把已验收成果整理进一个文件夹并生成 zip")
+        pkg_dir = room / "deliverables"
+        check((pkg_dir / "README.md").is_file() and (pkg_dir / "manifest.json").is_file()
+              and any((pkg_dir / "files").rglob("result.md")),
+              "交付包：磁盘上有 deliverables/README.md、manifest.json 与 files/ 成果")
+        dlp = front.call("/staff/package", {"project_id": pid})
+        import base64 as _b64
+        import io
+        import zipfile as _zip
+        zip_bytes = _b64.b64decode(dlp.get("b64", ""))
+        names = _zip.ZipFile(io.BytesIO(zip_bytes)).namelist()
+        check(dlp.get("name") == "deliverables.zip" and "deliverables/README.md" in names
+              and "deliverables/manifest.json" in names
+              and any(n.startswith("deliverables/files/") for n in names),
+              "交付包：/staff/package 返回可下载 zip（含 README、清单与成果文件）")
+        host = front.base.split("//", 1)[1].rstrip("/")
+        req = urllib.request.Request(front.base.rstrip("/") + f"/staff/package?project_id={pid}",
+                                     headers={"Host": host})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            got = resp.read()
+            ctype = resp.headers.get("Content-Type", "")
+        check(ctype.startswith("application/zip") and got[:2] == b"PK" and len(got) == len(zip_bytes),
+              "交付包：GET /staff/package?project_id= 是可直接发给人的压缩包链接")
         review_done = next((t for t in state["tickets"] if t["kind"] == "review"
                             and t["parent"] == work["id"]), None)
         check(review_done is not None and review_done["author"] == work["actor"]

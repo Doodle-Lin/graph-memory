@@ -1,5 +1,6 @@
 """Serve the project UI and relay task operations to the local Rust service."""
 import argparse
+import base64
 import hashlib
 import http.client
 import json
@@ -239,6 +240,10 @@ def employees(action,body):
         elif name is not None:
             rt.require(isinstance(name,str) and name in b["people"],"员工不存在")
             folder=staff.office.home_path(base,b,name)
+        elif body.get("package") is True:
+            # 打开最终交付包文件夹（deliverables/）：没整理过就明确报错，不静默建空目录。
+            folder=rt.child(base,staff.office.PACKAGE_NAME)
+            rt.require(folder.is_dir(),"还没有交付包，请先点「整理交付包」")
         else:
             # 正式成果根目录：按需创建，没有成果也返回空目录而不是报错。
             folder=staff.office.directory(base,"results")
@@ -252,6 +257,17 @@ def employees(action,body):
         name=body.get("name")
         rt.require(isinstance(name,str) and name in files,"找不到交付文件")
         return dict(text=files[name])
+    if action=="package":
+        # 打包下载：交付包 zip 以 base64 返回（前端做 Blob 下载）；没有就先整理，不静默给空包。
+        # 注意变量别叫 data：employees() 里其它分支用的是模块级 data（数据目录），
+        # 一旦这里给 data 赋值，Python 会把整个函数的 data 都当局部变量，一键入职就会炸。
+        rt.require(b,"请先创建团队")
+        zpath=rt.child(staff.room(b),staff.office.PACKAGE_ZIP)
+        rt.require(zpath.is_file() and not zpath.is_symlink(),
+                   "还没有交付包，请先点「整理交付包」")
+        blob=zpath.read_bytes()
+        return {"name":staff.office.PACKAGE_ZIP,"bytes":len(blob),
+                "b64":base64.b64encode(blob).decode("ascii")}
     if action=="create" and not b and pid=="personal":
         root=rt.child(cache,"personal")
         root.mkdir(exist_ok=True)
@@ -337,7 +353,9 @@ def employees(action,body):
                 runner=str(rt.HERE/"join.py"),presence=staff.activity(b),residents=staff.residents(b),
                 tools=staff.detect_tools(),warning=errors.get(path,""),
                 # 正式成果清单恒存在：空结果返回 []，字段含义见 team 任务/EMPLOYEE.md。
-                results=staff.results(b))
+                results=staff.results(b),
+                # 最终交付包摘要（只读）：是否已整理、是否落后于最新成果、zip 体积。
+                package=staff.package_state(b))
     if hired:
         result["hired"]=dict(name=hired["name"],label=hired["label"])
     return result
@@ -432,6 +450,27 @@ class Handler(BaseHTTPRequestHandler):
             if not pid:
                 return self.send_error(400)
             return sse_handler(self, "staff:"+pid[0])
+        if path == "/staff/package" and self.command == "GET":
+            # 可直接发给人的链接：<本机地址>/staff/package?project_id=<id> 返回交付包 zip。
+            # 只有一个人整理出包之后它才可用；没整理就明确说，而不是给一个空包。
+            pid = self.path.split("project_id=")[1].split("&")[0] if "project_id=" in self.path else ""
+            rt.require(re.fullmatch(r"[\w-]{1,100}", pid) is not None, "缺少 project_id")
+            # 与 /staff/state 读取同一个文件（团队看板单独存为 employees-<pid>.json，不是任务状态）。
+            file = state_file(pid).with_name("employees-"+pid+".json")
+            rt.require(file.exists(), "还没有这个团队")
+            b = rt.read(file)
+            zpath = rt.child(staff.room(b), staff.office.PACKAGE_ZIP)
+            rt.require(zpath.is_file() and not zpath.is_symlink(),
+                       "还没有交付包，请先在团队页点「整理交付包」")
+            data = zpath.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="deliverables.zip"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/roundtable/events" and self.command == "GET":
             pid = re.fullmatch(r"[\w-]{1,100}",
                                self.path.split("project_id=")[1].split("&")[0]) if "project_id=" in self.path else None

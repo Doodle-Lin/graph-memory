@@ -123,6 +123,11 @@ def results(b):
     return office.results(room(b),b)
 
 
+def package_state(b):
+    """最终交付包摘要（只读）：是否已整理、是否落后于最新成果。"""
+    return office.package_state(room(b),b)
+
+
 def event(b, actor, text, tid=""):
     item = dict(actor=actor, text=text, at=clock())
     if tid:
@@ -379,6 +384,10 @@ def manager(b, action, msg):
         require(type(msg.get("enabled")) is bool,"请指定巡检开关")
         b["proactiveEnabled"]=msg["enabled"]
         event(b,OWNER,"开启主动巡检" if msg["enabled"] else "关闭主动巡检")
+    elif action=="assemble":
+        # 由一个人整理：发起人（页面按钮）或主 AI（inbox action）触发；引擎确定性汇编。
+        out=office.assemble(room(b),b,OWNER,optional_text(msg.get("text"),400))
+        event(b,OWNER,"整理交付包 · "+str(len(out["manifest"]["results"]))+" 项成果")
     elif action=="toggle":
         b["paused"]=not b["paused"]
         event(b,OWNER,"暂停团队" if b["paused"] else "恢复团队")
@@ -499,6 +508,13 @@ def employee(b,msg):
         # 让任意 task_id 进看板只会在回写日志时制造 400。议题本身足够。
         discuss(b,text)
         event(b,name,"召集讨论 · "+text[:160])
+        return
+    if msg.get("action")=="assemble":
+        # 最终交付包由主 AI 一人整理；其他人不能各写一份，避免出现多个"最终版"。
+        require(name in b["people"],"尚未加入团队")
+        require(name==b["lead"],"仅主 AI 可以整理交付包")
+        out=office.assemble(room(b),b,name,optional_text(msg.get("text"),400))
+        event(b,name,"整理交付包 · "+str(len(out["manifest"]["results"]))+" 项成果")
         return
     require(not b["paused"] and name in b["people"],"团队暂停或尚未加入")
     t=ticket(b,msg.get("id"))
