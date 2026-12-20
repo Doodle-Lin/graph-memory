@@ -378,6 +378,12 @@ def _package_readme(b,manifest):
         final=manifest["final"]
         L.extend(["## 总验收 · "+final["actor"],"",final["reply"],"",
                   "### 使用方法",final["usage"],"","### 限制与未验证项",final["limits"],""])
+        if final.get("pythonCheck"):
+            L.append("### 工作台联合测试")
+            for entry in final.get("pythonHistory",[final["pythonCheck"]]):
+                status="通过" if entry["ok"] else "未通过"
+                L.append(f"- 第 {entry.get('attempt',1)} 轮 · {status} · {entry['summary']}")
+            L.extend(["","已测试的所有 Python 文件放在 run/，请在该目录中使用。",""])
         for item in final["proof"]:
             L.append("- "+item)
     L.append("## 2. 团队")
@@ -471,6 +477,20 @@ def assemble(room,b,by,note="",*,destination=None,final=None):
     entries=results(room,b)
     rt.require(entries,"还没有验收通过的成果，暂时没有可整理的内容")
     ordered=sorted(entries,key=lambda e:(str(e.get("accepted_at") or ""),str(e.get("ticket") or "")))
+    if destination is not None:
+        ids=[t["id"] for t in b["tickets"] if t["kind"]=="work"]
+        rt.require(set(ids)=={e["ticket"] for e in entries},"目标归档不完整")
+        # 分项归档旁的 JSON 是展示用副本。目标包必须严格使用看板里的已验收清单。
+        work_index={t["id"]:t for t in b["tickets"] if t["kind"]=="work"}
+        for entry in entries:
+            work=work_index[entry["ticket"]]
+            entry["files"]=_result_files(None,work.get("artifacts",{}))
+            entry["text"]=work.get("reply","")
+            entry["reviewer"]=work.get("reviewer","")
+        if final:
+            rt.require(set(ids)==set(final["parts"]),"总验收范围不一致")
+            positions={uid:i for i,uid in enumerate(final["parts"])}
+            ordered.sort(key=lambda e:positions[e["ticket"]])
     accepted={e["ticket"] for e in ordered}
     unfinished=[]
     for t in b.get("tickets",[]):
@@ -571,6 +591,12 @@ def assemble(room,b,by,note="",*,destination=None,final=None):
         if destination is not None:
             manifest["goal_id"]=plans[0]["id"]
             manifest["final"]=final
+            if final and final.get("pythonCheck"):
+                run=rt.child(tmp,"run")
+                run.mkdir()
+                for name in final["pythonCheck"]["files"]:
+                    src=next(f for f in pkg_files if f["name"]==name)
+                    shutil.copyfile(tmp/src["path"],rt.child(run,name))
         (tmp/"README.md").write_text(_package_readme(b,manifest),encoding="utf-8")
         (tmp/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
         if target.exists():

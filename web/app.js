@@ -165,7 +165,7 @@ let DOCTOR = null;
 const apiTimeoutMs = () => window.__apiTimeout || 12000;
 async function api(path, body) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), apiTimeoutMs());
+  const timer = setTimeout(() => ctrl.abort(), path==="/staff/repairTree"?900000:apiTimeoutMs());
   const init = { signal: ctrl.signal };
   if (body !== undefined) {
     init.method = "POST";

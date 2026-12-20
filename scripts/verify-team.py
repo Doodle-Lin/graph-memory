@@ -440,6 +440,22 @@ def engine_contract_checks(root):
           and mention["reply"] == long_text,
           "动态：回复事件带 tid 且正文截到 200 字，完整正文仍留在 ticket.reply（UI 去重依赖它）")
 
+    if os.name=="nt":
+        import winreg
+        from unittest.mock import patch
+        key,route="DEEPSEEK_API_KEY","DEEPSEEK_BASE_URL"
+        pair={key:"test-only",route:"https://example.invalid"}
+        def query(_handle,k):
+            return pair[k],winreg.REG_SZ
+        with patch.dict(os.environ, {key:"",route:""}),patch.object(winreg,"QueryValueEx",side_effect=query):
+            check(staff.dsh_settings()==pair,"DSH：当前环境未继承时仅使用同一来源的用户配置")
+            check(not staff.runner_environment("stub",base).get(key),"DSH：不向其他工具注入用户密钥")
+            os.environ[key]="different"
+            check(not staff.dsh_settings(),"DSH：进程密钥与用户路由不配套时禁止自动拼接")
+            os.environ[route]="https://other.invalid"
+            check(staff.dsh_settings()=={key:"different",route:"https://other.invalid"},
+                  "DSH：成对的进程配置优先")
+
     stub_tool = base / "stub-tool.py"
     tool_env = json.dumps([
         {"id": "stub", "label": "验收桩", "hint": "验收注入的假工具",
@@ -1897,7 +1913,8 @@ def worktree_checks():
         try:
             done = subprocess.run([sys.executable, "-X", "utf8", "-B", str(script)],
                                   capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=180)
+                                  # This suite launches dozens of separate Git processes on Windows.
+                                  errors="replace", timeout=600)
         except (OSError, subprocess.TimeoutExpired) as exc:
             done = None
             detail = "（%s）" % exc
@@ -2707,7 +2724,7 @@ def managed_checks():
         check(redo["status"]=="accepted","独立团队：返工后验收并留存证据")
 
 
-def office_checks():
+def office_checks(repair=False):
     import office
     import evidence
     with tempfile.TemporaryDirectory() as tmp:
@@ -2766,8 +2783,60 @@ def office_checks():
         joiner.deliver(room,"draft",{"inspection.md":"已核查"},destination=office.job_path(room,b,scan))
         reply()
         tick()
-        reply(verdict="pass",proof=["已核查","有依据"])
+        finding=dict(issue="缺少单位",evidence="报告只写数值",plan="复查单位")
+        check(raises(lambda:reply(verdict="pass",proof=["一","二"],followup={"issue":"无证据"}),"验证计划"),
+              "独立验证：缺少核查依据时拒绝创建计划")
+        reply(verdict="pass",proof=["已核查","有依据"],followup=finding)
         tick()
+        check(staff.findings(b)[0]["status"]=="待安排" and "verifyId" not in scan,
+              "独立验证：默认仅记录，不自动消费额外调用")
+        staff.manager(b,"followups",dict(enabled=True))
+        with joiner.occupied(room,"Maker","Maker","roundtable"):
+            check(not staff.inspect_idle(b),"独立验证：不能派给巡检人或忙碌员工")
+        tick()
+        verify=b["tickets"][-1]
+        check(verify["actor"]=="Maker" and verify["verifyOf"]==scan["id"]
+              and joiner.employee_context(room,b,verify)["inspection"]["files"]["inspection.md"]=="已核查",
+              "独立验证：执行人拿到正式巡检报告")
+        check(raises(lambda:staff.manager(b,"archiveFinding",dict(id=scan["id"])),"请先完成"),
+              "独立验证：验证中不能直接归档")
+        check(raises(lambda:staff.manager(b,"transfer",dict(id=verify["id"],actor="Peer")),"巡检人"),
+              "独立验证：不能转交给提问者自证")
+        joiner.deliver(room,"draft",{"verification.md":"复查结果"},destination=office.job_path(room,b,verify))
+        reply()
+        tick()
+        check(raises(lambda:reply(verdict="pass",proof=["一","二"]),"outcome"),
+              "独立验证：需要主 AI 判定结论")
+        if repair:
+            reply(verdict="pass",proof=["一","二"],outcome="confirmed")
+            tick()
+            check(not scan.get("repairId"),"修复：默认关闭")
+            staff.manager(b,"repairs",dict(enabled=True))
+            tick()
+            fix=b["tickets"][-1]
+            check(fix.get("repairOf")==verify["id"] and fix["actor"]!=verify["actor"],"修复：确认后另派员工")
+            ctx=joiner.employee_context(room,b,fix)
+            files={"repair.md":"检查单位","repair.json":json.dumps([dict(file="report.md",old="成果",new="成果（元）")])}
+            repaired=staff.repaired_files(ctx["original"]["files"],files)
+            check(raises(lambda:staff.repaired_files({"report.md":"成果成果"},files),"唯一匹配"),"修复：拒绝歧义")
+            check(raises(lambda:staff.manager(b,"archiveFinding",dict(id=scan["id"])),"停止修复"),"修复：不能提前归档")
+            joiner.deliver(room,"draft",repaired,destination=office.job_path(room,b,fix))
+            reply()
+            tick()
+            reply(verdict="pass",proof=["一","二"],followup=finding)
+            tick()
+            check(staff.findings(b)[0]["status"]=="修复已交付" and not fix.get("finding")
+                  and evidence.verified(room,fix)["report.md"]=="成果（元）"
+                  and evidence.verified(room,work)["report.md"]=="成果" and not staff.inspect_idle(b),
+                  "修复：复核交付、不改原件、不递归")
+            return
+        staff.manager(b,"repairs",dict(enabled=True))
+        reply(verdict="pass",proof=["一","二"],outcome="uncertain",followup=finding)
+        tick()
+        check(staff.findings(b)[0]["status"]=="证据不足" and not verify.get("finding")
+              and not staff.inspect_idle(b),"独立验证：证据不足不自动开第二轮")
+        staff.manager(b,"archiveFinding",dict(id=scan["id"]))
+        check(not staff.findings(b) and verify.get("release"),"独立验证：归档保留证据")
         check(scan["status"]=="accepted" and scan["release"]!=work["release"],"巡检：跟随独立验收与归档")
         b["lastInspection"]="2000-01-01"
         check(not staff.inspect_idle(b),"巡检：跨天不重复检查旧成果或巡检报告")
@@ -2889,6 +2958,194 @@ def office_checks():
             staff.sync(Path(old)/"cache.json",legacy,None)
             check(len(legacy["desks"])==2 and len(legacy["tickets"])==1,
                   "升级：只创建旧员工目录，不重复派工或伪造历史归档")
+
+
+def goal_checks():
+    import zipfile
+    import office
+    with tempfile.TemporaryDirectory() as tmp:
+        b=staff.create("personal",Path(tmp))
+        room=staff.room(b)
+        state=Path(tmp)/"state.json"
+        b["proactiveEnabled"]=False
+        def tick():
+            rt.write(state,b)
+            staff.sync(state,b,None)
+        def beat(n):
+            tick()
+            joiner.beat(room,n,token=n,claim=True)
+            tick()
+            joiner.beat(room,n,token=n,ack=b["probes"][n]["challenge"])
+            tick()
+        def reply(t=None,**kw):
+            t=t or b["tickets"][-1]
+            staff.employee(b,dict(actor=t["actor"],id=t["id"],text="已核对",**kw))
+        def plan():
+            staff.manager(b,"plan",dict(text="同名目标",managed=True,goalFlow=True))
+            return b["tickets"][-1]["id"]
+        def submit(w,body):
+            tick()
+            joiner.deliver(room,"draft",body if isinstance(body,dict) else {"report.md":body},destination=office.job_path(room,b,w))
+            reply(w)
+            review=b["tickets"][-1]
+            assert review["actor"]!=w["actor"]
+            reply(review,verdict="pass",proof=["核对正文"])
+            tick()
+        for n in ("Lead","Maker"):
+            staff.employee(b,dict(actor=n,action="join",text="值守"))
+            beat(n)
+        job=dict(job="报告",criteria=["内容准确"])
+        staff.manager(b,"plan",dict(text="测试纯函数",managed=True,goalFlow=True,testPython=True))
+        project=b["tickets"][-1]["id"]
+        reply(assignments={"Maker":job})
+        impl="def twice(x):\n    return x+x\n"
+        files={"calc.py":impl,"test_calc.py":"from calc import twice\nassert twice(2)==5"}
+        first=b["tickets"][-1]
+        submit(first,files)
+        passed=dict(verdict="pass",proof=["核对"],usage="打开 run",limits="例子")
+        check(not b["tickets"][-1]["pythonCheck"]["ok"] and raises(lambda:reply(**passed),"联合测试"),
+              "联合测试：错误断言无法被主 AI 强行通过")
+        reply(verdict="change",target=first["id"])
+        files["test_calc.py"]="from calc import twice\nassert twice(2)==4"
+        submit(b["tickets"][-1],files)
+        check(b["tickets"][-1]["pythonCheck"]["ok"],"联合测试：修改后重测")
+        reply(**passed)
+        with zipfile.ZipFile(staff.goal_flow.folder(room,project)/office.PACKAGE_ZIP) as z:
+            check(all(z.read("deliverables/run/"+k).decode()==v for k,v in files.items()),
+                  "联合测试：合并可运行文件夹仅保留通过版本")
+            history=json.loads(z.read("deliverables/manifest.json"))["final"]["pythonHistory"]
+            check([r["ok"] for r in history]==[False,True] and "第 2 轮 · 通过" in z.read("deliverables/README.md").decode(),
+                  "联合测试：交付包保留两轮验收记录")
+        for source in ("import os", "open('sample')", "assert True","assert twice.__globals__"):
+            outcome=staff.python_check.check([dict(files={"calc.py":impl,"test_calc.py":"from calc import twice\n"+source})])
+            check(not outcome["ok"],"联合测试：拒绝 "+source)
+        parts=[dict(files={"calc.py":impl}),dict(files={"test_calc.py":files["test_calc.py"]})]
+        check(staff.python_check.check(parts)["ok"],"联合测试：跨两个分项装载实现与测试")
+        check(not staff.python_check.check(parts+[dict(files={"CALC.py":impl})])["ok"],
+              "联合测试：拒绝大小写同名文件冲突")
+        check(not staff.python_check.check([parts[0]])["ok"],"联合测试：缺少测试脚本不能通过")
+        modules={"price.py":"from calc import twice\ndef price(x):\n    return twice(x)+3",
+                 "test_price.py":"from price import price\nassert price(2)==7",**files}
+        outcome=staff.python_check.check([dict(files=modules)])
+        check(outcome["ok"] and set(outcome["files"])==set(modules),"联合测试：两模块两脚本，逆序依赖")
+        for patch,want in [
+                ({"calc.py":"from price import price\n"+impl},"循环导入"),
+                ({"extra.py":"def extra(): return 1"},"未调用模块"),
+                ({"test_price.py":"from price import price\nassert True"},"实际调用"),
+                ({"test_price.py":"from price import price\nassert price(2)==8"},"test_price.py 第 2 行"),
+                ({"test_price.py":"from price import missing"},"未定义"),
+                ({"test_price.py":"from price import price as p"},"禁止别名"),
+                ({"price.py":"from os import getcwd\ndef price(x): return x"},"只能从本次"),
+                ({"test_price.py":"from test_calc import twice"},"只能从本次"),
+                ({f"m{i}.py":impl for i in range(9)},"最多 12")]:
+            outcome=staff.python_check.check([dict(files={**modules,**patch})])
+            check(not outcome["ok"] and want in outcome["summary"],"联合测试：拒绝 "+want)
+        uid=plan()
+        reply(assignments={"Maker":job})
+        work=b["tickets"][-1]
+        tick()
+        def timeout():
+            (room/"presence"/"member-Maker.json").unlink()
+            tick()
+            b["_watch"][work["id"]]-=301
+            tick()
+        timeout()
+        check(work["status"]=="blocked" and work["timeout"],"目标：失联无替补，保留可恢复状态")
+        beat("Maker")
+        check(work["status"]=="pending" and work["recoveries"]==1,"目标：重新验证值守后自动续办")
+        timeout()
+        beat("Maker")
+        check(work["status"]=="blocked","目标：反复掉线不无限重启")
+        staff.manager(b,"retry",dict(id=work["id"]))
+        submit(work,"old")
+        final=b["tickets"][-1]
+        tick()
+        check(final["kind"]=="final" and final["parts"]==[work["id"]] and b["tickets"][-1]==final,
+              "目标：分项全部通过只发一次总验收")
+        reply(verdict="change",target=work["id"])
+        new=b["tickets"][-1]
+        check(new["revisionOf"]==work["id"] and new["attempt"]==2,"目标：总验收可精准退回")
+        submit(new,"revised")
+        check(b["tickets"][-1]["kind"]=="final" and b["tickets"][-1]["parts"]==[new["id"]],
+              "目标：修改件通过后重新总验收")
+        passed=dict(verdict="pass",proof=["按目标核对"],usage="打开报告",limits="仅验证样本")
+        check(raises(lambda:reply(**dict(passed,proof=[])),"proof"),"目标：总验收不能无证据通过")
+        reply(**passed)
+        tick()
+        staff.employee(b,dict(actor="Peer",action="join",text="值守"))
+        beat("Peer")
+        other=plan()
+        reply(discuss=True)
+        for i in range(2):
+            for op in list(b["tickets"]):
+                if op["kind"]=="opinion" and op["status"]=="pending":
+                    reply(op)
+            if i==0:
+                reply(discuss=True)
+        check(raises(lambda:reply(discuss=True),"两轮"),"目标：最多讨论两轮")
+        reply(assignments={"Maker":job,"Peer":job})
+        a,c=b["tickets"][-2:]
+        submit(a,"second-a")
+        check(b["tickets"][-1]["kind"]=="review","目标：还有未完成的分项，不提前总验收")
+        submit(c,"second-b")
+        f=b["tickets"][-1]
+        parts=joiner.employee_context(room,b,f)["components"]
+        check([p["files"]["report.md"] for p in parts]==["second-a","second-b"],
+              "目标：同名文件按工单隔离，主 AI 能读到两份正式成果")
+        with zipfile.ZipFile(staff.goal_flow.folder(room,uid)/office.PACKAGE_ZIP) as z:
+            bodies=[z.read(n) for n in z.namelist() if n.endswith("/report.md")]
+            check(bodies==[b"revised"] and sum(g["title"]=="同名目标" for g in staff.goal_flow.cards(b))==2,
+                  "目标：同名目标独立，交付包排除旧版本")
+        archive=room/"results"/c["release"]/"report.md"
+        archive.write_text("tampered",encoding="utf8")
+        try:
+            reply(**dict(passed,proof=["A","B"]))
+        except ValueError:
+            pass
+        check(f["status"]=="pending" and not staff.goal_flow.folder(room,other).exists(),
+              "目标：归档被替换时拒绝总验收")
+        archive.write_bytes(b"second-b")
+        reply(verdict="change",target=c["id"])
+        submit(b["tickets"][-1],"second-b2")
+        reply(verdict="change",target=b["tickets"][-1]["parts"][1])
+        tick()
+        check(staff.goal_flow.cards(b)[0]["stage"]=="受阻","目标：再次要求整改时停止自动循环")
+
+        staff.manager(b,"plan",dict(text="旧目标",managed=True))
+        old=b["tickets"][-1]
+        reply(assignments={"Maker":job})
+        task=b["tickets"][-1]
+        reply(action="blocked")
+        staff.manager(b,"adoptGoal",dict(id=old["id"]))
+        tick()
+        check(task.get("goalFlow") and task["status"]=="blocked" and not task.get("timeout"),
+              "目标：接管旧目标不重启主动报告的阻塞")
+        staff.manager(b,"retry",dict(id=task["id"]))
+        tick()
+        for name in ("Maker","Peer"):
+            (room/"presence"/("member-"+name+".json")).unlink()
+        tick()
+        b["_watch"][task["id"]]-=301
+        tick()
+        assert task["status"]=="blocked"
+        beat("Peer")
+        handoff=b["tickets"][-1]
+        check(handoff["actor"]=="Peer" and handoff.get("handoff")=="Maker" and task["status"]=="stopped",
+              "目标：超时后有新替补上线也能续办")
+        staff.manager(b,"cancel",dict(id=handoff["id"]))
+        plan()
+        reply(discuss=True)
+        tick()
+        opinions=b["tickets"][-3:]
+        by={t["actor"]:t for t in opinions}
+        reply(by["Lead"])
+        b["_watch"][by["Maker"]["id"]]-=301
+        tick()
+        check(by["Maker"]["status"]=="blocked","目标：缺席且意见不足时明确标记受阻")
+        reply(by["Peer"])
+        tick()
+        check(by["Maker"]["status"]=="stopped" and b["tickets"][-1]["kind"]=="summary",
+              "目标：两份独立意见到齐后自动汇总，不等待失联成员")
 
 
 def desktop_wait_checks():
@@ -3020,6 +3277,8 @@ def roundtable_unreadable_checks():
 
 
 def main():
+    office_checks(repair=True)
+    goal_checks()
     desktop_wait_checks()
     office_checks()
     managed_checks()

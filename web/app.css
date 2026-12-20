@@ -430,6 +430,10 @@ body.compact .grouplbl{margin:14px 0 6px}
 
 /* ---------- AI 员工页（web/staff.js 新版） ----------
    只追加，不改上面的规则。状态卡、单输入框、讨论聚合和动态流都用现有变量。 */
+.team-brief{padding:14px 20px;margin-bottom:12px;overflow-wrap:anywhere}
+.finding-row{padding:12px 0 0;margin-top:10px;border-top:1px solid var(--line);font-size:13px;line-height:1.55}
+.finding-row p{margin:6px 0;white-space:pre-line}
+.team-brief summary{font-size:12px;color:var(--accent);cursor:pointer;margin:8px 0}
 .goal-panel{padding:16px 20px;margin-bottom:14px;overflow-wrap:anywhere}
 .goal-toolbar,.goal-actions,.goal-strip{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .goal-toolbar{justify-content:space-between;font-size:13px}
@@ -447,6 +451,10 @@ body.compact .grouplbl{margin:14px 0 6px}
 .staff-page { display: block; margin-bottom: 18px; }
 .staff-auto {display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
 .staff-auto input {width:16px;height:16px;accent-color:var(--accent)}
+.staff-auto[hidden]{display:none}
+.staff-auto #dailyLimit{height:30px;padding:3px 7px}
+.staff-duty{background:var(--surface2);border-radius:8px;padding:10px;margin:8px 0;font-size:12px;line-height:1.7;overflow-wrap:anywhere}
+.staff-duty progress{width:100%;height:8px;accent-color:var(--accent)}
 .staff-auto-state {font-size:12px;color:var(--ink3);margin:8px 0 0;line-height:1.6}
 .staff-results { margin-bottom: 16px; overflow-wrap: anywhere; }
 .staff-results .staff-itemact { margin: 6px 0; }

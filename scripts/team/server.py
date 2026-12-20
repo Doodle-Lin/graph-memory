@@ -16,6 +16,8 @@ from pathlib import Path
 
 import roundtable as rt
 import staff
+import duty
+import repair_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 lock = threading.RLock()
@@ -34,7 +36,7 @@ def code_stamp():
     一刻的字节码。所以「复用还是替换」只能以代码是否相同为准，而不是
     进程是否活着：昨天就有一个旧实例把新加的员工入口挡了一下午。"""
     digest = hashlib.sha256()
-    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py"):
+    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py", "duty.py", "python_check.py", "repair_tree.py"):
         digest.update((rt.HERE / name).read_bytes())
     return digest.hexdigest()[:16]
 
@@ -145,7 +147,9 @@ def watch():
                     staff.sync(path,rt.read(path),task_api)
                     errors.pop(path,None)
                     staff_board=rt.read(path)
-                    sse_publish("staff:"+staff_board["project_id"],dict(staff.public(staff_board),workload=staff.workload(staff_board)))
+                    duty.supervise(path,staff_board)
+                    sse_publish("staff:"+staff_board["project_id"],dict(staff.public(staff_board),
+                                duty=duty.summary(path,staff_board),workload=staff.workload(staff_board)))
                 except Exception as exc:
                     errors[path]=str(exc)
         for path in cache.glob("project-*.json"):
@@ -271,7 +275,7 @@ def employees(action,body):
         blob=zpath.read_bytes()
         if stage=="已交付":
             rt.require(hashlib.sha256(blob).hexdigest()==next(x for x in reversed(rows) if x["kind"]=="final")["zipHash"],"交付包已被替换")
-        return dict(name="goal-"+uid[:10]+".zip",b64=base64.b64encode(blob).decode("ascii"))
+        return dict(name="goal-"+uid[:10]+".zip",bytes=len(blob),b64=base64.b64encode(blob).decode("ascii"))
     if action=="package":
         # 打包下载：交付包 zip 以 base64 返回（前端做 Blob 下载）；没有就先整理，不静默给空包。
         # 注意变量别叫 data：employees() 里其它分支用的是模块级 data（数据目录），
@@ -300,7 +304,12 @@ def employees(action,body):
         staff.sync(path,b,task_api)
     elif action not in ("state","create"):
         rt.require(b,"请先创建团队")
-        if action=="hire":
+        if action=="duty":
+            duty.configure(b,body)
+        elif action=="hire" and body.get("autoDuty") is True:
+            rt.require(not b["paused"],"请先恢复团队")
+            hired=duty.enroll(b,body.get("tool"),body.get("limit"))
+        elif action=="hire":
             # 只允许白名单里的工具；命令与参数都来自 staff.detect_tools()，
             # 页面传进来的只有工具 id，不能拼任意命令。
             rt.require((staff.room(b)/"board.json").is_file(),
@@ -319,8 +328,7 @@ def employees(action,body):
                                  stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                  # 让 join.py 里的 memory_ctx 能找到 task service；
                                  # 不传的话它只会静默省略项目上下文。
-                                 env={**os.environ,"GM_DATA_DIR":str(data),
-                                      "PYTHONIOENCODING":"utf-8"})
+                                 env=staff.runner_environment(body.get("tool"),data))
             except OSError as exc:
                 raise ValueError("启动值守失败：" + str(exc))
             finally:
@@ -366,7 +374,7 @@ def employees(action,body):
     # state 只带最近 200 条动态：board.json 仍保留全量审计，页面不为此每 3 秒
     # 拖一份无限增长的 JSON。讨论/工单仍在 tickets 里，最近动态足够 UI 用。
     view["events"]=list(view.get("events",[]))[-200:]
-    result=dict(view,goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
+    result=dict(view,pythonChecks=True,duty=duty.summary(path,b),findings=staff.findings(b),goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
                 runner=str(rt.HERE/"join.py"),presence=staff.activity(b),residents=staff.residents(b),
                 tools=staff.detect_tools(),warning=errors.get(path,""),
                 # 正式成果清单恒存在：空结果返回 []，字段含义见 team 任务/EMPLOYEE.md。
@@ -510,6 +518,31 @@ class Handler(BaseHTTPRequestHandler):
                         b = rt.read(file)
                         p["discussion"] = b["phase"]
             return self.send(result,status)
+        if body is not None and path == "/staff/repairTree":
+            pid=body["project_id"]
+            rt.require(isinstance(pid,str) and re.fullmatch(r"[\w-]{1,100}",pid),"团队编号不正确")
+            with lock:
+                board=rt.read(state_file(pid).with_name("employees-"+pid+".json"))
+                repair_tree.approved(board,body["id"])
+            # User selects the repository locally. Neither a model reply nor
+            # an HTTP argument may choose a test command or opt into execution.
+            import tkinter as tk
+            from tkinter import filedialog,messagebox
+            window=tk.Tk()
+            window.withdraw()
+            window.attributes("-topmost",True)
+            try:
+                repo=filedialog.askdirectory(parent=window,mustexist=True,title="选择可信的 Git 仓库根目录")
+                if not repo:
+                    return self.send(dict(cancelled=True))
+                test=messagebox.askyesnocancel("创建独立 Git 工作区",
+                    f"{repo}\n\n同时运行 Python unittest 测试？\n是：执行仓库代码，拥有本机用户权限，仅用于可信项目。\n否：只暂存并检查 Git 差异。\n取消：不创建工作区。\n\n不会提交、推送或合并。",
+                    default="no",parent=window)
+                if test is None:
+                    return self.send(dict(cancelled=True))
+            finally:
+                window.destroy()
+            return self.send(repair_tree.prepare(board,body["id"],repo,test))
         if body is not None and path == "/roundtable/pick":
             import tkinter as tk
             from tkinter.filedialog import askdirectory

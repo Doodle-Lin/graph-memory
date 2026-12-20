@@ -10,7 +10,8 @@ window.mountStaff=function(p,cols){
   cols.before(view);
 
   const call=(action,body={})=>api("/staff/"+action,{project_id:p.id,...body});
-  let selectedGoal="";
+  let selectedGoal="",focusGoal=false,testPython=false;
+  const preparingTrees=new Set(),treeNotes=new Map();
   const types={final:"总验收",mention:"提及",plan:"规划派工",opinion:"独立意见",summary:"汇总决策",work:"执行",review:"验收"};
   const status={blocked:"受阻",pending:"待处理",done:"已回复",decision:"待你裁决",returned:"已退回",accepted:"已采纳",stopped:"已停止"};
   // 系统事件白名单：只保留结构性的那几种，绝不把每条回复的全文再渲染一遍。
@@ -22,7 +23,7 @@ window.mountStaff=function(p,cols){
   const REPLY_OPEN_LIMIT=240;   // 超过这个长度的非验收回复默认折叠
 
   let lastState=null,lastKey="",busy=false,sending=false;
-  let hireOpen=false;
+  let hireOpen=false,autoDuty=false,dailyLimit=24,localTool="";
   let hireTouched=false;
   let hiredNote=null;
   let timer=0,actionAt=0;
@@ -345,7 +346,7 @@ window.mountStaff=function(p,cols){
     const tools=Array.isArray(b.tools)?b.tools:[];
     return JSON.stringify([
       String(b.entry||""),String(b.runner||""),people,String(b.lead||""),!!b.paused,String(b.warning||""),
-      b.goals,b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
+      b.pythonChecks,b.duty,b.goals,b.findings,b.followups,b.repairs,b.lastRepair,b.lastVerification,b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
       tickets.map(t=>[t.id,t.kind,t.actor,t.status,t.attempt,t.updated||t.at,t.text,t.reply,t.reason,
                      t.decision,t.verdict,t.group,t.task,t.parent,t.release,t.goal,t.handoff,
                      t.assignedBy,t.deliverable,t.requires,t.reviewer,t.author,t.delivery,t.managed,!!t.proactive,
@@ -455,25 +456,23 @@ window.mountStaff=function(p,cols){
     if(!tools.length){
       return `<p class="sub">后端没有返回本机可用的值守命令。仍可复制员工邀请，在已经开着的会话里入职。</p>`;
     }
-    return tools.map(t=>{
-      const tool=t&&typeof t==="object"?t:{};
+    const tool=tools.find(t=>t.id===localTool)||tools.find(t=>t.available)||tools[0];
+    const picker=`<select id="localTool" aria-label="本机值守工具">${tools.map(t=>`<option value="${esc(t.id)}" ${t===tool?"selected":""}>${esc(t.label||t.id)}${t.available?"":" · 不可用"}</option>`).join("")}</select>`;
       const ok=!!tool.available;
       const id=String(tool.id||"");
-      const label=String(tool.label||id||"未命名工具");
       const cmd=toolCommand(tool);
       // available=false 表示“现在不能启动”，具体原因由后端给（缺凭据、版本不对等）；
       // 没有原因就退回 hint，别让灰按钮没有解释。
       const note=ok?String(tool.hint||""):String(tool.reason||tool.hint||"");
       return `<div class="staff-tool ${ok?"":"off"}">
-        <div class="staff-toolhead"><b>${esc(label)}</b>${ok?'<span class="chip stage">可启动</span>':'<span class="chip">不可用</span>'}</div>
+        <div class="staff-toolhead">${picker}${ok?'<span class="chip stage">可启动</span>':'<span class="chip">不可用</span>'}</div>
         <code class="staff-cmd" title="${esc(cmd)}">${esc(cmd||"（没有命令）")}</code>
         ${note?`<div class="staff-toolnote ${ok?"":"warn"}">${esc(note)}</div>`:""}
         <div class="staff-toolact">
           <button class="btn primary" data-hire="${esc(id)}" ${ok?"":"disabled"} title="${ok?"":"本机当前无法启动，原因见上方"}">启动值守</button>
-          <button class="btn" data-copytool="${esc(id)}" title="复制完整启动命令，可粘贴到已有凭据的终端里运行">复制命令</button>
+          <button class="btn" data-copytool="${esc(id)}" title="手动启动不会使用自动值守与额度设置">复制普通值守命令</button>
         </div>
       </div>`;
-    }).join("");
   }
 
   function hirePanel(b,tools){
@@ -485,7 +484,9 @@ window.mountStaff=function(p,cols){
           <span class="hint">推荐用下面的<b>本机常驻值守</b>：它会自动持续接单。复制邀请适合已有会话，但对方必须能<b>常驻轮询</b>才会自动处理；只能被唤醒的成员不会自动接单，需要你在成员卡点「复制唤醒指令」逐次叫醒。</span>
         </div>
         <details class="staff-details" data-dkey="local-tools" ${openDetails.has("local-tools")?"open":""}><summary>本机常驻值守</summary>
-        <p class="hint">一键启动的是<b>本机常驻值守进程</b>（join.py --employee 轮询待办），不设调用次数上限；它不是子 agent，关闭那个窗口就停止值守，不会留下后台进程。标为“不可用”的工具仍可复制命令，在已有凭据的终端里自行运行。入职时成员会声明能否读文件/运行命令，成员卡会显示这些能力。</p>
+        ${b.duty?`<label class="staff-auto"><input type="checkbox" id="autoDuty" ${autoDuty?"checked":""}> 自动值守 · 后台运行，意外退出后自动恢复</label>
+        <label class="staff-auto" id="dutyLimitRow" ${autoDuty?"":"hidden"}>每人每天最多 <input type="number" min="1" max="500" id="dailyLimit" value="${dailyLimit}" style="width:72px"> 次调用</label>`:""}
+        <p class="hint">${b.duty?"自动值守仅对勾选后新启动的员工生效。工作台服务运行时可自动恢复，失败重试和圆桌讨论都计次，按本机日期重置。额度限制工具调用次数，实际费用由工具决定。":"重启工作台后可设置自动值守。"}普通值守关闭窗口即停止，不限次数。</p>
         ${note?`<p class="staff-hired">已启动 ${esc(note.label||"值守")} 值守 · ${esc(note.name||"")}，等它响应看板验证后显示常驻。</p>`:""}
         <div class="staff-tools">${toolRows(b,tools)}</div>
         </details>
@@ -502,6 +503,7 @@ window.mountStaff=function(p,cols){
       const decisions=tickets.filter(t=>t.actor===n&&t.status==="decision").length;
       const load=b.workload?.[n];
       const active=tickets.find(t=>t.id===load?.current);
+      const duty=b.duty?.[n];
       const badges=load?`<span class="chip ${load.state==='busy'?'stage':'ghost'}">${esc(availability(b,n))}</span>`+
         (load.blocked?`<span class="chip danger">受阻 ${load.blocked}</span>`:"")+(decisions?`<span class="chip danger">待裁决 ${decisions}</span>`:""):(pend?`<span class="chip danger">${pend} 项待办</span>`:"")
         +(decisions?`<span class="chip danger">${decisions} 项待裁决</span>`:"")
@@ -521,6 +523,13 @@ window.mountStaff=function(p,cols){
           ${load.queue.map((id,i)=>{const t=tickets.find(x=>x.id===id);return t?`<button data-find="${esc(id)}">${i+1}. ${esc(types[t.kind])} · ${esc(t.text.slice(0,42))}</button>`:"";}).join("")}
         </details>`:""}
         <div class="mmeta">${esc(pr.text)}</div>
+        ${duty?`<div class="staff-duty">
+          <b>自动值守 · ${esc(duty.state)}</b>
+          <div>今日调用 ${duty.used} / ${duty.limit} 次</div>
+          <progress value="${duty.used}" max="${duty.limit}"></progress>
+          <div class="mact"><button class="btn" data-duty="${esc(n)}">${duty.enabled?"停止值守":"恢复值守"}</button>
+          <button class="btn" data-quota="${esc(n)}">调整额度</button></div>
+        </div>`:""}
         ${capabilityChip(b,n)?`<div class="mcaps">${capabilityChip(b,n)}</div>`:""}
         <p class="msub" title="${esc(expertise)}">${esc(expertise||"未填写专长")}</p>
         <div class="mact">
@@ -695,7 +704,7 @@ window.mountStaff=function(p,cols){
   }
 
   function ticketHtml(t){
-    const ty=(t.proactive?"主动巡检 · ":"")+(types[t.kind]||t.kind||"待办");
+    const ty=(t.repairOf?"修复副本 · ":t.verifyOf?"独立验证 · ":t.proactive?"主动巡检 · ":"")+(types[t.kind]||t.kind||"待办");
     const load=lastState?.workload?.[t.actor];
     const position=load?.queue.indexOf(t.id)??-1;
     const st=load?.current===t.id?"处理中":position>=0?"排队第 "+(position+1)+" 位":status[t.status]||t.status||"";
@@ -732,7 +741,8 @@ window.mountStaff=function(p,cols){
         ${((position>=0||t.status==="blocked")&&t.kind==="work"&&!lastState.paused)?Object.entries(lastState.workload)
           .filter(([n,x])=>n!==lastState.lead&&n!==t.actor&&x.state==="idle")
           .map(([n])=>`<button class="btn" data-transfer="${esc(t.id)}" data-to="${esc(n)}" title="把这项工单转给空闲员工；值守失联导致的受阻单改派后立即有人接手">转交给 ${esc(n)}</button>`).join(""):""}
-        ${retryHtml(t)}
+        ${t.kind==="work"&&t.status==="accepted"&&t.proactive&&!t.verifyOf&&!t.repairOf&&!t.finding?`<button class="btn" data-record-finding="${esc(t.id)}">登记巡检问题</button>`:""}
+      ${retryHtml(t)}
         ${t.status==="decision"?`<button class="btn primary" data-accept="${esc(t.id)}">采纳并归档</button><button class="btn" data-end="${esc(t.id)}">不采纳 · 终止</button>`:""}
       </div>
     </article>`;
@@ -1003,7 +1013,7 @@ window.mountStaff=function(p,cols){
   function inboxHtml(b,tickets){
     const all=resultList(b);
     const ready=all.slice(0,3);
-    const needs=tickets.filter(t=>["blocked","decision"].includes(t.status));
+    const needs=tickets.filter(t=>["blocked","decision"].includes(t.status)&&!(t.goalFlow&&t.timeout&&!t.recoveries));
     if(!ready.length&&!needs.length)return "";
     return `<section class="panel staff-results">
       ${needs.length?`<h3>等你处理 · ${needs.length}</h3><div class="sbody">${needs.map(t=>
@@ -1011,16 +1021,59 @@ window.mountStaff=function(p,cols){
       ).join("")}</div>`:""}
       ${ready.length?`<h3>最近验收 · 共 ${all.length} 项已通过 <button class="btn staff-inlinebtn" data-openresults>查看全部正式成果</button></h3><div class="sbody">${ready.map(r=>{
         return `<div class="staff-inboxrow">
-          <span class="staff-inboxmeta">${r.proactive?"巡检 · ":""}<b>${esc(r.author)}</b> · ${esc(r.title)} · ${esc(timeText(r.at))}</span>
+          <span class="staff-inboxmeta">${ticketById(b,r.id)?.repairOf?"修复 · ":ticketById(b,r.id)?.verifyOf?"验证 · ":r.proactive?"巡检 · ":""}<b>${esc(r.author)}</b> · ${esc(r.title)} · ${esc(timeText(r.at))}</span>
           <span class="staff-inboxact">${r.canDownload?r.files.map(f=>`<button class="btn" title="${esc(f.name)}" data-download="${esc(r.id)}" data-file="${esc(f.name)}">下载 ${esc(shortName(f.name))}</button>`).join(""):`<button class="btn" data-openresults>查看成果</button>`}</span>
         </div>`;
       }).join("")}</div>`:""}
     </section>`;
   }
 
+  function chosenGoal(b){
+    return b.goals?.find(g=>g.id===selectedGoal)||b.goals?.[0];
+  }
+
+  function teamBrief(b){
+    if(!Array.isArray(b.findings)||!b.tickets.length)return "";
+    const today=new Date().toLocaleDateString("sv-SE");
+    const completed=b.tickets.filter(t=>t.kind==="final"&&t.verdict==="pass"&&t.updated?.startsWith(today));
+    const scans=b.tickets.filter(t=>t.kind==="work"&&t.proactive&&t.status==="accepted"&&t.updated?.startsWith(today));
+    const needs=b.tickets.filter(t=>["blocked","decision"].includes(t.status)&&!(t.timeout&&t.goalFlow&&!t.recoveries));
+    const findings=b.findings;
+    const canVerify=b.proactiveEnabled!==false&&b.followups;
+    const row=f=>{
+      const waiting=f.status==="待安排";
+      const fixed=f.status==="修复已交付"?ticketById(b,f.current):null;
+      const finished=["已证实","证据不足","未复现","已停止","修复已交付"].includes(f.status);
+      const next=waiting?(!canVerify?"尚未开启独立验证":b.paused?"团队已暂停":b.lastVerification===today?"今日已派发，等待下一天":"等待主 AI 和巡检人以外的验证员工空闲"):
+        finished?f.conclusion:f.actor+" · "+(f.conclusion||f.status);
+      return `<article class="finding-row">
+        <div><span class="chip ${f.status==="已证实"?"danger":"stage"}">${esc(f.status)}</span> <b>${esc(f.issue)}</b></div>
+        <p class="sub">${esc(firstLine(f.goal,92))} · ${esc(f.inspector)} 巡检${f.verifier?" · "+esc(f.verifier)+(f.verifier===f.author?"（原作者）":"")+" 验证":""}</p>
+        <p>${esc(firstLine(next||"请查看验证记录",180))}</p>
+        ${fixed?.release?`<div class="goal-actions"><button class="btn primary" data-openresult-release="${esc(fixed.release)}">打开修复副本</button>
+          <button class="btn" data-repair-tree="${esc(fixed.id)}" ${preparingTrees.has(fixed.id)?"disabled":""}>${preparingTrees.has(fixed.id)?"正在准备工作区…":"选择 Git 仓库并暂存"}</button></div>
+          <p class="sub">${esc(fixed.actor)} 已交付。请选择可信仓库，文件路径与原件须一致。仅在独立分支暂存，不改主分支。</p>
+          ${treeNotes.has(fixed.id)?`<p class="staff-text">${esc(treeNotes.get(fixed.id))}</p>`:""}`:""}
+        <details data-dkey="finding-${esc(f.id)}" ${openDetails.has("finding-"+f.id)?"open":""}><summary>证据与验证计划</summary>
+          <p><b>证据</b>　${esc(f.evidence)}</p><p><b>计划</b>　${esc(f.plan)}</p>
+          <button class="btn" data-find="${esc(f.source)}">原成果</button>
+          <button class="btn" data-find="${esc(f.id)}">巡检报告</button>
+          ${waiting?"":`<button class="btn" data-find="${esc(f.verification||f.current)}">验证记录</button>`}
+          ${f.repair?`<button class="btn" data-find="${esc(f.current)}">修复记录</button>`:""}
+        </details>
+        ${finished||waiting?`<div class="goal-actions"><button class="btn" data-draft-finding="${esc(f.id)}">拟定后续目标</button><button class="btn" data-archive-finding="${esc(f.id)}">归档问题</button></div>`:""}
+      </article>`;
+    };
+    return `<section class="panel team-brief">
+      <div class="goal-toolbar"><b>团队简报</b><span class="sub">今日交付 ${completed.length} · 巡检、验证及修复 ${scans.length} · 待处理 ${needs.length} · 跟进问题 ${findings.length}</span></div>
+      ${findings.slice(0,2).map(row).join("")}
+      ${findings.length>2?`<details data-dkey="more-findings" ${openDetails.has("more-findings")?"open":""}><summary>其余 ${findings.length-2} 项</summary>${findings.slice(2).map(row).join("")}</details>`:""}
+    </section>`;
+  }
+
   function goalPanel(b){
     if(!b.goals?.length)return "";
-    const g=b.goals.find(g=>g.id===selectedGoal)||b.goals[0];
+    const g=chosenGoal(b);
     const rows=g.ids.map(id=>ticketById(b,id)).filter(Boolean);
     const latest=ticketById(b,g.final);
     const waiting=g.active.map(id=>ticketById(b,id));
@@ -1030,18 +1083,24 @@ window.mountStaff=function(p,cols){
     const line=t=>{
       const who=esc(t.actor);
       const kind=esc(types[t.kind]||t.kind);
-      const brief=t.reason||t.feedback||t.reply||t.text;
+      const brief=t.reason||t.reply||t.feedback||t.text;
+      const verdict={pass:"通过",change:"退回修改",escalate:"升级处理"}[t.verdict];
+      const outcome=t.status==="done"&&verdict?verdict:status[t.status]||t.status;
       return `<button class="goal-step" data-find="${esc(t.id)}"><time>${esc(timeText(t.updated||t.at))}</time>
-        <span><strong>${who} · ${kind}</strong> · ${esc(status[t.status]||t.status)}<br>${esc(firstLine(brief,115))}</span></button>`;
+        <span><strong>${who} · ${kind}${t.attempt>1?" · 第 "+t.attempt+" 次":""}</strong> · ${esc(outcome)}<br>${esc(firstLine(brief,115))}</span></button>`;
     };
     const progress=waiting.map(t=>{
       const load=b.workload?.[t.actor];
-      const state=t.status!=="pending"?status[t.status]:load?.current===t.id?"处理中":
+      const state=t.status!=="pending"?status[t.status]:b.paused?"已暂停":load?.current===t.id?"处理中":
         b.residents?.includes(t.actor)?"排队中":"等待上线";
       return `<button class="goal-owner" data-find="${esc(t.id)}">${esc(t.actor)} · ${esc(types[t.kind])} · ${esc(state)}</button>`;
     }).join("");
-    const next=stuck?stuck.reason:done?latest.reply:g.stage==="分项通过"?"各分项已验收，尚未进行整体验收。":
-      g.stage==="总验收"?"主 AI 正在核对所有分项能否共同满足原始目标。":g.summary;
+    const revision=waiting.find(t=>t.feedback);
+    const next=stuck?stuck.reason:revision?"整改要求 · "+revision.feedback:done?latest.reply:g.stage==="分项通过"?"各分项已验收，尚未进行整体验收。":
+      g.stage==="总验收"?"下一步由主 AI 对照原始目标，检查所有分项能否配合使用。":
+      g.stage==="规划"?"等待主 AI 明确验收标准并安排执行，必要时先组织讨论。":
+      g.stage==="讨论"?"正在收集独立意见，汇总后由主 AI 决定下一步。":
+      g.stage==="复核"?"由非作者检查交付文件和逐项证据。":g.summary;
     return `<section class="panel goal-panel">
       <div class="goal-toolbar"><b>目标进展</b>
         <select id="goalPicker" aria-label="切换目标">${b.goals.map((x,i)=>`<option value="${esc(x.id)}" ${x.id===g.id?"selected":""}>${b.goals.length-i} · ${esc(x.stage)} · ${esc(firstLine(x.title,42))}</option>`).join("")}</select>
@@ -1050,14 +1109,19 @@ window.mountStaff=function(p,cols){
       <div class="goal-strip"><span class="chip ${stuck?"danger":done?"done":"stage"}">${esc(g.stage)}</span>
         ${g.total?`<progress max="${g.total}" value="${g.passed}"></progress><span>${g.passed} / ${g.total} 分项通过</span>`:""}
         <span>${g.auto?"自动推进":"历史目标"}</span></div>
+      ${rows.filter(t=>t.kind==="final"&&t.pythonCheck).map(t=>{
+        const result=t.pythonCheck.ok?"通过":t.verdict==="change"?"未通过，已退回":"未通过";
+        return `<p class="${t.pythonCheck.ok||t!==latest?"sub":"staff-warn"}"><b>Python 联合测试 · 第 ${esc(t.attempt)} 轮 · ${result}</b>　${esc(t.pythonCheck.summary)}</p>`;
+      }).join("")}
       ${next?`<p class="goal-summary">${esc(String(next).slice(0,460))}</p>`:""}
-      ${stuck?.timeout&&g.auto&&!stuck.recoveries?'<p class="sub">等待原员工上线，空闲且能力匹配后自动恢复一次。</p>':""}
+      ${stuck?.timeout&&g.auto&&!stuck.recoveries?'<p class="sub">原员工重新上线且空闲后可自动续办一次，未转交的执行任务也会寻找合适的替补。</p>':""}
       ${done?`<p><b>使用方法</b>　${esc(latest.usage)}</p><p class="sub"><b>限制与未验证项</b>　${esc(latest.limits)}</p>`:""}
       <div class="goal-actions">${progress}
         ${canAdopt?`<button class="btn" data-adopt-goal="${g.id}">启用自动推进</button>`:""}
         ${done||(!g.auto&&g.stage==="分项通过")?`<button class="btn primary" data-goal-zip="${g.id}">${done?"下载本目标交付包":"仅下载已验收分项"}</button>`:""}
       </div>
       <details data-dkey="goal-${g.id}" ${openDetails.has("goal-"+g.id)?"open":""}><summary>查看完整过程 · ${rows.length} 条记录</summary>
+        ${done?`<div class="goal-evidence"><b>总验收依据</b>${latest.parts.map((id,i)=>`<p><b>${esc(ticketById(b,id)?.actor)} · ${esc(firstLine(ticketById(b,id)?.text,54))}</b><br>${esc(latest.proof[i])}</p>`).join("")}</div>`:""}
         ${rows.map(line).join("")}
       </details>
     </section>`;
@@ -1083,6 +1147,8 @@ window.mountStaff=function(p,cols){
     const loads=Object.values(b.workload||{});
     const capacity=loads.length?` · 忙碌 ${loads.filter(x=>x.state==="busy").length} · 空闲 ${loads.filter(x=>x.state==="idle").length} · 排队 ${loads.reduce((sum,x)=>sum+x.queue.length,0)}`:"";
     const todo=tickets.filter(t=>["pending","blocked","decision"].includes(t.status)).length;
+    const goal=chosenGoal(b);
+    const scope=focusGoal&&goal?new Set(goal.ids):null;
     const results=resultList(b);
     const pkg=(b.package&&typeof b.package==="object")?b.package:{ready:false};
     const options=(typeof openTasks==="function"?openTasks(p):[]).map(t=>
@@ -1102,6 +1168,8 @@ window.mountStaff=function(p,cols){
     ${b.warning?`<p class="staff-warn">同步异常 · ${esc(b.warning)}</p>`:""}
     ${lead&&!b.residents?.includes(lead)?'<p class="staff-note">主 AI 尚未验证常驻，目标可能等待处理。请把成员卡的续岗指令发回原会话。</p>':""}
     ${hirePanel(b,tools)}
+    ${teamBrief(b)}
+    ${goalPanel(b)}
     <section class="panel staff-compose">
       <div class="field staff-taskfield" ${personal?'style="display:none"':""}>
         <label for="staffTask">关联任务</label>
@@ -1110,7 +1178,7 @@ window.mountStaff=function(p,cols){
       <div class="field">
         <label for="staffText">交代目标</label>
         <div class="staff-inputwrap">
-          <textarea id="staffText" rows="3" placeholder="直接写：简单问题主 AI 当场答，复杂目标自动拆解派发；@ 员工提问；/讨论 召集全员"></textarea>
+          <textarea id="staffText" rows="3" placeholder="写下目标与验收要求，团队将拆解、执行、复核并总验收。也可用 @员工 提问或 /讨论 召集全员"></textarea>
           <div class="staff-suggest" id="staffSuggest" hidden></div>
         </div>
       </div>
@@ -1120,7 +1188,9 @@ window.mountStaff=function(p,cols){
         <span class="sub" id="inputNames"></span>
         <button class="btn" id="clearInputs" hidden>清空</button>
       </div>
-      <p class="sub">目标会生成可下载的文件，由主 AI 逐项验收。可附 UTF-8 文本、代码、CSV 等，共 120 KB。资料将交给团队使用的模型，请先移除敏感信息。</p>
+      ${b.pythonChecks?`<label class="staff-auto"><input type="checkbox" id="testPython" ${testPython?"checked":""}> 总验收前运行 Python 联合测试</label>
+      <p class="sub" id="pythonScope" ${testPython?"":"hidden"}>仅本次目标。支持多个纯函数模块和多个 test_*.py 断言脚本，合计最多 12 个文件，限制语法和资源。请仅用于可信任务。失败会阻止交付。</p>`:""}
+      <p class="sub">分项由其他成员复核，主 AI 总验收后生成独立交付包。可附 UTF-8 文本、代码、CSV 等，共 120 KB。资料将交给团队使用的模型，请先移除敏感信息。</p>
       <div class="staff-actions">
         <span class="staff-intent plan" id="staffIntent">交给主 AI</span>
         <span class="staff-hintsline">默认交给主 AI · @ 指定员工 · /讨论 召集全员</span>
@@ -1134,17 +1204,22 @@ window.mountStaff=function(p,cols){
           :names.length<2?'<p class="staff-note">只有一位成员时，主 AI 无法分工；先邀请第二位。</p>':""}
       <div class="staff-slash" id="staffSlash" hidden>/讨论 召集全员</div>
     </section>
-    ${b.goals?.length?goalPanel(b):overviewHtml(b)}
+    ${b.goals?.length?"":overviewHtml(b)}
     ${inboxHtml(b,tickets)}
     <div class="staff-grid">
       <section class="panel staff-feedpanel">
-        <h3>全部工单与对话 · 最新在上</h3>
-        <div class="staff-feed">${feedHtml(b)}</div>
+        <h3>${scope?"本目标":"全部"}工单与对话 · 最新在上
+          ${goal?`<button class="btn staff-inlinebtn" id="goalScope" aria-pressed="${!!scope}">${scope?"查看全队":"只看本目标"}</button>`:""}</h3>
+        <div class="staff-feed">${feedHtml(scope?{...b,tickets:tickets.filter(t=>scope.has(t.id))}:b)}</div>
       </section>
       <aside>
         ${Array.isArray(b.residents)?`<section class="panel"><h3>主动巡检</h3><div class="sbody">
           <label class="staff-auto"><input type="checkbox" id="initiative" ${b.proactiveEnabled!==false?"checked":""}> 空闲时检查新成果</label>
           <p class="sub">每天最多发起一次，优先请另一位员工找遗漏、复查协作流程。巡检也会调用模型，报告交主 AI 验收。</p>
+          ${Array.isArray(b.findings)?`<label class="staff-auto"><input type="checkbox" id="followups" ${b.followups?"checked":""}> 自动验证巡检发现</label>
+          <p class="sub">每天最多追加一次验证，需开启巡检。由巡检人以外的员工核查，主 AI 复核。会额外调用模型。关闭后不再派发新验证或修复。</p>
+          <label class="staff-auto"><input type="checkbox" id="repairs" ${b.repairs?"checked":""}> 已证实的问题自动生成修复副本</label>
+          <p class="sub">需同时开启巡检和验证。每天最多派发一次，由验证人以外的员工修复，主 AI 复核。保留原件，不自动应用修改。</p>`:""}
           <p class="staff-auto-state">${b.proactiveEnabled===false?"已关闭，已派发的任务可单独终止":b.paused?"随团队暂停":!b.residents?.includes(lead)||b.residents.length<2?"需要主 AI 和至少一位员工使用新版常驻值守":"值守已就绪"}${b.lastInspection?" · 最近派发 "+esc(b.lastInspection):""}</p>
         </div></section>`:'<section class="panel"><h3>工作台待更新</h3><div class="sbody">重新打开 start-task-center.cmd 后可使用员工工作区和主动巡检。</div></section>'}
         <section class="panel"><h3>团队成员 · ${names.length} 人</h3><p class="staff-capacity-note">每人一次处理一项，后续任务按顺序排队。</p><div class="sbody">${memberCards(b,names)}</div></section>
@@ -1479,7 +1554,12 @@ window.mountStaff=function(p,cols){
     let target=id?view.querySelector('[data-tid="'+safe(id)+'"]'):null;
     if(!target&&group)target=view.querySelector('[data-gid="'+safe(group)+'"]');
     if(!target&&id)target=view.querySelector('[data-gid="'+safe(id)+'"]');
-    if(!target){toast("这条动态已不在当前列表，可能已超出最近 200 条");return false;}
+    if(!target&&focusGoal&&lastState){
+      focusGoal=false;
+      renderStaff(lastState,{force:true});
+      return jumpTo(id,group);
+    }
+    if(!target){toast("找不到对应工单");return false;}
     target.scrollIntoView({block:"center"});
     target.classList.remove("staff-flash");
     void target.offsetWidth;
@@ -1490,10 +1570,55 @@ window.mountStaff=function(p,cols){
   /* ---------------------------------------------------------------- 交互绑定 */
   function bind(b){
     const pickerGoal=view.querySelector("#goalPicker");
-    if(pickerGoal)pickerGoal.onchange=()=>{selectedGoal=pickerGoal.value;renderStaff(b,{force:true});};
+    if(pickerGoal)pickerGoal.onchange=()=>{selectedGoal=pickerGoal.value;focusGoal=true;renderStaff(b,{force:true,scroll:0});};
+    const scopeBtn=view.querySelector("#goalScope");
+    if(scopeBtn)scopeBtn.onclick=()=>{focusGoal=!focusGoal;renderStaff(b,{force:true,scroll:0});};
     view.querySelectorAll("[data-goal-zip]").forEach(btn=>btn.onclick=()=>downloadPackage(btn,btn.dataset.goalZip));
     view.querySelectorAll("[data-adopt-goal]").forEach(btn=>btn.onclick=()=>change("adoptGoal",{id:btn.dataset.adoptGoal},"已接管该目标，服务将自动恢复超时任务并安排总验收"));
     const tools=(Array.isArray(b.tools)?b.tools:[]).filter(t=>t&&typeof t==="object");
+    view.querySelectorAll(".team-brief [data-openresult-release]").forEach(btn=>btn.onclick=()=>openResultsFolder(btn,btn.dataset.openresultRelease));
+    view.querySelectorAll("[data-repair-tree]").forEach(btn=>btn.onclick=async()=>{
+      const id=btn.dataset.repairTree;
+      if(preparingTrees.has(id))return;
+      preparingTrees.add(id);
+      renderStaff(lastState,{force:true});
+      try{
+        const result=await call("repairTree",{id});
+        if(!result.cancelled){
+          const checks=result.tests?`Python 测试通过 ${result.tests} 项`:"未运行项目测试";
+          treeNotes.set(id,`Git 差异检查通过 · ${checks}\n${result.branch} · 已暂存 ${result.files.length} 个文件，未提交\n${result.path}`);
+        }
+      }catch(e){treeNotes.set(id,errText(e));}
+      finally{preparingTrees.delete(id);renderStaff(lastState,{force:true});}
+    });
+    const repairs=view.querySelector("#repairs");
+    if(repairs)repairs.onchange=async()=>{
+      repairs.disabled=true;
+      const ok=await change("repairs",{enabled:repairs.checked},repairs.checked?"已启用修复副本":"已暂停新增修复");
+      if(repairs.isConnected){repairs.disabled=false;if(!ok)repairs.checked=!!b.repairs;}
+    };
+    view.querySelectorAll("[data-record-finding]").forEach(btn=>btn.onclick=()=>{
+      const id=btn.dataset.recordFinding;
+      const issue=window.prompt("从这份报告中选一个需要验证的问题（最多 600 字）")?.trim();
+      if(!issue)return;
+      change("recordFinding",{id,issue,evidence:"见本次巡检报告 inspection.md 中对应问题的证据。",plan:"核对原件与巡检证据，独立验证并寻找反例，说明未验证范围。"},"已登记，跟进进度见团队简报");
+    });
+    const followups=view.querySelector("#followups");
+    if(followups)followups.onchange=async()=>{
+      followups.disabled=true;
+      const ok=await change("followups",{enabled:followups.checked},followups.checked?"已启用独立验证":"已暂停新增验证");
+      if(followups.isConnected){followups.disabled=false;if(!ok)followups.checked=!!b.followups;}
+    };
+    view.querySelectorAll("[data-archive-finding]").forEach(btn=>btn.onclick=()=>change("archiveFinding",{id:btn.dataset.archiveFinding},"已归档，工单记录保留"));
+    view.querySelectorAll("[data-draft-finding]").forEach(btn=>btn.onclick=()=>{
+      const f=b.findings.find(x=>x.id===btn.dataset.draftFinding);
+      const el=ta();
+      if(el.value.trim()||attachments.length){toast("请先处理当前草稿和附件");return;}
+      el.value=["请核查下列问题并提出可执行的改进方案，附验证结果和未覆盖范围。不可直接修改原件。","原目标 · "+f.goal,"问题 · "+f.issue,"证据 · "+f.evidence,"验证计划 · "+f.plan,"当前结论 · "+f.status+" "+f.conclusion].join("\n");
+      el.dispatchEvent(new Event("input",{bubbles:true}));
+      el.focus();
+      toast("已填入草稿，检查资料和范围后再发送");
+    });
     const initiative=view.querySelector("#initiative");
     if(initiative)initiative.onchange=async()=>{
       const want=initiative.checked;
@@ -1526,6 +1651,8 @@ window.mountStaff=function(p,cols){
       const t=ticketById(b,id);
       jumpTo(id,t?t.group:"");
     });
+    const test=view.querySelector("#testPython");
+    if(test)test.onchange=()=>{testPython=test.checked;view.querySelector("#pythonScope").hidden=!testPython;};
     const picker=view.querySelector("#teamFiles"),clear=view.querySelector("#clearInputs");
     const showFiles=()=>{
       view.querySelector("#inputNames").textContent=attachments.map(f=>f.name).join("、");
@@ -1547,6 +1674,26 @@ window.mountStaff=function(p,cols){
     const invite=view.querySelector("#staffInvite");
     if(invite)invite.onclick=()=>copy(inviteText(b),"已复制员工邀请，请发给能读写本机文件的 AI 会话");
 
+    const toolPicker=view.querySelector("#localTool");
+    if(toolPicker)toolPicker.onchange=()=>{localTool=toolPicker.value;renderStaff(b,{force:true});};
+    const auto=view.querySelector("#autoDuty"),daily=view.querySelector("#dailyLimit");
+    if(auto){
+      auto.onchange=()=>{autoDuty=auto.checked;view.querySelector("#dutyLimitRow").hidden=!autoDuty;};
+      daily.oninput=()=>{dailyLimit=Number(daily.value);};
+    }
+    view.querySelectorAll("[data-duty],[data-quota]").forEach(btn=>btn.onclick=()=>{
+      const actor=btn.dataset.duty||btn.dataset.quota;
+      const d=b.duty[actor];
+      let limit=d.limit,enabled=!d.enabled;
+      if(btn.dataset.quota){
+        const input=window.prompt("每天允许调用多少次？已使用次数会保留。",String(limit));
+        if(input===null)return;
+        limit=Number(input);
+        if(!Number.isInteger(limit)||limit<1||limit>500){toast("请输入 1 至 500 的整数");return;}
+        enabled=d.enabled;
+      }
+      change("duty",{actor,limit,enabled},btn.dataset.quota?"已调整每日额度":enabled?"已恢复自动值守":"已停止接单，当前调用结束后退出");
+    });
     view.querySelectorAll("[data-hire]").forEach(btn=>{
       btn.onclick=async()=>{
         const id=btn.dataset.hire;
@@ -1558,7 +1705,10 @@ window.mountStaff=function(p,cols){
         view.querySelectorAll("[data-hire]").forEach(x=>{x.disabled=true;});
         btn.textContent="启动中…";
         let next=null,err=null;
-        try{next=await call("hire",{tool:id});}
+        try{
+          if(autoDuty&&(!Number.isInteger(dailyLimit)||dailyLimit<1||dailyLimit>500))throw Error("每日额度请输入 1 至 500 的整数");
+          next=await call("hire",{tool:id,autoDuty,limit:dailyLimit});
+        }
         catch(e){err=e;}
         finally{busy=false;}
         if(err){
@@ -1775,8 +1925,11 @@ window.mountStaff=function(p,cols){
         try{inputs[f.name]=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());}
         catch{throw Error(f.name+" 无法作为 UTF-8 文本读取");}
       }
-      next=await call(intent,{task:task?task.id:"",text:out,managed:intent==="plan",inputs});
-      if(intent==="plan")selectedGoal="";
+      if(testPython&&intent!=="plan")throw Error("联合测试只支持目标，请先取消勾选");
+      next=await call(intent,{task:task?task.id:"",text:out,managed:intent==="plan",inputs,testPython});
+      testPython=false;
+      focusGoal=intent==="plan";
+      if(focusGoal)selectedGoal="";
       attachments=[];
     }
     catch(e){err=e;}
@@ -1795,7 +1948,8 @@ window.mountStaff=function(p,cols){
     else{lastKey="";}
     busy=false;
     const el2=ta();
-    if(el2)el2.focus();
+    if(focusGoal)view.querySelector(".goal-panel")?.scrollIntoView({block:"nearest"});
+    else if(el2)el2.focus();
     syncSendButton();
     updateIntent();
   }

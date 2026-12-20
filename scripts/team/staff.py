@@ -1,6 +1,7 @@
 """Persistent project employees. Each turn consumes one addressed ticket."""
 import evidence
 import goal_flow
+import python_check
 import office
 import copy
 import json
@@ -41,6 +42,44 @@ TOOLS = (
 )
 
 
+def dsh_settings():
+    """Use one credential/routing pair. Never combine keys and endpoints from different scopes."""
+    key,base="DEEPSEEK_API_KEY","DEEPSEEK_BASE_URL"
+    process={k:os.environ.get(k,"").strip() for k in (key,base)}
+    if process[key] and process[base]:
+        return process
+    user={}
+    if os.name=="nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,"Environment") as env:
+                for k in (key,base):
+                    try:
+                        value,kind=winreg.QueryValueEx(env,k)
+                        if kind==winreg.REG_SZ and isinstance(value,str):
+                            user[k]=value.strip()
+                    except FileNotFoundError:
+                        pass
+        except OSError:
+            return {}
+    if process[key]:
+        if user.get(base):
+            return user if user.get(key)==process[key] else {}
+        return {key:process[key]}
+    if user.get(key) and user.get(base) and process[base] in ("",user[base]):
+        return user
+    return {}
+
+
+def runner_environment(tool_id,data):
+    env={**os.environ,"GM_DATA_DIR":str(data),"PYTHONIOENCODING":"utf-8"}
+    if tool_id=="dsh":
+        pair=dsh_settings()
+        require(pair,"DSH 密钥和接口地址不完整，请检查同一环境中的配置")
+        env.update(pair)
+    return env
+
+
 def detect_tools():
     """列出本机可用的值守命令。GM_STAFF_TOOLS 仅供验收脚本注入假工具。"""
     specs = list(TOOLS)
@@ -70,9 +109,9 @@ def detect_tools():
         reason = ""
         # 无头 DSH 用的是独立配置：桌面端登录过不代表 headless 拿得到模型路由。
         # 没有环境变量时先如实标成不可启动，避免一键入职只弹一个凭据错误。
-        if spec["id"] == "dsh" and available and not os.environ.get("DEEPSEEK_API_KEY"):
+        if spec["id"] == "dsh" and available and not dsh_settings():
             available = False
-            reason = "headless 需要 DEEPSEEK_API_KEY，桌面端登录不会自动带过去"
+            reason = "请检查 DSH 密钥与网关配置是否来自同一环境"
         result.append(dict(id=spec["id"], label=spec["label"],
                            argv=list(spec["argv"]), hint=spec["hint"],
                            path=str(path), available=available,
@@ -81,7 +120,7 @@ def detect_tools():
     return result
 
 
-def hire(b, tool_id):
+def hire(b, tool_id, *, resume=None):
     """校验工具并给出 join.py 的启动参数；真正拉起进程由前门负责。"""
     require(isinstance(tool_id, str) and tool_id, "请选择本机工具")
     tool = next((t for t in detect_tools() if t["id"] == tool_id), None)
@@ -91,7 +130,11 @@ def hire(b, tool_id):
     require(bool(shutil.which(tool["argv"][0])) or Path(tool["argv"][0]).is_file(),
             "工具命令不可用")
     name = (re.sub(r"[^\w-]", "", tool["id"])[:20] or "员工") + "-" + uuid.uuid4().hex[:4]
-    require(name not in b["people"], "化名已被使用")
+    if resume is not None:
+        require(resume in b["people"],"员工已离队")
+        name=resume
+    else:
+        require(name not in b["people"], "化名已被使用")
     args = [sys.executable, "-B", str(rt.HERE/"join.py"), "--employee",
             "--name", name, "--role", "由 " + tool["label"] + " 值守 · 本机常驻轮询",
             "--limit", "0",
@@ -116,7 +159,7 @@ def create(project, root):
 
 
 def public(b):
-    return {k:v for k,v in b.items() if k not in ("root","receipts","logged","_filed","_watch")}
+    return {k:v for k,v in b.items() if k not in ("root","receipts","logged","_filed","_watch","_duty")}
 
 
 def results(b):
@@ -144,7 +187,7 @@ def enqueue(b, actor, kind, text, *, task="", group="", attempt=1, parent=""):
                              status="pending", at=clock(), updated=clock()))
     source=next((t for t in b["tickets"] if t["id"]==parent),None)
     if source:
-        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries"):
+        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries","verifyOf","repairOf","testPython"):
             if key in source:
                 b["tickets"][-1][key]=source[key]
     return uid
@@ -324,6 +367,7 @@ def offboard(b, actor, reason="", by_owner=True):
         pass
     b.get("probes",{}).pop(actor,None)
     b.get("capabilities",{}).pop(actor,None)
+    b.get("_duty",{}).pop(actor,None)
     office.retire(room(b),b,actor)
     del b["people"][actor]
     # 留痕：写清移出/离职原因与旧、新主 AI，便于看板回溯。
@@ -338,12 +382,16 @@ def offboard(b, actor, reason="", by_owner=True):
 
 
 def transfer(b,t,target,reason,automatic=False):
+    if t.get("repairOf"):
+        require(target!=ticket(b,t["repairOf"])["actor"],"验证人不能接手修复")
+    if t.get("verifyOf"):
+        require(target!=ticket(b,t["verifyOf"])["actor"],"不能让巡检人验证自己的发现")
     uid=enqueue(b,target,"work",t["text"],group=t["group"],task=t["task"],
                 parent=t["id"],attempt=t["attempt"])
     # 旧看板的工单可能没有 criteria 键：转交不能因此崩溃，空标准照样随行。
     new=ticket(b,uid)
     new.update(handoff=t["actor"],criteria=list(t.get("criteria",[])))
-    for key in ("deliverable","requires","assignedBy","goal"):
+    for key in ("deliverable","requires","assignedBy","goal","feedback","revisionOf"):
         if key in t:
             new[key]=copy.deepcopy(t[key])
     # 复核人随单转交；若新作者恰好是原复核人，则清空让主 AI 复核，避免自验。
@@ -382,6 +430,8 @@ def manager(b, action, msg):
             require(t["id"] in loads[t["actor"]]["queue"],"员工正在处理，不能转交")
         require(isinstance(actor,str) and actor not in (b["lead"],t["actor"])
                 and loads.get(actor,{}).get("state")=="idle","请选择空闲的非主 AI 员工")
+        if t.get("goalFlow"):
+            require(can_take_work(b,t,actor),"接手人或复核人能力不足，请检查能力声明")
         transfer(b,t,actor,"发起人调整分工")
     elif action=="adoptGoal":
         rows=goal_flow.groups(b).get(msg.get("id"))
@@ -392,6 +442,33 @@ def manager(b, action, msg):
             if row["status"]=="blocked" and row.get("reason")=="值守失联超过 5 分钟，请检查进程":
                 row["timeout"]=True
         event(b,OWNER,"启用目标托管 · "+rows[0]["text"][:80],rows[0]["id"])
+    elif action=="repairs":
+        require(type(msg.get("enabled")) is bool,"请指定修复开关")
+        b["repairs"]=msg["enabled"]
+        event(b,OWNER,"开启修复副本" if msg["enabled"] else "暂停新增修复")
+    elif action=="recordFinding":
+        scan=ticket(b,msg.get("id"))
+        require(scan["kind"]=="work" and scan.get("proactive") and not scan.get("verifyOf")
+                and not scan.get("repairOf") and scan["status"]=="accepted" and scan.get("release")
+                and not scan.get("finding"),"请选择尚未登记问题的已验收巡检")
+        evidence.verified(room(b),scan)
+        finding={k:optional_text(msg.get(k),600) for k in ("issue","evidence","plan")}
+        require(all(finding.values()),"请写明问题、证据和验证计划")
+        scan.update(finding=finding,updated=clock())
+        event(b,OWNER,"登记巡检问题 · "+finding["issue"][:100],scan["id"])
+    elif action=="followups":
+        require(type(msg.get("enabled")) is bool,"请指定自动验证开关")
+        b["followups"]=msg["enabled"]
+        event(b,OWNER,"开启独立验证" if msg["enabled"] else "暂停新增独立验证")
+    elif action=="archiveFinding":
+        scan=ticket(b,msg.get("id"))
+        require(scan.get("finding") and not scan.get("archivedFinding"),"问题已处理或不存在")
+        if scan.get("verifyId"):
+            require(verification_status(b,scan)[0] in ("已证实","未复现","证据不足","已停止"),"请先完成或停止验证")
+        if scan.get("repairId"):
+            require(repair_status(b,scan)[0] in ("修复已交付","已停止"),"请先完成或停止修复")
+        scan.update(archivedFinding=True,updated=clock())
+        event(b,OWNER,"归档巡检问题 · "+scan["finding"]["issue"][:100],scan["id"])
     elif action=="initiative":
         require(type(msg.get("enabled")) is bool,"请指定巡检开关")
         b["proactiveEnabled"]=msg["enabled"]
@@ -449,7 +526,8 @@ def manager(b, action, msg):
                     folder.mkdir(exist_ok=True)
                     rt.write(child(folder,key+".json"),files)
                 uid=enqueue(b,b["lead"],"plan",text,task=task)
-                ticket(b,uid).update(managed=True,goalFlow=msg.get("goalFlow") is True,goal=text,materials=key if files else "",sources=list(files),
+                ticket(b,uid).update(managed=True,goalFlow=msg.get("goalFlow") is True,
+                                     testPython=msg.get("testPython") is True,goal=text,materials=key if files else "",sources=list(files),
                                      inspectable=b.get("proactiveEnabled",True))
             else:
                 enqueue(b,b["lead"],"plan",text,task=task)
@@ -679,7 +757,11 @@ def employee(b,msg):
         evidence.inputs(room(b),t)
         reports=office.submit(room(b),b,t)
         require(reports,"请先交付文件，无法完成时报告 blocked")
-        if t.get("proactive"):
+        if t.get("repairOf"):
+            check_repair(b,t)
+        elif t.get("verifyOf"):
+            require(set(reports)=={"verification.md"},"独立验证只能提交 verification.md")
+        elif t.get("proactive"):
             require("inspection.md" in reports,"请附上 inspection.md 巡检报告")
         t["artifacts"]=reports
     if kind=="work" and not t.get("managed"):
@@ -706,6 +788,19 @@ def employee(b,msg):
                 require(isinstance(proof,list) and len(proof)==len(t["criteria"])
                         and all(isinstance(x,str) and 0<len(x.strip())<=1000 for x in proof),
                         "请按验收标准逐条给出 proof 证据")
+                if work.get("repairOf"):
+                    require(name==b["lead"],"修复须由主 AI 复核")
+                    check_repair(b,work)
+                elif work.get("verifyOf"):
+                    require(name==b["lead"],"独立验证结论须由主 AI 确认")
+                    require(msg.get("outcome") in ("confirmed","not_reproduced","uncertain"),"请提供 outcome 验证结论")
+                    evidence.verified(room(b),ticket(b,work["verifyOf"]))
+                    evidence.verified(room(b),ticket(b,work["sourceWork"]))
+                elif work.get("proactive") and msg.get("followup") is not None:
+                    proposal=msg["followup"]
+                    require(name==b["lead"] and isinstance(proposal,dict),"由主 AI 提出验证计划")
+                    finding={k:optional_text(proposal.get(k),600) for k in ("issue","evidence","plan")}
+                    require(all(finding.values()),"请写明问题、证据和验证计划")
                 t["proof"]=proof
             elif work.get("artifacts"):
                 # 非受控文件交付：归档前再核对一次交付物未被替换
@@ -759,7 +854,7 @@ def employee(b,msg):
                 caps=capabilities_of(b,candidate)
                 return caps is not None and all(caps.get(c) for c in need)
 
-            reviewer=t.get("reviewer") or ""
+            reviewer=b["lead"] if t.get("proactive") else t.get("reviewer") or ""
             if not can_review(reviewer):
                 reviewer=b["lead"] if can_review(b["lead"]) else ""
             if not reviewer:
@@ -787,6 +882,14 @@ def employee(b,msg):
         t["verdict"]=verdict
         if verdict=="pass":
             work.update(status="accepted",decision=text,updated=clock())
+            if work.get("repairOf"):
+                event(b,name,"修复副本已通过复核，原件未修改",work["id"])
+            elif work.get("verifyOf"):
+                work["outcome"]=msg["outcome"]
+                event(b,name,"验证结论 · "+text[:140],work["id"])
+            elif work.get("proactive") and msg.get("followup") is not None:
+                work["finding"]=finding
+                event(b,name,"提出独立验证 · "+finding["issue"][:140],work["id"])
         elif verdict=="escalate" or t["attempt"]>=LIMIT:
             work.update(status="decision",reason=text,updated=clock())
         else:
@@ -809,13 +912,17 @@ def employee(b,msg):
     event(b,name,text[:200]+("…" if len(text)>200 else ""),tid=t["id"])
 
 
-def standby(b,t):
+def can_take_work(b,t,n):
     need=set(t.get("requires",[])) | set(DELIVERY_REQUIRES.get(t.get("deliverable",""),()))
+    review=review_need(t.get("deliverable"))
+    return (all((capabilities_of(b,n) or {}).get(c) for c in need)
+            and (n!=t.get("reviewer") or not review or b["lead"] in capable_members(b,review)))
+
+
+def standby(b,t):
     return next((n for n,load in workload(b).items()
                  if n not in (t["actor"],b["lead"]) and load["state"]=="idle"
-                 and all((capabilities_of(b,n) or {}).get(c) for c in need)
-                 and (n!=t.get("reviewer") or not review_need(t.get("deliverable"))
-                      or b["lead"] in capable_members(b,review_need(t["deliverable"])))),None)
+                 and can_take_work(b,t,n)),None)
 
 
 def finish_goal(b,t,msg,text):
@@ -824,12 +931,20 @@ def finish_goal(b,t,msg,text):
     verdict=msg.get("verdict")
     require(verdict in ("pass","change","escalate"),"总验收需返回 pass、change 或 escalate")
     if verdict=="pass":
+        evidence.inputs(room(b),t)
         goal_flow.components(room(b),b,t)
         proof=msg.get("proof")
         require(isinstance(proof,list) and len(proof)==len(t["parts"])
                 and all(isinstance(v,str) and 0<len(v.strip())<=1000 for v in proof),"请按 parts 顺序逐项提供 proof")
         report=dict(actor=t["actor"],reply=text,proof=proof,usage=clean(msg.get("usage")),
                     limits=clean(msg.get("limits")),parts=t["parts"])
+        if rows[0].get("testPython"):
+            check=t.get("pythonCheck",{})
+            require(check.get("ok") is True,"Python 联合测试没有通过，请退回修订或升级处理")
+            report["pythonCheck"]=check
+            report["pythonHistory"]=[dict(attempt=r["attempt"],ok=r["pythonCheck"]["ok"],
+                                          summary=r["pythonCheck"]["summary"])
+                                     for r in rows if r["kind"]=="final" and r.get("pythonCheck")]
         goal_flow.assemble(room(b),b,rows,t["actor"],report)
         archive=child(goal_flow.folder(room(b),t["parent"]),office.PACKAGE_ZIP)
         t.update(report,status="done",verdict="pass",updated=clock(),zipHash=evidence.digest(archive.read_bytes()))
@@ -839,7 +954,7 @@ def finish_goal(b,t,msg,text):
         work=ticket(b,uid)
         require(work["actor"] in b["people"] and work["actor"]!=b["lead"],"原作者无法接单，请升级处理")
         require(work["attempt"]<LIMIT,"分项已达交付上限，请升级处理")
-        t.update(status="done",verdict="change",reply=text,updated=clock())
+        t.update(status="done",verdict="change",target=uid,reply=text,updated=clock())
         new=enqueue(b,work["actor"],"work",work["text"],task=work["task"],parent=t["id"],
                     group=work["group"],attempt=work["attempt"]+1)
         w=ticket(b,new)
@@ -848,6 +963,8 @@ def finish_goal(b,t,msg,text):
                 w[key]=copy.deepcopy(work[key])
         w["revisionOf"]=uid
         w["feedback"]=text
+        if t.get("pythonCheck"):
+            w["feedback"]+="\n工作台联合测试 · "+t["pythonCheck"]["summary"]
     else:
         t.update(status="blocked",verdict="escalate",reason=text,updated=clock())
     event(b,t["actor"],"总验收 · "+text[:160],t["id"])
@@ -865,7 +982,14 @@ def advance_goals(b):
         if card["stage"]=="分项通过":
             uid=enqueue(b,b["lead"],"final",plan["text"],parent=plan["id"],task=plan["task"],
                         attempt=1+sum(x["kind"]=="final" for x in rows))
-            ticket(b,uid)["parts"]=card["works"]
+            final=ticket(b,uid)
+            final["parts"]=card["works"]
+            if plan.get("testPython"):
+                try:
+                    final["pythonCheck"]=python_check.check(goal_flow.components(room(b),b,final))
+                except (ValueError,OSError):
+                    final["pythonCheck"]=dict(ok=False,summary="读取归档失败，需检查分项文件")
+                event(b,OWNER,"Python 联合测试 · "+final["pythonCheck"]["summary"],uid)
             event(b,OWNER,"分项通过，提交主 AI 总验收",uid)
             changed=True
     return changed
@@ -877,10 +1001,23 @@ def recover_timeouts(b):
     changed=False
     for t in list(b["tickets"]):
         if (t["status"]!="blocked" or not t.get("timeout") or not t.get("goalFlow")
-                or t.get("proactive") or t.get("recoveries",0)>=1):
+                or (t.get("proactive") and not t.get("verifyOf")) or t.get("recoveries",0)>=1):
+            continue
+        if t["kind"]=="opinion" and sum(x["group"]==t["group"] and x["kind"]=="opinion"
+                                        and x["status"]=="done" for x in b["tickets"])>=2:
+            t.update(status="stopped",reason="离线超时，已有两份独立意见",updated=clock())
+            maybe_summary(b,t["group"])
+            changed=True
             continue
         n=t["actor"]
-        if workload(b).get(n,{}).get("state")!="idle" or (n==b["lead"] and t["kind"]=="work"):
+        state=workload(b).get(n,{}).get("state")
+        if state=="offline" and t["kind"]=="work" and not t.get("handoff") and not t.get("proactive"):
+            fallback=standby(b,t)
+            if fallback:
+                transfer(b,t,fallback,"值守超时后有空闲替补",automatic=True)
+                changed=True
+                continue
+        if state!="idle" or (n==b["lead"] and t["kind"]=="work"):
             continue
         need=review_need(t.get("deliverable")) if t["kind"]=="review" else set(t.get("requires",[]))|set(DELIVERY_REQUIRES.get(t.get("deliverable",""),()))
         if any(not (capabilities_of(b,n) or {}).get(c) for c in need):
@@ -892,11 +1029,7 @@ def recover_timeouts(b):
 
 
 def check_residents(b):
-    """Only a previously observed resident can time out. Never time out wake-only staff.
-
-    看护覆盖全部执行工单，不限于受控目标：常驻员工拿着普通工单失联同样
-    超时改派，否则挂在一个掉线员工名下的普通活会永远停在 pending。
-    """
+    """旧工单只看护曾经在线的执行人。托管目标也看护从未上线的成员和复核人。"""
     watch=b.setdefault("_watch",{})
     pending={t["id"]:t for t in b["tickets"] if t["status"]=="pending"
              and (t["kind"]=="work" or (t.get("goalFlow") and t["kind"] in ("review","opinion")))}
@@ -922,12 +1055,13 @@ def check_residents(b):
                     others=[x for x in b["tickets"] if x["group"]==t["group"] and x["kind"]=="opinion"
                             and x["status"]=="done"]
                     if len(others)<2:
-                        continue
-                    t.update(status="stopped",reason="离线超时，已有两份独立意见",updated=clock())
-                    maybe_summary(b,t["group"])
+                        t.update(status="blocked",timeout=True,reason="离线超时，尚未收齐两份独立意见",updated=clock())
+                    else:
+                        t.update(status="stopped",reason="离线超时，已有两份独立意见",updated=clock())
+                        maybe_summary(b,t["group"])
                     del watch[uid]
                     continue
-                if t["kind"]=="review":
+                if t["kind"]=="review" and not t.get("proactive"):
                     need=review_need(t.get("deliverable",""))
                     fallback=next((n for n,x in workload(b).items() if x["state"]=="idle"
                         and n not in (t["actor"],t["author"]) and
@@ -946,6 +1080,135 @@ def check_residents(b):
     return before!=watch
 
 
+OUTCOMES={"confirmed":"已证实","not_reproduced":"未复现","uncertain":"证据不足"}
+
+
+def verification_status(b,scan):
+    if not scan.get("verifyId"):
+        return "待安排",scan
+    first=ticket(b,scan["verifyId"])
+    chain=[t for t in b["tickets"] if t["group"]==first["group"]]
+    work=next(t for t in reversed(chain) if t["kind"]=="work")
+    if work["status"]=="accepted":
+        return OUTCOMES.get(work.get("outcome"),"证据不足"),work
+    latest=chain[-1]
+    return {"blocked":"受阻","stopped":"已停止","decision":"待裁决"}.get(
+        work["status"] if work["status"]=="decision" else latest["status"],
+        "主 AI 复核" if latest["kind"]=="review" else "独立验证"),latest
+
+
+def repaired_files(original,files):
+    require(isinstance(files,dict) and all(isinstance(files.get(k),str) and files[k].strip()
+            for k in ("repair.md","repair.json")),"请提交 repair.md 与 repair.json")
+    changes=json.loads(files["repair.json"])
+    require(isinstance(changes,list) and 1<=len(changes)<=12,"修复需要 1 至 12 条替换")
+    result={k:files[k] for k in ("repair.md","repair.json")}
+    for change in changes:
+        require(isinstance(change,dict) and set(change)=={"file","old","new"} and
+                all(isinstance(v,str) for v in change.values()),"替换须含 file、old、new 字符串")
+        path,old,new=(change[k] for k in ("file","old","new"))
+        require(path in original and path.lower() not in ("repair.json","repair.md"),"只能修改原有文件")
+        body=result.get(path,original[path])
+        require(old.strip() and old!=new and body.count(old)==1,"原文须精确且唯一匹配 · "+path)
+        result[path]=body.replace(old,new,1)
+        require(result[path].strip() and result[path]!=original[path],"修复不得清空文件或撤销全部修改")
+    return result
+
+
+def check_repair(b,t):
+    verification=ticket(b,t["repairOf"])
+    require(verification.get("outcome")=="confirmed" and verification["status"]=="accepted"
+            and verification["actor"]!=t["actor"],"修复必须经过他人独立验证")
+    evidence.verified(room(b),verification)
+    original=evidence.verified(room(b),ticket(b,t["sourceWork"]))
+    files=evidence.inspect(room(b),t["id"])[0]
+    require(files==repaired_files(original,files),"修复副本与替换记录不一致")
+
+
+def repair_status(b,scan):
+    group=ticket(b,scan["repairId"])["group"]
+    rows=[t for t in b["tickets"] if t["group"]==group]
+    work=next(t for t in reversed(rows) if t["kind"]=="work")
+    if work["status"]=="accepted":
+        return "修复已交付",work
+    t=work if work["status"]=="decision" else rows[-1]
+    return {"blocked":"受阻","decision":"待裁决","stopped":"已停止"}.get(
+        t["status"],"修复复核" if t["kind"]=="review" else "修复中"),t
+
+
+def schedule_repair(b,day):
+    if not b.get("repairs") or not b.get("followups") or b.get("lastRepair")==day:
+        return False
+    loads=workload(b)
+    if loads.get(b["lead"],{}).get("state")!="idle":
+        return False
+    for scan in b["tickets"]:
+        if not scan.get("verifyId") or scan.get("repairId") or scan.get("archivedFinding"):
+            continue
+        state,verified=verification_status(b,scan)
+        if state!="已证实":
+            continue
+        actor=next((n for n,x in loads.items() if x["state"]=="idle" and
+                    n not in (b["lead"],verified["actor"]) and can_take_work(b,verified,n)),None)
+        if actor:
+            uid=enqueue(b,actor,"work","修复副本 · "+scan["finding"]["issue"]+"\n仅修正已证实的问题，交付最小替换和回归检查说明。",parent=scan["id"])
+            ticket(b,uid).update(repairOf=verified["id"],deliverable="files",inspectable=False,
+                requires=list(verified.get("requires",[])),reviewer=b["lead"],
+                criteria=["替换准确解决已证实问题，不引入无关改动","提供回归步骤、预期结果及未验证范围"])
+            scan["repairId"]=uid
+            b["lastRepair"]=day
+            event(b,OWNER,"派发修复副本 · "+actor,uid)
+            return True
+    return False
+
+
+def findings(b):
+    result=[]
+    for scan in reversed(b["tickets"]):
+        if not scan.get("finding") or scan.get("archivedFinding"):
+            continue
+        state,current=verification_status(b,scan)
+        verifier=current
+        if scan.get("repairId"):
+            state,current=repair_status(b,scan)
+        result.append(dict(id=scan["id"],source=scan["sourceWork"],inspector=scan["actor"],
+            status=state,current=current["id"],actor=current["actor"],goal=scan["goal"],
+            author=ticket(b,scan["sourceWork"])["actor"],
+            verification=verifier["id"],repair=scan.get("repairId",""),
+            verifier=(verifier.get("author") or verifier["actor"]) if verifier!=scan else "",
+            conclusion=(current.get("decision") or current.get("reason","")) if current!=scan else "",
+            **scan["finding"]))
+    return result
+
+
+def schedule_verification(b,day):
+    if not b.get("followups") or b.get("lastVerification")==day:
+        return False
+    loads=workload(b)
+    if loads.get(b["lead"],{}).get("state")!="idle":
+        return False
+    for scan in b["tickets"]:
+        if not scan.get("finding") or scan.get("verifyId") or scan.get("archivedFinding"):
+            continue
+        source=ticket(b,scan["sourceWork"])
+        candidates=[n for n,x in loads.items() if x["state"]=="idle"
+                    and n not in (b["lead"],scan["actor"]) and can_take_work(b,scan,n)]
+        if not candidates:
+            continue
+        worker=min(candidates,key=lambda n:n==source["actor"])
+        f=scan["finding"]
+        uid=enqueue(b,worker,"work","独立验证 · "+f["issue"]+"\n证据线索 · "+f["evidence"]+
+                    "\n验证计划 · "+f["plan"]+"\n仅核对已有资料，交付 verification.md，不修改原件。",parent=scan["id"])
+        ticket(b,uid).update(verifyOf=scan["id"],reviewer=b["lead"],inspectable=False,
+            requires=list(scan.get("requires",[])),deliverable="files",
+            criteria=["对照原始资料和归档独立复现，记录步骤、实际结果与反例","区分证实、未复现和证据不足，说明影响和建议"])
+        scan["verifyId"]=uid
+        b["lastVerification"]=day
+        event(b,b["lead"],"派发独立验证 · "+worker+" · "+f["issue"][:120],uid)
+        return True
+    return False
+
+
 def inspect_idle(b):
     """At most one independent follow-up per local day. Never inspect our own reports."""
     if b["paused"] or not b.get("proactiveEnabled",True) or len(b["people"])<2:
@@ -953,6 +1216,8 @@ def inspect_idle(b):
     if any(t["status"]=="pending" for t in b["tickets"]):
         return False
     day=clock()[:10]
+    if schedule_repair(b,day) or schedule_verification(b,day):
+        return True
     if b.get("lastInspection")==day:
         return False
     source=next((t for t in reversed(b["tickets"]) if t.get("inspectable")

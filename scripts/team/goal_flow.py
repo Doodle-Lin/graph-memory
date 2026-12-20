@@ -45,13 +45,11 @@ def inspect(rows):
         stage=next((label for k,label in (("plan","规划"),("opinion","讨论"),("summary","汇总"),
             ("work","执行"),("review","复核"),("final","总验收")) if k in kinds),"进行中")
     elif not works:
-        stage="已答复"
+        stage="已停止" if any(t["kind"]=="summary" and t["status"]=="stopped" for t in rows) else "已答复"
     elif len(complete)!=len(works):
         stage="未完成"
     elif final.get("verdict")=="pass":
         stage="已交付"
-    elif final.get("verdict")=="change":
-        stage="待修订"
     else:
         stage="分项通过"
     return dict(id=root["id"],title=root["text"],stage=stage,auto=bool(root.get("goalFlow")),
