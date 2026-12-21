@@ -28,6 +28,9 @@ ROOT = Path(__file__).resolve().parents[2]
 lock = threading.RLock()
 errors = {}
 team_only = False
+# 进程启动时的代码指纹。源码更新后 runner 会自动重载，但常驻前门不会：
+# 比较这次启动的指纹与磁盘上的当前指纹，页面据此提示「重启生效」。
+BOOT_STAMP = ""
 # SSE：watch 每轮 sync 后把「项目状态指纹」记下来，订阅连接读到变化就立刻推一帧，
 # 页面从 3 秒轮询变成事件驱动；指纹没变不推，帧里只有 key，正文仍走 /staff/state。
 _sse_lock = threading.Lock()
@@ -45,6 +48,11 @@ def code_stamp():
     for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py", "duty.py", "python_check.py", "web_check.py", "browser_check.py", "web_modules.cjs", "repair_tree.py", "pick_directory.py", "portfolio.py", "project_watch.py", "project_update.py"):
         digest.update((rt.HERE / name).read_bytes())
     return digest.hexdigest()[:16]
+
+
+def code_stale():
+    """True when the front door on disk has changed since this process started."""
+    return bool(BOOT_STAMP) and code_stamp() != BOOT_STAMP
 
 
 def retire_stale(info):
@@ -305,6 +313,19 @@ def employees(action,body,prepared=None):
         if action=="projectReport":
             return portfolio.report(b,staff.workload(b),body,duty.summary(path,b))
         rt.require(action in portfolio.ACTIONS,"未知项目操作")
+    if action=="restartServer":
+        # 代码更新后由页面发起：只有在登录看护持有 supervisor.lock 时才退出——
+        # 由看护在 15 秒内拉起新代码；没有看护就明确拒绝，不把自己停成「什么都打不开」。
+        rt.require(code_stale(),"服务已经在运行最新代码")
+        probe=duty.lock(cache/"supervisor.lock")
+        if probe is not None:
+            probe.close()
+            rt.require(False,"登录看护未运行，无法自动拉起；请手动重启前门")
+        def stop_soon():
+            time.sleep(0.8)
+            os._exit(0)
+        threading.Thread(target=stop_soon,daemon=True).start()
+        return {"ok":True,"restarting":True}
     if action=="folder":
         rt.require(b,"请先创建团队")
         base=staff.room(b)
@@ -480,7 +501,10 @@ def employees(action,body,prepared=None):
     # state 只带最近 200 条动态：board.json 仍保留全量审计，页面不为此每 3 秒
     # 拖一份无限增长的 JSON。讨论/工单仍在 tickets 里，最近动态足够 UI 用。
     view["events"]=list(view.get("events",[]))[-200:]
-    result=dict(view,pythonChecks=staff.python_check.SUPPORTED,browserChecks=staff.browser_check.SUPPORTED,
+    env=staff.browser_check.preflight()
+    result=dict(view,pythonChecks=staff.python_check.SUPPORTED,
+                browserChecks=bool(env["ok"]),browserEnv=env,
+                serverStale=code_stale(),
                 duty=duty.summary(path,b),findings=staff.findings(b),goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
                 runner=str(rt.HERE/"join.py"),pythonPath=sys.executable if os.name!="nt" else "",
                 presence=staff.activity(b),residents=staff.residents(b),
@@ -700,7 +724,7 @@ def default_data_dir():
 
 
 def main():
-    global data, cache, address, team_only
+    global data, cache, address, team_only, BOOT_STAMP
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--port", type=int, default=8752)
@@ -712,6 +736,7 @@ def main():
     cache = data/"roundtable"
     cache.mkdir(parents=True, exist_ok=True)
     stamp = code_stamp()
+    BOOT_STAMP = stamp
     guard = duty.lock(cache/"server.lock")
     if not guard:
         try:

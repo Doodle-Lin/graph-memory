@@ -2266,6 +2266,14 @@ def e2e_checks():
             ctype = resp.headers.get("Content-Type", "")
         check(ctype.startswith("application/zip") and got[:2] == b"PK" and len(got) == len(zip_bytes),
               "交付包：GET /staff/package?project_id= 是可直接发给人的压缩包链接")
+        state = staff_state()
+        env = state.get("browserEnv")
+        check(isinstance(env, dict) and {"ok", "playwright", "chrome", "reason"} <= set(env)
+              and state.get("browserChecks") == env["ok"] and state.get("serverStale") is False,
+              "浏览器验收：state 报告本机可用性与是否需要重启（当前代码不旧）")
+        restart = front.call("/staff/restartServer", {"project_id": pid})
+        check("最新代码" in str(restart.get("error", "")),
+              "旧代码重启：代码没变时拒绝无意义重启")
         review_done = next((t for t in state["tickets"] if t["kind"] == "review"
                             and t["parent"] == work["id"]), None)
         check(review_done is not None and review_done["author"] == work["actor"]
@@ -3380,7 +3388,8 @@ def goal_checks():
         from unittest.mock import patch
         browser=staff.browser_check
         steps=[dict(click="go"),dict(expect="label",text="14")]
-        with patch.object(browser,"SUPPORTED",True), patch.object(browser,"poll") as run:
+        with patch.object(browser,"SUPPORTED",True), patch.object(browser,"poll") as run, \
+             patch.object(browser,"preflight",return_value=dict(ok=True,playwright="test",chrome=True,reason="")):
             def browser_plan():
                 staff.manager(b,"plan",dict(text="浏览器演练",managed=True,goalFlow=True,testBrowser=True))
                 return b["tickets"][-1]
@@ -3388,6 +3397,10 @@ def goal_checks():
                 reply(assignments={"Maker":dict(job,deliverable="files")},browserSteps=steps)
                 submit(b["tickets"][-1],{"index.html":"<p>v1</p>"})
                 return b["tickets"][-1]
+            count=len(b["tickets"])
+            with patch.object(browser,"preflight",return_value=dict(ok=False,playwright="",chrome=False,reason="未检测到 Chrome")):
+                check(raises(browser_plan,"未检测到 Chrome") and len(b["tickets"])==count,
+                      "浏览器：缺少 Chrome 时拒绝开启并说明原因")
             root=browser_plan()
             check(raises(lambda:reply(assignments={"Maker":job}),"browserSteps") and root["status"]=="pending",
                   "浏览器：未定义步骤不能派工")
@@ -3418,7 +3431,7 @@ def goal_checks():
             check(final["status"]=="pending" and run.call_args.args[2]==steps,"浏览器：重试仍用最初断言")
             reply(verdict="pass",proof=["已核对"],usage="打开网页",limits="仅预设步骤")
             check([x["ok"] for x in final["browserHistory"]]==[False,True],"浏览器：交付保留两轮验收结果")
-            browser_plan()
+            root2=browser_plan()
             first=dispatch()
             run.return_value=dict(ok=False,summary="错误")
             tick()
@@ -3427,7 +3440,28 @@ def goal_checks():
             tick()
             check(final["status"]=="blocked" and final["webAuto"] and b["tickets"][-1]==final,
                   "浏览器：第二轮仍失败时停止自动重试")
-            staff.manager(b,"cancel",dict(id=final["id"]))
+            # 验收步骤本身写错时：发起人修正步骤并原地重跑，不消耗作者返工次数、不新建工单。
+            fixed=[dict(fill="qty",value="3"),dict(click="go"),dict(expect="label",text="6")]
+            total=len(b["tickets"])
+            check(raises(lambda:staff.manager(b,"retry",dict(id=final["id"],browserSteps=[dict(eval="x")])),"元素 id")
+                  and final["status"]=="blocked" and len(b["tickets"])==total,
+                  "浏览器：修正后的步骤走同一校验，非法内容不改变看板")
+            staff.manager(b,"retry",dict(id=final["id"],browserSteps=fixed))
+            check(final["status"]=="waiting" and final["browserSteps"]==fixed and root2["browserSteps"]==fixed
+                  and not final.get("webAuto") and len(b["tickets"])==total
+                  and staff.goal_flow.cards(b)[0]["stage"]=="总验收",
+                  "浏览器：修正验收步骤后原地重跑，不消耗作者返工次数")
+            run.return_value=None
+            tick()
+            check(final["status"]=="waiting" and run.call_args.args[2]==fixed,
+                  "浏览器：重跑使用修正后的步骤")
+            run.return_value=dict(ok=True,summary="两种宽度通过")
+            tick()
+            check(final["status"]=="pending","浏览器：新步骤通过后交回主 AI 总验收")
+            reply(verdict="pass",proof=["已核对"],usage="打开网页",limits="仅预设步骤")
+            check([x["ok"] for x in final["browserHistory"]]==[False,False,True]
+                  and final["browserCheck"]["ok"] and staff.goal_flow.cards(b)[0]["stage"]=="已交付",
+                  "浏览器：修正步骤的交付保留全部失败轮次与最终通过")
         uid=plan()
         reply(assignments={"Maker":job})
         work=b["tickets"][-1]

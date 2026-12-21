@@ -3,10 +3,11 @@
 > 面向下一个维护者。这套东西不是为了"覆盖率好看"，是为了让**界面说什么、库里就真有什么**。
 > 现行规格见 [UI 规范](TASK_CENTER_UI_SPEC.md) 与 [API v2](TASK_CENTER_API_V2.md)。
 
-## 1. 一条命令与十一个入口
+## 1. 一条命令与验证入口
 
 ```powershell
-.\scripts\verify-all.ps1     # 任何一项失败，整体失败；阻断提交
+.\scripts\verify-all.ps1              # 任何一项失败，整体失败；阻断提交
+.\scripts\verify-all.ps1 -Extended    # 追加独立工作台/项目工作台/值守/修复/看护与真实 Chrome 冒烟（约多 5 分钟）
 ```
 
 | 入口 | 防的是什么 | 层次 |
@@ -14,9 +15,14 @@
 | `cargo test --lib` | 状态机、并发、投影、备份、迁移 | 库 |
 | `verify-task-center.py` | 三期能力 + 新用户路径 | 接口 + 磁盘 |
 | `verify-task-mcp.py` | MCP 五个任务工具（真走 stdio） | 协议 |
-| `verify-team.py` | AI 员工全链路（入职→派工→退回返工→验收→回写）+ 协作最小链路，真起服务、用假终端 CLI 值守 | 接口 + 磁盘 + 子进程 |
-| `verify-team-ui.py` | AI 员工页：成果清单（有/无两种状态）、分工-讨论-复核三栏、按钮文案与反馈（隔离服务 + 真浏览器；不依赖真实房间） | 界面 |
+| `verify-team.py` | AI 员工全链路（入职→派工→退回返工→验收→回写）、目标总验收、Python 联合测试、浏览器验收调度（mock 浏览器）、返工局部替换 + 协作最小链路，真起服务、用假终端 CLI 值守 | 接口 + 磁盘 + 子进程 |
+| `verify-team-ui.py` | AI 员工页：23 个场景（目标进展、团队简报、浏览器验收与修正步骤、旧代码重启提示、成果清单、协作进度、窄屏溢出…），隔离服务 + 真浏览器；不依赖真实房间 | 界面 |
+| `verify-team-only.py`（Extended） | 独立工作台：组队、交付、基于上一版修改、6 人并行网页与浏览器成品导出（真 Chrome） | 接口 + 子进程 |
 | `verify-worktree.py` | 员工隔离 worktree 脚本（临时 git 仓库） | 工具 |
+| `verify-portfolio.py`（Extended） | 项目工作台：跨项目轮转、进度汇总、目录只读观测、外部 Agent 上报与冲突 | 接口 + 子进程 |
+| `verify-browser.py`（Extended） | `browser_check.py` 的真实 Chrome 冒烟：正例双宽度、断言不符、横向溢出、站外请求拦截、步骤校验（缺 Playwright/Chrome 自动跳过） | 工具 + 真浏览器 |
+| `verify-duty.py` / `verify-repair-tree.py` / `verify-supervisor.py`（Extended） | 自动值守恢复与额度、修复副本的隔离 worktree 暂存、登录看护单实例与恢复（均用临时目录/假工具，不改启动项） | 工具 + 子进程 |
+| `verify-dsh-team.py --live` | 真实 DSH 员工验收（有模型费用，**不接 verify-all**，显式 `--live` 才跑）；附加模式 `--browser`（真实浏览器退回与复测）、`--web`（四人协作产出）、`--repair`、`--challenge` | 真实模型 |
 | `verify-first-run-ui.py` | 新用户五步，真浏览器点到底 | 界面 |
 | `verify-ui-flows.py` | 键盘、恢复、解绑、周报、批量接入、窄窗口、对比度、规模 | 界面 |
 | `verify-offline-recovery.py` | 服务先坏后好时页面自己恢复（自动重试），不需要人点 | 界面 + 假服务夹具 |

@@ -968,3 +968,6 @@ button.staff-current,.staff-queue button,.staff-queue summary {cursor:pointer}
   .team-only .staff-compose .staff-hintsline{display:block;order:3;width:100%;font-size:12px}
   .team-only .staff-compose .staff-inputwrap textarea{font-size:16px}
 }
+
+/* ---- 旧代码提示条与浏览器步骤修正 ---- */
+.staff-stale { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

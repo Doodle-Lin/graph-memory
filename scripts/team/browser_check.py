@@ -1,9 +1,11 @@
 """Opt-in checks of trusted, flat sites. The board polls a bounded, out-of-process run."""
+import importlib.metadata
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,56 @@ ORIGIN = "https://team-preview.invalid/"
 _running = None
 _done = {}
 _lock = threading.Lock()
+_preflight = None
+
+
+def find_chrome():
+    """Locate the Chrome that Playwright's channel="chrome" launches."""
+    for p in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+              r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+              os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")):
+        if Path(p).is_file():
+            return p
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "chrome.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+def preflight():
+    """Report whether real-browser acceptance can run here without starting a browser."""
+    global _preflight
+    if _preflight is not None:
+        return dict(_preflight)
+    version = ""
+    if SUPPORTED:
+        try:
+            version = importlib.metadata.version("playwright")
+        except importlib.metadata.PackageNotFoundError:
+            version = "已安装"
+    chrome = bool(find_chrome())
+    reason = ""
+    if not SUPPORTED:
+        reason = '未安装 Playwright（python -m pip install "playwright>=1.48"）'
+    elif not chrome:
+        reason = "未检测到 Chrome"
+    _preflight = dict(ok=bool(SUPPORTED and chrome), playwright=version, chrome=chrome, reason=reason)
+    return dict(_preflight)
+
+
+def describe(steps):
+    """Compact readable rendering of steps for feedback and logs."""
+    parts = []
+    for step in steps:
+        if "click" in step:
+            parts.append("点击 #" + step["click"])
+        elif "fill" in step:
+            parts.append("填写 #" + step["fill"] + " 为 " + step["value"])
+        else:
+            parts.append("检查 #" + step["expect"] + " 显示 " + step["text"])
+    return " → ".join(parts)
 
 
 def validate(steps):
@@ -45,7 +97,7 @@ def run_page(browser, files, steps, width):
     page.set_default_timeout(1600)
     page.set_default_navigation_timeout(3500)
     page.on("pageerror", lambda _: errors.append("脚本运行异常"))
-    page.on("console", lambda m: errors.append("控制台报错") if m.type == "error" else None)
+    page.on("console", lambda m: errors.append("控制台报错"+("：" + m.text[:90] if m.text else "")) if m.type == "error" else None)
     page.on("download", lambda _: errors.append("不允许下载"))
     page.on("dialog", lambda d: (errors.append("出现弹窗"), d.dismiss()))
     context.on("page", lambda p: (errors.append("不允许新窗口"), p.close()))
@@ -99,7 +151,9 @@ def run_page(browser, files, steps, width):
         errors.append("未找到可操作的唯一元素、页面关闭或超时")
     finally:
         context.close()
-    return dict(width=width, passed=trace, error=current+" · "+errors[0] if errors else "")
+    # 站外请求失败时浏览器常先报一条泛化的「控制台报错」；优先给出更具体的原因。
+    detail=(next((e for e in errors if e!="控制台报错"), errors[0]) if errors else "")
+    return dict(width=width, passed=trace, error=current+" · "+detail if errors else "")
 
 
 def worker(files, steps):

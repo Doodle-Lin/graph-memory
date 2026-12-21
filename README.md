@@ -90,6 +90,7 @@ graph-memory-cli task doctor
 
 ```powershell
 .\scripts\verify-all.ps1              # 一条命令跑完全部验证，任何一项失败整体就失败
+.\scripts\verify-all.ps1 -Extended    # 追加独立工作台/项目工作台/值守/修复/看护与真实 Chrome 冒烟（约多 5 分钟）
 .\scripts\verify-all.ps1 -SkipUi      # 也可 -SkipRust / -SkipDocs 只跳过某一类；-Python 指定解释器
 .\scripts\rebuild.ps1                 # 重建二进制；被占用时它会告诉你谁占着
 .\scripts\clean-dev.ps1               # 列出可清理的临时目录（构建缓存要 -IncludeBuildCache），-Apply 才删
@@ -103,6 +104,11 @@ python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口�
 python scripts/verify-team.py        # AI 员工全链路 + 协作最小链路（真起服务，假终端值守）
 python scripts/verify-team-only.py   # 独立工作台组队、交付、基于上一版修改与并行协作
 python scripts/verify-portfolio.py   # 跨项目轮转、进度汇总、目录变化和外部 Agent 双向同步
+python scripts/verify-browser.py     # 浏览器验收的真实 Chrome 冒烟（正例/反例/溢出/站外请求；缺 Playwright 跳过）
+python scripts/verify-duty.py        # 自动值守：恢复、额度、重启与停用（假工具）
+python scripts/verify-repair-tree.py # 修复副本：独立 Git worktree 暂存与可选测试
+python scripts/verify-supervisor.py  # 登录看护：单实例、服务恢复与关闭（不改启动项）
+python scripts/verify-dsh-team.py --live [--browser|--web|--repair|--challenge]  # 真实 DSH 员工验收（有模型费用，手工跑）
 python scripts/verify-team-ui.py     # AI 员工页：成果清单/空态、分工-讨论-复核、按钮审核（隔离服务 + 真浏览器）
 python scripts/simulate-team-e2e.py  # 手工端到端演练（约 2 分钟，不在 verify-all）：真实服务 + 模拟员工
 python scripts/verify-worktree.py    # 员工隔离 worktree 脚本（临时 git 仓库）

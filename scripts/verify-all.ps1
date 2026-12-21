@@ -2,12 +2,14 @@
   [switch]$SkipRust,
   [switch]$SkipDocs,
   [switch]$SkipUi,
+  [switch]$Extended,
   [switch]$AllowStaleBuild,
   [string]$Python = "",
   [string]$BuildDir = ""
 )
 
 # 一条命令跑完全部验证：任何一项失败，整体就失败。
+# -Extended 追加新工作台/值守/修复/看护与真实 Chrome 冒烟（约多 5 分钟）。
 # 这里只做编排，判断逻辑都在各自的脚本里——不要在编排层再写一套规则。
 
 $ErrorActionPreference = "Continue"
@@ -130,6 +132,29 @@ if (-not $SkipUi) {
   }
   Run-Step "patch-selftest" "改文件的工具自己先被验证（改不到必须报错）" {
     & $py (Join-Path $PSScriptRoot "patch-selftest.py") 2>&1 | Select-Object -Last 1 | ForEach-Object { "  " + $_ }
+  }
+}
+
+if ($Extended) {
+  if (-not $SkipUi) {
+    Run-Step "verify-browser" "浏览器验收的真实 Chrome 冒烟（正例/反例/溢出/站外请求；缺 Playwright 跳过）" {
+      & $py (Join-Path $PSScriptRoot "verify-browser.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+    }
+    Run-Step "verify-team-only" "独立工作台：组队、交付、继续修改与 6 人并行网页" {
+      & $py (Join-Path $PSScriptRoot "verify-team-only.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+    }
+    Run-Step "verify-portfolio" "项目工作台：目录观测、进度汇总、外部上报与冲突" {
+      & $py (Join-Path $PSScriptRoot "verify-portfolio.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+    }
+  }
+  Run-Step "verify-duty" "自动值守：恢复、额度、重启与停用（假工具）" {
+    & $py (Join-Path $PSScriptRoot "verify-duty.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+  }
+  Run-Step "verify-repair-tree" "修复副本：独立 worktree 暂存与可选测试" {
+    & $py (Join-Path $PSScriptRoot "verify-repair-tree.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
+  }
+  Run-Step "verify-supervisor" "登录看护：单实例、服务恢复与关闭（不改启动项）" {
+    & $py (Join-Path $PSScriptRoot "verify-supervisor.py") 2>&1 | Select-Object -Last 2 | ForEach-Object { "  " + $_ }
   }
 }
 

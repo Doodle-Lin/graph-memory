@@ -528,6 +528,25 @@ def manager(b, action, msg):
             return
         if t.get("webAuto"):
             require(not b["paused"],"团队已暂停，请先恢复团队")
+            if msg.get("browserSteps") is not None:
+                # 验收步骤本身写错时，发起人可以修正后用新步骤原地重跑本轮总验收：
+                # 不消耗作者返工次数、不动已验收分项；失败轮次保留在 browserHistory。
+                require(t.get("testBrowser") and t.get("browserCheck"),
+                        "只有浏览器验收失败的目标可以修改验收步骤")
+                steps=browser_check.validate(msg.get("browserSteps"))
+                rows=goal_flow.groups(b)[t["parent"]]
+                sources=[r for r in rows if r["kind"] in ("plan","summary") and r.get("browserSteps") is not None]
+                require(sources,"找不到原验收步骤，请新开目标")
+                for r in sources:
+                    r["browserSteps"]=copy.deepcopy(steps)
+                history=list(t.get("browserHistory",[]))
+                if t.get("browserCheck"):
+                    history.append(dict(attempt=t["attempt"],**t["browserCheck"]))
+                t.update(browserHistory=history,webAuto=False,status="waiting",reason="",updated=clock())
+                t["browserSteps"]=copy.deepcopy(steps)
+                t.pop("browserCheck",None)
+                event(b,OWNER,"修正浏览器验收步骤并重跑 · "+str(len(steps))+" 步",t["id"])
+                return
             failed=t.get("browserCheck") or t["webCheck"]
             target=failed.get("target")
             require(target and msg.get("webTarget")==target,"请确认要再修一次的分项")
@@ -596,7 +615,8 @@ def manager(b, action, msg):
                 require(len(b["people"])>=2,"请先邀请一位执行员工，由主 AI 独立验收")
                 if msg.get("testBrowser") is True:
                     require(msg.get("goalFlow") is True and msg.get("testPython") is not True,"浏览器验收仅支持独立网页目标")
-                    require(browser_check.SUPPORTED,"请先安装 Playwright 和 Chrome")
+                    env=browser_check.preflight()
+                    require(env["ok"],"浏览器验收不可用：(" + (env["reason"] or "请先安装 Playwright 和 Chrome") + ")")
                 require(msg.get("testPython") is not True or python_check.SUPPORTED, python_check.UNSUPPORTED)
                 files=msg.get("inputs",{})
                 revision={}
@@ -1110,8 +1130,15 @@ def finish_goal(b,t,msg,text):
                     "浏览器验收未通过，不能交付")
             report["browserCheck"]=t["browserCheck"]
             report["browserSteps"]=t["browserSteps"]
-            report["browserHistory"]=[dict(attempt=r["attempt"],**r["browserCheck"])
-                                      for r in rows if r["kind"]=="final" and r.get("browserCheck")]
+            history=[]
+            for r in rows:
+                if r["kind"]!="final":
+                    continue
+                # 改错步骤后原地重跑的轮次把先前结果存在 browserHistory 里，不能丢。
+                history.extend(r.get("browserHistory") or [])
+                if r.get("browserCheck"):
+                    history.append(dict(attempt=r["attempt"],**r["browserCheck"]))
+            report["browserHistory"]=history
         if rows[0].get("testPython"):
             check=t.get("pythonCheck",{})
             require(check.get("ok") is True,"Python 联合测试没有通过，请退回修订或升级处理")

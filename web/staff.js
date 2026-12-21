@@ -887,13 +887,20 @@ window.mountStaff=function(p,cols){
     const w=ticketById(lastState,(t.browserCheck||t.webCheck).target);
     return w&&w.attempt<3&&w.actor!==lastState.lead&&Object.hasOwn(lastState.people,w.actor)?w.actor:"";
   }
+  function browserStuck(t){
+    return !!(t?.webAuto&&t.browserCheck);
+  }
+  function browserStepsButton(t){
+    // 验收步骤本身写错时，发起人可直接修正并用新步骤重跑当前已验收的版本（不消耗作者次数）。
+    return t?.webAuto&&t.browserCheck?`<button class="btn" data-browser-steps="${esc(t.id)}" ${lastState.paused?"disabled":""} title="验收步骤写错时修正后原地重跑；不消耗作者返工次数">修正验收步骤并重跑</button>`:"";
+  }
   function retryButton(t){
     if(!t.webAuto)return `<button class="btn" data-retry="${esc(t.id)}">重试</button>`;
     const author=webRetryAuthor(t);
     return author?`<button class="btn" data-web-retry="${esc(t.id)}" ${lastState.paused?"disabled":""}>再让 ${esc(author)} 修一次</button>`:"";
   }
   function retryHtml(t){
-    return t?.status==="blocked"?`${clarifyHtml(t)}${retryButton(t)}<button class="btn" data-cancel="${esc(t.id)}">终止本组</button>`:"";
+    return t?.status==="blocked"?`${clarifyHtml(t)}${retryButton(t)}${browserStepsButton(t)}<button class="btn" data-cancel="${esc(t.id)}">终止本组</button>`:"";
   }
 
   function issueOf(text){
@@ -1215,7 +1222,7 @@ window.mountStaff=function(p,cols){
       return `<div class="staff-needrow">
       <span>${g?`<b>${esc(goalLabel(b,g))}</b><br>`:""}${esc(t.webAuto?"工作台":t.actor)} · ${esc(status[t.status])}　${esc(firstLine(t.reason||t.text,105))}</span>
       <button class="btn" data-find="${esc(t.id)}">查看并处理</button>
-      ${t.status==="blocked"&&Object.hasOwn(b.people,t.actor)?clarifyHtml(t)||retryButton(t):""}</div>`;
+      ${t.status==="blocked"&&Object.hasOwn(b.people,t.actor)?`${clarifyHtml(t)||retryButton(t)}${browserStepsButton(t)}`:""}</div>`;
     });
     const pending=new Map();
     for(const t of tickets){
@@ -1633,7 +1640,8 @@ window.mountStaff=function(p,cols){
       return `<button class="goal-owner" data-find="${esc(t.id)}">${esc(t.actor)} · ${esc(types[t.kind])} · ${esc(handling(b,t))}</button>`;
     }).join("");
     const revision=waiting.find(t=>t.feedback);
-    const next=stuck?.webAuto?(webRetryAuthor(stuck)?"自动返修已停止。可以再让原作者修一次，这会消耗调用额度。":"自动返修已停止。请终止本组，明确文件名和接口后重新提交目标。"):
+    const next=browserStuck(stuck)?(webRetryAuthor(stuck)?"浏览器验收未通过，自动返修已停止。可修正验收步骤并重跑（不消耗作者次数），或再让原作者修一次。":"浏览器验收未通过，自动返修已停止。可修正验收步骤并重跑，或终止本组后重新提交目标。"):
+      stuck?.webAuto?(webRetryAuthor(stuck)?"自动返修已停止。可以再让原作者修一次，这会消耗调用额度。":"自动返修已停止。请终止本组，明确文件名和接口后重新提交目标。"):
       stuck?stuck.reason:revision&&latest?.webAuto?`等待 ${revision.actor} 修正并重新交付，无关分项保留。`:
       revision?"整改要求 · "+revision.feedback:done?latest.reply:g.stage==="分项通过"?"各分项已验收，尚未进行整体验收。":
       latest?.status==="waiting"&&latest.testBrowser?"工作台正在用 Chrome 验证预设操作，结束后再提交主 AI。":
@@ -1740,6 +1748,7 @@ window.mountStaff=function(p,cols){
       </div>
     </section>
     ${b.warning?`<p class="staff-warn">同步异常 · ${esc(b.warning)}</p>`:""}
+    ${b.serverStale?`<div class="staff-warn staff-stale" role="status"><span>工作台运行的是旧代码（仓库已更新，重启后新功能才生效）。</span><button class="btn" id="restartServer">重启并更新</button></div>`:""}
     ${attentionHtml(b,tickets)}
     ${hirePanel(b,tools)}`;
     const composer=`<section class="panel staff-compose" id="composer" ${compact&&!composeOpen?"hidden":""}>
@@ -1763,7 +1772,7 @@ window.mountStaff=function(p,cols){
         <button class="btn" id="clearInputs" hidden>清空</button>
       </div>
       ${b.browserChecks?`<label class="staff-auto"><input type="checkbox" id="testBrowser" ${testBrowser?"checked":""}> 总验收前用 Chrome 实测网页</label>
-      <p class="sub" id="browserScope" ${testBrowser?"":"hidden"}>仅对可信网页开启。会在本机临时浏览器中运行交付代码。主 AI 预先指定输入、点击和文本检查，工作台在桌面与窄屏分别验证，未通过不能交付。</p>`:""}
+      <p class="sub" id="browserScope" ${testBrowser?"":"hidden"}>仅对可信网页开启。会在本机临时浏览器中运行交付代码。主 AI 预先指定输入、点击和文本检查，工作台在桌面与窄屏分别验证，未通过不能交付。</p>`:(b.browserEnv&&b.browserEnv.reason?`<p class="sub" id="browserUnavailable">浏览器验收不可用：${esc(b.browserEnv.reason)}</p>`:"")}
       ${b.pythonChecks?`<label class="staff-auto"><input type="checkbox" id="testPython" ${testPython?"checked":""}> 总验收前运行 Python 联合测试</label>
       <p class="sub" id="pythonScope" ${testPython?"":"hidden"}>仅本次目标。支持多个纯函数模块和多个 test_*.py 断言脚本，合计最多 12 个文件，限制语法和资源。请仅用于可信任务。失败会阻止交付。</p>`:""}
       <p class="sub">可附 UTF-8 文本、代码或 CSV，共 120 KB。发送后资料将交给团队使用的模型，请先移除敏感信息。</p>
@@ -2471,6 +2480,27 @@ window.mountStaff=function(p,cols){
       const t=ticketById(lastState,btn.dataset.webRetry);
       retryTicket(t.id,{webTarget:(t.browserCheck||t.webCheck).target},"已退回原作者，修改后将重新复核");
     });
+    view.querySelectorAll("[data-browser-steps]").forEach(btn=>btn.onclick=()=>{
+      const t=ticketById(lastState,btn.dataset.browserSteps);
+      if(!t)return;
+      const g=goalByTicket.get(t.id);
+      formDialog({title:"修正验收步骤并重跑",
+        hint:"只改验收步骤，不消耗作者返工次数：按新步骤对当前已验收的版本重跑本轮总验收。",
+        fields:[{type:"textarea",name:"steps",label:"browserSteps（JSON 数组）",required:true,rows:6,
+          value:JSON.stringify(t.browserSteps||[]),
+          hint:"只有 click / fill+value / expect+text，元素写 id（不加 #），最多 12 步，最后一步必须 expect。",
+          placeholder:'[{"fill":"qty","value":"7"},{"click":"calc"},{"expect":"result","text":"14"}]'}],
+        submitLabel:"保存并重跑",
+        onSubmit:async v=>{
+          let steps;
+          try{steps=JSON.parse(v.steps);}catch(e){throw Error("不是合法的 JSON："+e.message);}
+          const next=await call("retry",{id:t.id,browserSteps:steps});
+          apply(next);
+          if(g){selectGoal(g.id,focusGoal);renderStaff(lastState,{force:true,scroll:0});}
+          view.querySelector(".goal-panel")?.scrollIntoView({block:"nearest"});
+          toast("验收步骤已更新，正在重新运行浏览器验收");
+        }});
+    });
     async function retryTicket(id,extra,message){
       const g=goalByTicket.get(id);
       if(await change("retry",{id,...extra},message)&&g&&g.id!==chosenGoal(lastState)?.id){
@@ -2479,6 +2509,32 @@ window.mountStaff=function(p,cols){
         view.querySelector(".goal-panel")?.scrollIntoView({block:"nearest"});
       }
     }
+    // 代码更新后的前门重启：发给服务端，由登录看护在十几秒内拉起新代码；页面轮询到新状态后刷新。
+    async function restartServer(){
+      if(busy){toast("上一个操作还在处理，请稍候");return;}
+      const btn=view.querySelector("#restartServer");
+      busy=true;
+      if(btn){btn.disabled=true;btn.textContent="正在重启…";}
+      try{
+        await call("restartServer",{});
+        toast("正在重启工作台，稍候自动刷新…");
+        for(let i=0;i<45;i++){
+          await new Promise(r=>setTimeout(r,1000));
+          try{
+            const s=await call("state",{});
+            if(s&&s.serverStale===false){location.reload();return;}
+          }catch(e){/* 前门正在重启，等下一轮 */}
+        }
+        toast("45 秒内没有恢复：请检查登录看护，或手动重新启动工作台");
+      }catch(e){
+        toast("重启失败："+errText(e));
+      }finally{
+        busy=false;
+        if(btn&&btn.isConnected){btn.disabled=false;btn.textContent="重启并更新";}
+      }
+    }
+    const restartBtn=view.querySelector("#restartServer");
+    if(restartBtn)restartBtn.onclick=()=>restartServer();
     view.querySelectorAll("[data-retry]").forEach(btn=>btn.onclick=()=>retryTicket(btn.dataset.retry,{},"已重新派发，员工下次值守会处理"));
     view.querySelectorAll("[data-clarify]").forEach(btn=>btn.onclick=()=>{
       const id=btn.dataset.clarify,t=b.tickets.find(x=>x.id===id);

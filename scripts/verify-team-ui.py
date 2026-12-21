@@ -286,6 +286,7 @@ def run_scenario(name, js_body, seed, window_size="1440,1000", budget=22000):
     page = build_page(body, standalone=name in (
         "recover", "standalone", "single", "quick", "attention", "delivery", "comparison", "blocked",
         "webcheck", "progress", "progressDesktop", "staged", "stagedDesktop",
+        "browser",
         "portfolio", "portfolioDesktop", "portfolioFirst", "lineup", "lineupDesktop"))
     tools = os.environ["GM_STAFF_TOOLS"]
     try:
@@ -418,6 +419,78 @@ def seed_webcheck(cache):
     assert b["tickets"][-1]["status"] == "blocked"
     write_state(cache, b)
     return {"done": done, "blocked": blocked, "current": current}
+
+
+def seed_browser(cache):
+    """浏览器验收：一个已交付（首轮失败→修订→第二轮通过）+ 一个两轮失败被阻止（步骤写错，可修正重跑）。"""
+    b, room = fresh_team(cache, [("知微", "主 AI · 规划与验收", CAP_CHAT), ("清源", "网页 · 只回 JSON", CAP_CHAT)])
+    steps = [dict(fill="qty", value="7"), dict(click="calc"), dict(expect="result", text="14")]
+    wrong = [dict(fill="qty", value="3"), dict(click="calc"), dict(expect="result", text="99")]
+    failed = ["第 1 步 fill #qty", "第 2 步 click #calc"]
+    fail = dict(ok=False, runs=[dict(width=1280, passed=failed, error="第 3 步 expect #result 预期 14 · 实际 21")],
+                summary="1280px · 第 3 步 expect #result 预期 14 · 实际 21")
+    ok_result = dict(ok=True, runs=[dict(width=1280, passed=failed + ["第 3 步 expect #result 预期 14"], error=""),
+                                    dict(width=390, passed=failed + ["第 3 步 expect #result 预期 14"], error="")],
+                     summary="Chrome 桌面 1280px、窄屏 390px 各通过 3 步，未发现横向溢出。", version="test")
+    answers = []
+
+    def fake_poll(uid, parts, given):
+        assert given in (steps, wrong), given
+        return answers.pop(0) if answers else None
+
+    real_poll = staff.browser_check.poll
+    staff.browser_check.poll = fake_poll
+
+    def reply(t, **kw):
+        staff.employee(b, dict(actor=t["actor"], id=t["id"], text="已核对", **kw))
+
+    def deliver(t, html):
+        office.prepare(room, b)
+        joiner.deliver(room, "draft", {"index.html": html}, destination=office.job_path(room, b, t))
+        reply(t)
+        reply(b["tickets"][-1], verdict="pass", proof=["已核对全文"])
+
+    def tick():
+        staff.advance_goals(b)
+
+    try:
+        # 1) 已交付：首轮浏览器拦截 → 退回原作者 → 第二轮双宽度通过
+        staff.manager(b, "plan", dict(text="交付双倍计算器", managed=True, goalFlow=True, testBrowser=True))
+        plan = b["tickets"][-1]
+        reply(plan, assignments={"清源": dict(job="单文件页面", criteria=["输入 7 显示 14"], deliverable="files")},
+              browserSteps=steps)
+        work = b["tickets"][-1]
+        answers.append(fail)
+        deliver(work, "<p>v1</p>")
+        tick(); tick()
+        revision = next(t for t in b["tickets"] if t.get("revisionOf") == work["id"])
+        answers.append(ok_result)
+        deliver(revision, "<p>v2</p>")
+        tick(); tick()
+        final = b["tickets"][-1]
+        assert final["kind"] == "final" and final["status"] == "pending" and final.get("browserCheck", {}).get("ok"), final
+        reply(final, verdict="pass", proof=["结果正确"], usage="双击 index.html", limits="仅验证预设步骤")
+        done = plan["id"]
+        # 2) 步骤写错：两轮失败被阻止；发起人可修正步骤原地重跑
+        staff.manager(b, "plan", dict(text="交付离线小工具", managed=True, goalFlow=True, testBrowser=True))
+        plan2 = b["tickets"][-1]
+        reply(plan2, assignments={"清源": dict(job="单文件页面", criteria=["能计算"], deliverable="files")},
+              browserSteps=wrong)
+        w2 = b["tickets"][-1]
+        answers.extend([fail, fail])
+        deliver(w2, "<p>a</p>")
+        tick(); tick()
+        rev2 = next(t for t in b["tickets"] if t.get("revisionOf") == w2["id"])
+        deliver(rev2, "<p>b</p>")
+        tick(); tick()
+        blocked = b["tickets"][-1]
+        assert blocked["kind"] == "final" and blocked["status"] == "blocked" and blocked.get("webAuto") \
+               and blocked.get("browserCheck") and not blocked["browserCheck"]["ok"] \
+               and blocked["browserCheck"].get("target") == rev2["id"], blocked
+    finally:
+        staff.browser_check.poll = real_poll
+    write_state(cache, b)
+    return dict(done=done, blocked=blocked["id"], plan=plan2["id"], steps=steps, wrong=wrong)
 
 
 def seed_progress(cache, shift=False):
@@ -1680,6 +1753,67 @@ await wait(900);
 errorsOk();
 """
 
+JS_BROWSER = r"""
+await until(()=>q(".goal-panel"),12000);
+// 1) 新目标：浏览器验收勾选、与 Python 联合测试互斥（composer 在窄屏下先展开）
+await click('#newGoal');
+await until(()=>q('#testBrowser'),4000);
+ok(q('#testBrowser') && q('#testPython'), "本机可用时显示浏览器验收勾选");
+ok(q('#browserScope').hidden && qa('label.staff-auto').some(l=>tx(l).includes('总验收前用 Chrome 实测网页')), "未勾选时不展开说明，标题写明用途");
+await click('#testPython');
+ok(q('#testPython').checked && !q('#pythonScope').hidden, "勾选 Python 联合测试展开说明");
+await click('#testBrowser');
+ok(q('#testBrowser').checked && !q('#testPython').checked && !q('#browserScope').hidden && q('#pythonScope').hidden,
+   "浏览器验收与 Python 联合测试互斥，勾选后展开适用范围");
+await click('#testBrowser');
+ok(q('#browserScope').hidden && !q('#testBrowser').checked, "取消勾选后说明收起");
+// 2) 已交付目标：两轮浏览器验收结果、仅预设步骤边界、复制摘要
+function pick(id){const el=q('#goalPicker');el.value=id;el.dispatchEvent(new Event('change'));}
+pick(IDS.done);
+await until(()=>has('.goal-panel','已交付'),4000);
+ok(has('.goal-panel','浏览器只验证了预设步骤') && has('.goal-panel','site/index.html'), "已交付网页说明只验证预设步骤，并指明入口");
+ok(has('.goal-panel','浏览器验收 · 第 1 轮 · 已退回') && has('.goal-panel','第 3 步 expect #result 预期 14 · 实际 21')
+   && has('.goal-panel','浏览器验收 · 第 2 轮 · 通过') && has('.goal-panel','1280px · 通过 3 / 3 步'),
+   "展示两轮浏览器验收：失败轮的实际结果与通过轮的两个宽度");
+ok(has('.goal-panel','填写 #qty 为 7') && has('.goal-panel','点击 #calc') && has('.goal-panel','检查 #result 显示 14'),
+   "浏览器验收步骤以人读形式列出");
+await click('[data-copydelivery]');
+ok(copied.at(-1).includes('浏览器验收 · Chrome 桌面') && copied.at(-1).includes('网页静态检查：')
+   && !copied.at(-1).includes('未运行网页'), "启用浏览器验收的摘要写实测结果，不再写未运行网页");
+// 3) 步骤写错的阻止目标：修正步骤并重跑
+pick(IDS.plan);
+await until(()=>has('.goal-panel','受阻'),4000);
+ok(has('.goal-panel','可修正验收步骤并重跑') && q('[data-browser-steps]') && has('.goal-panel','再让 清源 修一次'),
+   "浏览器两轮失败后同时提供原作者返工与修正步骤两条路");
+await click('[data-browser-steps]');
+await waitModal(true);
+ok(has('#dialog','修正验收步骤并重跑') && has('#dialog','不消耗作者返工次数'), "修正步骤先弹表单并说明代价");
+ok(q('#dialog [data-f="steps"]').value.includes('"text":"99"'), "表单预填当前（写错的）步骤");
+setVal(q('#dialog [data-f="steps"]'), 'not json');
+await click('#formGo');
+ok(await until(()=>q('#formErr').classList.contains('on'),2000) && has('#formErr','不是合法的 JSON') && q('#modal').classList.contains('on'),
+   "非法 JSON 不提交，错误留在表单里");
+setVal(q('#dialog [data-f="steps"]'), JSON.stringify([{fill:"qty",value:"3"},{click:"calc"},{expect:"result",text:"6"}]));
+await click('#formGo');
+ok(await until(()=>!q('#modal').classList.contains('on'),4000), "提交后关闭表单");
+ok(await until(()=>has('.goal-panel','检查 #result 显示 6'),5000), "目标面板换成修正后的步骤");
+ok(has('.goal-panel','浏览器验收 · 第 2 轮 · 通过') && has('.goal-panel','1280px · 通过 3 / 3 步') && !q('[data-browser-steps]'),
+   "新步骤重跑通过，不再显示受阻操作");
+ok(has('.goal-summary','下一步由主 AI 对照原始目标'), "重跑通过后回到主 AI 总验收，而不是宣布交付");
+ok(await waitToast('验收步骤已更新'), "修正步骤有明确 toast：" + lastToast());
+errorsOk();
+"""
+
+JS_STALE = r"""
+await until(()=>q(".staff-top"),12000);
+ok(!!q("#restartServer") && has(".staff-stale","运行的是旧代码"), "服务运行旧代码时页面提示并提供重启按钮");
+ok(has(".staff-stale","重启后新功能才生效"), "提示说明为什么要重启");
+await click("#restartServer");
+ok(await waitToast("重启失败：登录看护未运行"), "没有登录看护时拒绝自动重启并说明原因：" + lastToast());
+ok(q("#restartServer") && !q("#restartServer").disabled && has(".staff-stale","旧代码"), "被拒后按钮恢复可用、页面没有误刷新");
+errorsOk();
+"""
+
 SCENARIOS = {
     "lineup": (JS_LINEUP, seed_lineup, "320,560"),
     "lineupDesktop": (JS_LINEUP, seed_lineup, "1280,900"),
@@ -1689,6 +1823,8 @@ SCENARIOS = {
     "staged": (JS_STAGED, seed_staged, "320,740"),
     "stagedDesktop": (JS_STAGED, seed_staged, "1280,900"),
     "webcheck": (JS_WEBCHECK, seed_webcheck, "390,850"),
+    "browser": (JS_BROWSER, seed_browser, "390,850"),
+    "stale": (JS_STALE, seed_empty, "1440,1000"),
     "progress": (JS_PROGRESS, seed_progress, "360,800"),
     "progressDesktop": (JS_PROGRESS, lambda cache: seed_progress(cache, shift=True), "1280,900"),
     "blocked": (JS_BLOCKED, seed_blocked, "390,850"),
@@ -1720,7 +1856,37 @@ def run_all():
             continue
         js, seed, size = SCENARIOS[name]
         print(f"\n== 场景 {name}（{size}）==", flush=True)
-        folders, ids, _ = run_scenario(name, js, seed, window_size=size)
+        # 只在本场景内替换环境依赖：浏览器可用性 / 重跑结果 / 代码是否过期。
+        patches, seen_browser = [], []
+        if name == "browser":
+            patches.append((staff.browser_check, "preflight",
+                            lambda: dict(ok=True, playwright="test", chrome=True, reason="")))
+            def rerun_poll(uid, parts, given):
+                seen_browser.append(given)
+                return dict(ok=True, runs=[dict(width=1280, passed=["第 1 步 fill #qty", "第 2 步 click #calc", "第 3 步 expect #result 预期 6"], error=""),
+                                            dict(width=390, passed=["第 1 步 fill #qty", "第 2 步 click #calc", "第 3 步 expect #result 预期 6"], error="")],
+                            summary="Chrome 桌面 1280px、窄屏 390px 各通过 3 步，未发现横向溢出。", version="test")
+            patches.append((staff.browser_check, "poll", rerun_poll))
+        if name == "stale":
+            patches.append((team_server, "code_stale", lambda: True))
+        saved = [(obj, attr, getattr(obj, attr)) for obj, attr, _ in patches]
+        for obj, attr, value in patches:
+            setattr(obj, attr, value)
+        try:
+            folders, ids, _ = run_scenario(name, js, seed, window_size=size)
+        finally:
+            for obj, attr, value in saved:
+                setattr(obj, attr, value)
+        if name == "browser":
+            board = right_state(name)
+            plan2 = staff.ticket(board, ids["plan"])
+            final = staff.ticket(board, ids["blocked"])
+            want = [dict(fill="qty", value="3"), dict(click="calc"), dict(expect="result", text="6")]
+            check(plan2["browserSteps"] == want and final["browserSteps"] == want
+                  and final["status"] == "pending" and final.get("browserCheck", {}).get("ok") is True
+                  and final.get("browserHistory") and final["browserHistory"][0]["ok"] is False
+                  and seen_browser and seen_browser[-1] == want,
+                  "修正步骤落盘：计划与总验收都换成新步骤，重跑通过且保留失败轮次")
         if name in ("lineup", "lineupDesktop"):
             b = right_state(name)
             check(len(b["tickets"]) == 5 and staff.pending_for(staff.public(b), "alice")[0]["id"] == ids["next"],
