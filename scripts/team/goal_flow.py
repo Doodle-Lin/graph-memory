@@ -99,7 +99,7 @@ def inspect(rows):
     elif root["status"]=="stopped" or any(w["status"]=="stopped" for w in works) or final.get("status")=="stopped":
         stage="已停止" if not active else "部分停止"
     elif active:
-        kinds={t["kind"] for t in active if t["status"]!="waiting"}
+        kinds={t["kind"] for t in active if t["status"]!="waiting" or t["kind"]=="final"}
         stage=next((label for k,label in (("plan","规划"),("opinion","讨论"),("summary","汇总"),
             ("work","执行"),("review","复核"),("final","总验收")) if k in kinds),"进行中")
     elif not works:

@@ -46,6 +46,7 @@ REQUIRED = [
     "scripts/team/server.py",
     "scripts/team/python_check.py",
     "scripts/team/web_check.py",
+    "scripts/team/browser_check.py",
     "scripts/team/web_modules.cjs",
     "scripts/team/portfolio.py",
     "scripts/team/project_watch.py",

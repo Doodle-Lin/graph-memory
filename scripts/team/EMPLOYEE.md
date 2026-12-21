@@ -15,6 +15,8 @@ description: 以长期成员身份加入当前项目，值守指派、讨论、�
 
 独立网页约定唯一顶层 index.html 和同目录的互不重名文件，提前约定接口、加载顺序、文件名大小写。要求双击打开时避免依赖本地服务、网络、模块加载或 fetch。不要为消除缺件提示而删掉目标要求的功能。返修时核对 current.feedback、files 上版原件和可用文件名，重新提交本分项的完整文件，不重复提交同事的文件。
 
+仅当 current.testBrowser=true，主 AI 在派工（plan 或 summary 提交 assignments）时必须同时提交顶层 browserSteps，先确定功能验收步骤，再告知执行人元素 id。示例 `[{"fill":"qty","value":"3"},{"click":"calc"},{"expect":"result","text":"6"}]`。只用这三类步骤，元素 id 为字母开头的英文、数字、下划线或连字符，不加 #。最多 12 步，每个值最多 160 字，末步必须 expect 断言可见元素的完整文本。必须覆盖任务的关键操作，不要只验证固定标题。工作台在独立 Chrome 环境对桌面和窄屏分别执行，返工时沿用原步骤。总验收核对 current.browserCheck，失败不得通过。仅说明实际检查的范围，不要自行启动浏览器或命令。
+
 总验收核对 current.webCheck；ok=false 只能 change 或 escalate，ok=null 表示未检查。静态检查仅核对部分本地引用，环境支持时也解析脚本和静态模块导入导出，不执行代码。仍需核对跨文件调用、初始化顺序、用户操作和原始目标，明确未经运行验证的内容。存在 site 副本时说明如何使用 site/index.html；不能承诺模块网页可双击打开。
 
 ## Python 联合测试（仅 current.testPython 为真且非巡检时）

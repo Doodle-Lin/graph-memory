@@ -5,6 +5,7 @@ import evidence
 import goal_flow
 import python_check
 import web_check
+import browser_check
 import office
 import copy
 import json
@@ -193,7 +194,7 @@ def enqueue(b, actor, kind, text, *, task="", group="", attempt=1, parent=""):
                              status="pending", at=clock(), updated=clock()))
     source=next((t for t in b["tickets"] if t["id"]==parent),None)
     if source:
-        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries","verifyOf","repairOf","testPython","projectKey"):
+        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries","verifyOf","repairOf","testPython","testBrowser","browserSteps","projectKey"):
             if key in source:
                 b["tickets"][-1][key]=source[key]
     return uid
@@ -519,12 +520,19 @@ def manager(b, action, msg):
         require(t["status"]=="blocked" and t["actor"] in b["people"],"请先确认员工仍在团队")
         if t.get("needs"):
             goal_flow.upstream(room(b),b,t)
+        if t.get("browserCheck",{}).get("unavailable"):
+            require(not b["paused"],"请先恢复团队")
+            t.pop("browserCheck")
+            t.update(status="waiting",reason="",updated=clock())
+            event(b,OWNER,"重新运行浏览器验收",t["id"])
+            return
         if t.get("webAuto"):
             require(not b["paused"],"团队已暂停，请先恢复团队")
-            target=t["webCheck"].get("target")
+            failed=t.get("browserCheck") or t["webCheck"]
+            target=failed.get("target")
             require(target and msg.get("webTarget")==target,"请确认要再修一次的分项")
             require(t["actor"]==b["lead"],"请先指定主 AI")
-            revise_part(b,t,target,"发起人要求再次整改 · "+t["webCheck"]["summary"])
+            revise_part(b,t,target,"发起人要求再次整改 · "+failed["summary"])
             t.pop("reason",None)
             event(b,OWNER,"手动退回网页分项 · "+ticket(b,target)["actor"],t["id"])
             return
@@ -586,6 +594,9 @@ def manager(b, action, msg):
                     "项目不存在或已归档，请重新选择")
             if msg.get("managed") is True:
                 require(len(b["people"])>=2,"请先邀请一位执行员工，由主 AI 独立验收")
+                if msg.get("testBrowser") is True:
+                    require(msg.get("goalFlow") is True and msg.get("testPython") is not True,"浏览器验收仅支持独立网页目标")
+                    require(browser_check.SUPPORTED,"请先安装 Playwright 和 Chrome")
                 require(msg.get("testPython") is not True or python_check.SUPPORTED, python_check.UNSUPPORTED)
                 files=msg.get("inputs",{})
                 revision={}
@@ -600,7 +611,8 @@ def manager(b, action, msg):
                     rt.write(child(folder,key+".json"),files)
                 uid=enqueue(b,b["lead"],"plan",text,task=task)
                 ticket(b,uid).update(managed=True,goalFlow=msg.get("goalFlow") is True,
-                                     testPython=msg.get("testPython") is True,goal=text,materials=key if files else "",sources=list(files),
+                                     testPython=msg.get("testPython") is True,testBrowser=msg.get("testBrowser") is True,
+                                     goal=text,materials=key if files else "",sources=list(files),
                                      inspectable=b.get("proactiveEnabled",True),**revision)
             else:
                 uid=enqueue(b,b["lead"],"plan",text,task=task)
@@ -846,6 +858,8 @@ def answer(b,msg,name,t,text):
                     f"请改派 reviewer（{capable}），或改用 files 交付")
             if not a["reviewer"]:
                 a["reviewer"]=reviewer
+        if t.get("testBrowser"):
+            t["browserSteps"]=browser_check.validate(msg.get("browserSteps"))
         assignments=norm
     if kind=="work" and t.get("managed"):
         evidence.inputs(room(b),t)
@@ -1091,6 +1105,13 @@ def finish_goal(b,t,msg,text):
             report["webHistory"]=[dict(attempt=r["attempt"],ok=r["webCheck"]["ok"],summary=r["webCheck"]["summary"])
                                   for r in rows if r["kind"]=="final" and r["id"]!=t["id"] and r.get("webCheck")]
             report["webHistory"].append(dict(attempt=t["attempt"],ok=web["ok"],summary=web["summary"]))
+        if rows[0].get("testBrowser"):
+            require(web and web.get("site") and t.get("browserCheck",{}).get("ok") is True,
+                    "浏览器验收未通过，不能交付")
+            report["browserCheck"]=t["browserCheck"]
+            report["browserSteps"]=t["browserSteps"]
+            report["browserHistory"]=[dict(attempt=r["attempt"],**r["browserCheck"])
+                                      for r in rows if r["kind"]=="final" and r.get("browserCheck")]
         if rows[0].get("testPython"):
             check=t.get("pythonCheck",{})
             require(check.get("ok") is True,"Python 联合测试没有通过，请退回修订或升级处理")
@@ -1115,13 +1136,23 @@ def preflight_web(b,final):
         final.update(status="blocked",reason="无法核对分项归档："+str(exc)[:180])
         event(b,OWNER,final["reason"],final["id"])
         return True
+    if final.get("testBrowser") and not (result or {}).get("site") and (result or {}).get("ok") is not False:
+        result=dict(ok=False,summary="浏览器验收需要顶层 index.html 及同目录的网页文件")
     if not result:
         return False
     final["webCheck"]=result
     text="网页静态检查 · "+result["summary"]
     event(b,OWNER,text,final["id"])
     if result["ok"] is not False:
+        if final.get("testBrowser"):
+            final.update(status="waiting",updated=clock())
+            event(b,OWNER,"等待浏览器验收",final["id"])
+            return True
         return False
+    return reject_web(b,final,result,text)
+
+
+def reject_web(b,final,result,text):
     # One automatic revision only. Ambiguous ownership goes to the lead rather than a guessed author.
     if final["attempt"]>=2:
         final.update(status="blocked",webAuto=True,reason="整改后仍未通过，已停止自动返修。"+text)
@@ -1138,6 +1169,26 @@ def preflight_web(b,final):
             event(b,OWNER,"网页检查已自动退回给 "+work["actor"],final["id"])
             return True
     return False
+
+
+def advance_browser(b,final):
+    try:
+        parts=goal_flow.components(room(b),b,final)
+        result=browser_check.poll(final["id"],parts,final["browserSteps"])
+    except (ValueError,OSError):
+        result=dict(ok=False,unavailable=True,summary="无法核对网页归档，请检查文件后重试")
+    if result is None:
+        return False
+    final.update(browserCheck=result,status="pending",updated=clock())
+    text="浏览器验收 · "+result["summary"]
+    event(b,OWNER,text,final["id"])
+    if result.get("unavailable"):
+        final.update(status="blocked",reason=text)
+    elif not result["ok"]:
+        if len(parts)==1:
+            result["target"]=parts[0]["id"]
+        reject_web(b,final,result,text)
+    return True
 
 
 def advance_stages(b,rows):
@@ -1174,6 +1225,11 @@ def advance_goals(b):
         plan=rows[0]
         if not plan.get("goalFlow") or archived_project(b,plan):
             continue
+        waiting=next((t for t in rows if t["kind"]=="final" and t["status"]=="waiting" and t.get("testBrowser")),None)
+        if waiting:
+            # A rejection appends a replacement work ticket outside this rows snapshot.
+            changed=advance_browser(b,waiting) or changed
+            continue
         changed=advance_stages(b,rows) or changed
         card=goal_flow.inspect(rows)
         if card["stage"]=="分项通过":
@@ -1181,6 +1237,8 @@ def advance_goals(b):
                         attempt=1+sum(x["kind"]=="final" for x in rows))
             final=ticket(b,uid)
             final["parts"]=card["works"]
+            if plan.get("testBrowser"):
+                final["browserSteps"]=next(t["browserSteps"] for t in rows if t["kind"] in ("plan","summary") and t.get("browserSteps"))
             if plan.get("testPython"):
                 try:
                     final["pythonCheck"]=python_check.check(goal_flow.components(room(b),b,final))
@@ -1188,8 +1246,8 @@ def advance_goals(b):
                     final["pythonCheck"]=dict(ok=False,summary="读取归档失败，需检查分项文件")
                 event(b,OWNER,"Python 联合测试 · "+final["pythonCheck"]["summary"],uid)
             changed=True
-            if (not plan.get("testPython") and any("index.html" in (w.get("artifacts") or {})
-                    for w in goal_flow.latest(rows)) and preflight_web(b,final)):
+            if (not plan.get("testPython") and (plan.get("testBrowser") or any("index.html" in (w.get("artifacts") or {})
+                    for w in goal_flow.latest(rows))) and preflight_web(b,final)):
                 continue
             event(b,OWNER,"分项通过，提交主 AI 总验收",uid)
     return changed
@@ -1300,17 +1358,26 @@ def verification_status(b,scan):
 def repaired_files(original,files):
     require(isinstance(files,dict) and all(isinstance(files.get(k),str) and files[k].strip()
             for k in ("repair.md","repair.json")),"请提交 repair.md 与 repair.json")
-    changes=json.loads(files["repair.json"])
-    require(isinstance(changes,list) and 1<=len(changes)<=12,"修复需要 1 至 12 条替换")
     result={k:files[k] for k in ("repair.md","repair.json")}
+    result.update(changed_files(original,json.loads(files["repair.json"])))
+    return result
+
+
+def changed_files(original,changes):
+    """Apply ordered, exact replacements in memory and return only changed files."""
+    require(isinstance(changes,list) and 1<=len(changes)<=12,"修复需要 1 至 12 条替换")
+    result={}
     for change in changes:
         require(isinstance(change,dict) and set(change)=={"file","old","new"} and
                 all(isinstance(v,str) for v in change.values()),"替换须含 file、old、new 字符串")
         path,old,new=(change[k] for k in ("file","old","new"))
         require(path in original and path.lower() not in ("repair.json","repair.md"),"只能修改原有文件")
         body=result.get(path,original[path])
-        require(old.strip() and old!=new and body.count(old)==1,"原文须精确且唯一匹配 · "+path)
+        # str.count misses overlapping matches such as "aa" in "aaa".
+        first=body.find(old)
+        require(old.strip() and old!=new and first>=0 and first==body.rfind(old),"原文须精确且唯一匹配 · "+path)
         result[path]=body.replace(old,new,1)
+        require(len(result[path].encode("utf8"))<=300000,"替换结果过大")
         require(result[path].strip() and result[path]!=original[path],"修复不得清空文件或撤销全部修改")
     return result
 

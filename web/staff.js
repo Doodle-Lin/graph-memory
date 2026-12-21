@@ -27,7 +27,7 @@ window.mountStaff=function(p,cols){
   cols.before(view);
 
   const call=(action,body={})=>api("/staff/"+action,{project_id:p.id,...body});
-  let selectedGoal="",focusGoal=false,testPython=false,composeOpen=false,manageOpen=false;
+  let selectedGoal="",focusGoal=false,testPython=false,testBrowser=false,composeOpen=false,manageOpen=false;
   const goalKey=workspace&&`gm.goal.${workspace}.${p.id}`;
   const goalByTicket=new Map(),ticketsById=new Map(),reviewsByWork=new Map(),clarifications=new Map();
   try{
@@ -65,17 +65,18 @@ window.mountStaff=function(p,cols){
   function switchDraft(key){
     if(key===draftProject)return;
     const el=ta();
-    draftCache.set(draftProject,{text:el?.value||"",attachments,testPython});
+    draftCache.set(draftProject,{text:el?.value||"",attachments,testPython,testBrowser});
     draftProject=key;
     try{sessionStorage.setItem(draftKey+".project",key);}catch{}
     const saved=draftCache.get(key);
     if(el)el.value=saved?.text??draft();
     attachments=saved?.attachments||[];
     testPython=!!saved?.testPython;
+    testBrowser=!!saved?.testBrowser;
     hideSuggest();
   }
   function composerLabel(){
-    return ta()?.value.trim()||attachments.length||testPython?"继续草稿":"＋ 新目标";
+    return ta()?.value.trim()||attachments.length||testPython||testBrowser?"继续草稿":"＋ 新目标";
   }
   function showManagement(show){
     manageOpen=show;
@@ -436,7 +437,7 @@ window.mountStaff=function(p,cols){
       String(b.entry||""),String(b.runner||""),people,String(b.lead||""),!!b.paused,String(b.warning||""),
       // 项目动态不改变团队表单；新建、改名、归档等设置变化才需要重建项目选项。
       b.portfolio?.map(p=>[p.key,p.version]).sort(),
-      b.pythonChecks,b.duty,b.goals,b.findings,b.followups,b.repairs,b.lastRepair,b.lastVerification,b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
+      b.pythonChecks,b.browserChecks,b.duty,b.goals,b.findings,b.followups,b.repairs,b.lastRepair,b.lastVerification,b.proactiveEnabled,b.lastInspection,b.desks,b.residents,b.probes,b.workload,
       tickets.map(t=>[t.id,t.kind,t.actor,t.status,t.attempt,t.updated||t.at,t.text,t.reply,t.reason,
                      t.decision,t.verdict,t.group,t.task,t.parent,t.release,t.goal,t.handoff,
                      t.assignedBy,t.deliverable,t.requires,t.reviewer,t.author,t.delivery,t.managed,!!t.proactive,
@@ -663,7 +664,7 @@ window.mountStaff=function(p,cols){
 
   /* ------------------------------------------------------------- 动态流条目 */
   function replyLabel(t){
-    return t.webAuto?"工作台静态检查":t.kind==="final"?"总验收结论":t.kind==="plan"?"主 AI 规划":t.kind==="summary"?"主 AI 汇总":t.kind==="review"?"验收意见":
+    return t.webAuto?(t.browserCheck?"工作台浏览器验收":"工作台静态检查"):t.kind==="final"?"总验收结论":t.kind==="plan"?"主 AI 规划":t.kind==="summary"?"主 AI 汇总":t.kind==="review"?"验收意见":
       t.kind==="work"?"交付说明":t.kind==="opinion"?"意见":t.kind==="mention"?"回复":"回复";
   }
 
@@ -883,7 +884,7 @@ window.mountStaff=function(p,cols){
     return t?.status==="blocked"&&t.kind==="plan"&&t.managed&&!t.assignments?`<button class="btn primary" data-clarify="${esc(t.id)}">补充要求再重试</button>`:"";
   }
   function webRetryAuthor(t){
-    const w=ticketById(lastState,t.webCheck.target);
+    const w=ticketById(lastState,(t.browserCheck||t.webCheck).target);
     return w&&w.attempt<3&&w.actor!==lastState.lead&&Object.hasOwn(lastState.people,w.actor)?w.actor:"";
   }
   function retryButton(t){
@@ -1375,7 +1376,8 @@ window.mountStaff=function(p,cols){
     if(g.stage==="已答复")return copy(g.summary,"已复制完整答复");
     const final=ticketById(b,g.final);
     const lines=[g.title,final.reply,`使用方法：${final.usage}`,`限制与未验证项：${final.limits}`,`总验收：${final.actor}`];
-    if(final.webCheck)lines.push(`网页静态检查（未运行网页）：${final.webCheck.summary}${final.webCheck.site?" 入口：site/index.html":""}`);
+    if(final.browserCheck)lines.push("浏览器验收 · "+final.browserCheck.summary);
+    if(final.webCheck)lines.push(`网页静态检查${final.browserCheck?"":"（未运行网页）"}：${final.webCheck.summary}${final.webCheck.site?" 入口：site/index.html":""}`);
     for(const {result:r,proof} of deliveredParts(g,final,resultList(b))){
       if(r)lines.push(`${r.author} · ${r.files.map(f=>f.name).join("、")||r.title} · ${r.reviewerText}`);
       lines.push(`总验收依据：${proof||"无记录"}`);
@@ -1634,6 +1636,7 @@ window.mountStaff=function(p,cols){
     const next=stuck?.webAuto?(webRetryAuthor(stuck)?"自动返修已停止。可以再让原作者修一次，这会消耗调用额度。":"自动返修已停止。请终止本组，明确文件名和接口后重新提交目标。"):
       stuck?stuck.reason:revision&&latest?.webAuto?`等待 ${revision.actor} 修正并重新交付，无关分项保留。`:
       revision?"整改要求 · "+revision.feedback:done?latest.reply:g.stage==="分项通过"?"各分项已验收，尚未进行整体验收。":
+      latest?.status==="waiting"&&latest.testBrowser?"工作台正在用 Chrome 验证预设操作，结束后再提交主 AI。":
       g.stage==="总验收"?"下一步由主 AI 对照原始目标，检查所有分项能否配合使用。":
       g.stage==="规划"?"等待主 AI 明确验收标准并安排执行，必要时先组织讨论。":
       g.stage==="讨论"?"正在收集独立意见，汇总后由主 AI 决定下一步。":
@@ -1651,16 +1654,26 @@ window.mountStaff=function(p,cols){
         ${motion?`<span>${motion}</span>`:""}</div>
       ${done?`<div class="goal-site">${siteReady?`<button class="btn primary" data-site-zip="${g.id}">下载网页成品</button>`:`<button class="btn primary" data-goal-zip="${g.id}">下载本目标交付包</button>`}
         ${archived?"":'<button class="btn" data-revise>继续修改</button>'}
-        ${siteReady?`<span>解压后保留整个 site 文件夹。工作台未运行网页，请检查代码后再打开 <b>site/index.html</b>。</span>`:""}</div>`:""}
+        ${siteReady?`<span>解压后保留整个 site 文件夹。${latest?.browserCheck?.ok?"浏览器只验证了预设步骤。":"工作台未运行网页。"}请检查代码后再打开 <b>site/index.html</b>。</span>`:""}</div>`:""}
       ${rows.filter(t=>t.kind==="final"&&t.pythonCheck).map(t=>{
         const result=t.pythonCheck.ok?"通过":t.verdict==="change"?"未通过，已退回":"未通过";
         return `<p class="${t.pythonCheck.ok||t!==latest?"sub":"staff-warn"}"><b>Python 联合测试 · 第 ${esc(t.attempt)} 轮 · ${result}</b>　${esc(t.pythonCheck.summary)}</p>`;
+      }).join("")}
+      ${rows.filter(t=>t.kind==="final"&&t.browserCheck).map(t=>{
+        const check=t.browserCheck;
+        const status=check.ok?"通过":check.unavailable?"未完成":t.verdict==="change"?"已退回":"未通过";
+        const steps=t.browserSteps.map(s=>s.fill?"填写 #"+s.fill+" 为 "+s.value:s.click?"点击 #"+s.click:"检查 #"+s.expect+" 显示 "+s.text);
+        return `<details class="goal-web ${!check.ok&&t===latest?"staff-warn":"sub"}" data-dkey="browser-${t.id}" ${openDetails.has("browser-"+t.id)?"open":""}>
+          <summary><b>浏览器验收 · 第 ${esc(t.attempt)} 轮 · ${status}</b>　${esc(check.summary)}</summary>
+          <ol>${steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol>
+          ${(check.runs||[]).map(r=>`<p>${esc(r.width)}px · 通过 ${esc(r.passed.length)} / ${steps.length} 步　${esc(r.error)}</p>`).join("")}
+        </details>`;
       }).join("")}
       ${rows.filter(t=>t.kind==="final"&&t.webCheck).map(t=>{
         const {ok,summary,partial}=t.webCheck;
         const author=t.verdict==="change"&&ticketById(b,t.target)?.actor;
         const result=ok===null?"未检查":ok?(partial?"部分检查通过":"通过"):author?`已退回给 ${author}`:"未通过";
-        return `<p class="goal-web ${ok===false&&t===latest?"staff-warn":"sub"}"><b>网页静态检查 · 第 ${esc(t.attempt)} 轮 · ${esc(result)}</b>　${esc(summary)}${t===latest&&!siteReady?"<br>工作台未运行网页，交互效果仍需验证。":""}</p>`;
+        return `<p class="goal-web ${ok===false&&t===latest?"staff-warn":"sub"}"><b>网页静态检查 · 第 ${esc(t.attempt)} 轮 · ${esc(result)}</b>　${esc(summary)}${t===latest&&!siteReady&&!t.testBrowser?"<br>工作台未运行网页，交互效果仍需验证。":""}</p>`;
       }).join("")}
       ${worklist}
       ${next?`<p class="goal-summary">${esc(next)}</p>`:""}
@@ -1749,6 +1762,8 @@ window.mountStaff=function(p,cols){
         <span class="sub" id="inputNames"></span>
         <button class="btn" id="clearInputs" hidden>清空</button>
       </div>
+      ${b.browserChecks?`<label class="staff-auto"><input type="checkbox" id="testBrowser" ${testBrowser?"checked":""}> 总验收前用 Chrome 实测网页</label>
+      <p class="sub" id="browserScope" ${testBrowser?"":"hidden"}>仅对可信网页开启。会在本机临时浏览器中运行交付代码。主 AI 预先指定输入、点击和文本检查，工作台在桌面与窄屏分别验证，未通过不能交付。</p>`:""}
       ${b.pythonChecks?`<label class="staff-auto"><input type="checkbox" id="testPython" ${testPython?"checked":""}> 总验收前运行 Python 联合测试</label>
       <p class="sub" id="pythonScope" ${testPython?"":"hidden"}>仅本次目标。支持多个纯函数模块和多个 test_*.py 断言脚本，合计最多 12 个文件，限制语法和资源。请仅用于可信任务。失败会阻止交付。</p>`:""}
       <p class="sub">可附 UTF-8 文本、代码或 CSV，共 120 KB。发送后资料将交给团队使用的模型，请先移除敏感信息。</p>
@@ -2314,7 +2329,7 @@ window.mountStaff=function(p,cols){
   /* ---------------------------------------------------------------- 交互绑定 */
   function bind(b){
     view.querySelector("#newGoal")?.addEventListener("click",()=>{
-      if(!composeOpen&&portfolio&&!ta()?.value.trim()&&!attachments.length&&!testPython){
+      if(!composeOpen&&portfolio&&!ta()?.value.trim()&&!attachments.length&&!testPython&&!testBrowser){
         const key=chosenGoal(b)?.projectKey||"";
         if(key!==draftProject)return startProjectGoal(key);
       }
@@ -2426,7 +2441,14 @@ window.mountStaff=function(p,cols){
       jumpTo(id,t?t.group:"");
     });
     const test=view.querySelector("#testPython");
-    if(test)test.onchange=()=>{testPython=test.checked;view.querySelector("#pythonScope").hidden=!testPython;syncSendButton();};
+    const browser=view.querySelector("#testBrowser");
+    function syncChecks(){
+      if(test){test.checked=testPython;view.querySelector("#pythonScope").hidden=!testPython;}
+      if(browser){browser.checked=testBrowser;view.querySelector("#browserScope").hidden=!testBrowser;}
+      syncSendButton();
+    }
+    if(test)test.onchange=()=>{testPython=test.checked;if(testPython)testBrowser=false;syncChecks();};
+    if(browser)browser.onchange=()=>{testBrowser=browser.checked;if(testBrowser)testPython=false;syncChecks();};
     const picker=view.querySelector("#teamFiles"),clear=view.querySelector("#clearInputs");
     const showFiles=()=>{
       view.querySelector("#inputNames").textContent=attachments.map(f=>f.name).join("、");
@@ -2447,7 +2469,7 @@ window.mountStaff=function(p,cols){
     clear.onclick=()=>{attachments=[];showFiles();};
     view.querySelectorAll("[data-web-retry]").forEach(btn=>btn.onclick=()=>{
       const t=ticketById(lastState,btn.dataset.webRetry);
-      retryTicket(t.id,{webTarget:t.webCheck.target},"已退回原作者，修改后将重新复核");
+      retryTicket(t.id,{webTarget:(t.browserCheck||t.webCheck).target},"已退回原作者，修改后将重新复核");
     });
     async function retryTicket(id,extra,message){
       const g=goalByTicket.get(id);
@@ -2753,7 +2775,7 @@ window.mountStaff=function(p,cols){
     if(intent==="plan"&&draftProject&&!b?.portfolio?.some(p=>p.key===draftProject&&!p.archived))return "草稿所属项目不可用，请先恢复项目或切换草稿。";
     if(!namesOf().length)return "先邀请员工，第一位加入者将成为主 AI。";
     if(!b.lead)return "请先在成员卡上指定主 AI。";
-    if(intent!=="plan"&&(attachments.length||testPython))return "附件和联合测试仅支持团队目标，请先取消或改为团队目标。";
+    if(intent!=="plan"&&(attachments.length||testPython||testBrowser))return "附件和自动验收仅支持团队目标，请先取消或改为团队目标。";
     if(namesOf().length<2&&intent!=="mention")return intent==="meeting"
       ?"讨论至少需要两位成员，请再邀请一位。"
       :"还差一位执行成员。也可以先单独提问，不走分工和验收。";
@@ -2771,7 +2793,7 @@ window.mountStaff=function(p,cols){
     const msg=view.querySelector("#sendReason");
     msg.textContent=reason;
     msg.parentElement.hidden=!reason;
-    view.querySelector("#askLead").hidden=lastState.paused||!lastState.lead||namesOf().length!==1||intent!=="plan"||attachments.length>0||testPython;
+    view.querySelector("#askLead").hidden=lastState.paused||!lastState.lead||namesOf().length!==1||intent!=="plan"||attachments.length>0||testPython||testBrowser;
     view.querySelector("#inviteNext").hidden=lastState.paused||namesOf().length>=2||hireOpen;
   }
 
@@ -2791,16 +2813,17 @@ window.mountStaff=function(p,cols){
     if(!body){toast("写下讨论议题");el.focus();return;}
     const task=currentTask();
     const out=intent==="mention"?text:(task?taskGoal(task,body):body);
-    const sentFiles=attachments,sentTest=testPython;
+    const sentFiles=attachments,sentTest=testPython,sentBrowser=testBrowser;
     sending=true;
     busy=true;
     syncSendButton();
     let next=null,err=null;
     try{
       const inputs=await readInputs(sentFiles);
-      next=await call(intent,{task:task?task.id:"",text:out,managed:intent==="plan",inputs,testPython:sentTest,
+      next=await call(intent,{task:task?task.id:"",text:out,managed:intent==="plan",inputs,testPython:sentTest,testBrowser:sentBrowser,
                               ...(intent==="plan"&&draftProject?{projectKey:draftProject}:{})});
       if(testPython===sentTest)testPython=false;
+      if(testBrowser===sentBrowser)testBrowser=false;
       if(intent==="plan")selectGoal(next.goals?.[0]?.id);
       else selectGoal(selectedGoal,false);
       attachments=attachments.filter(f=>!sentFiles.includes(f));
@@ -2817,7 +2840,7 @@ window.mountStaff=function(p,cols){
     // 读取附件和发送期间仍可编辑。只清理本次提交的内容，不覆盖下一条草稿。
     const current=ta();
     if(current?.value.trim()===text){current.value="";draft("");}
-    const hasDraft=!!(current?.value.trim()||attachments.length||testPython);
+    const hasDraft=!!(current?.value.trim()||attachments.length||testPython||testBrowser);
     if(!hasDraft)composeOpen=false;
     sug.closedFor="";
     hideSuggest();

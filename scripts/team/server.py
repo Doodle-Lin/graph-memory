@@ -42,7 +42,7 @@ def code_stamp():
     一刻的字节码。所以「复用还是替换」只能以代码是否相同为准，而不是
     进程是否活着：昨天就有一个旧实例把新加的员工入口挡了一下午。"""
     digest = hashlib.sha256()
-    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py", "duty.py", "python_check.py", "web_check.py", "web_modules.cjs", "repair_tree.py", "pick_directory.py", "portfolio.py", "project_watch.py", "project_update.py"):
+    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py", "duty.py", "python_check.py", "web_check.py", "browser_check.py", "web_modules.cjs", "repair_tree.py", "pick_directory.py", "portfolio.py", "project_watch.py", "project_update.py"):
         digest.update((rt.HERE / name).read_bytes())
     return digest.hexdigest()[:16]
 
@@ -480,7 +480,8 @@ def employees(action,body,prepared=None):
     # state 只带最近 200 条动态：board.json 仍保留全量审计，页面不为此每 3 秒
     # 拖一份无限增长的 JSON。讨论/工单仍在 tickets 里，最近动态足够 UI 用。
     view["events"]=list(view.get("events",[]))[-200:]
-    result=dict(view,pythonChecks=staff.python_check.SUPPORTED,duty=duty.summary(path,b),findings=staff.findings(b),goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
+    result=dict(view,pythonChecks=staff.python_check.SUPPORTED,browserChecks=staff.browser_check.SUPPORTED,
+                duty=duty.summary(path,b),findings=staff.findings(b),goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
                 runner=str(rt.HERE/"join.py"),pythonPath=sys.executable if os.name!="nt" else "",
                 presence=staff.activity(b),residents=staff.residents(b),
                 tools=staff.detect_tools(),warning=errors.get(path,""),

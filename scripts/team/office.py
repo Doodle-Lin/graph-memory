@@ -403,13 +403,21 @@ def _package_readme(b,manifest):
                 L.append(f"- 第 {entry.get('attempt',1)} 轮 · {status} · {entry['summary']}")
             L.extend(["","已测试的所有 Python 文件放在 run/，请在该目录中使用。",""])
         if final.get("webCheck"):
-            L.extend(["### 网页静态检查（未运行网页）", ""])
+            L.extend(["### 网页静态检查" if final.get("browserCheck") else "### 网页静态检查（未运行网页）", ""])
             for entry in final["webHistory"]:
                 status={True:"通过",False:"未通过",None:"未检查"}[entry["ok"]]
                 L.append(f"- 第 {entry['attempt']} 轮 · {status} · {entry['summary']}")
             L.append("")
+        if final.get("browserCheck"):
+            L.extend(["### 浏览器验收",""])
+            for entry in final["browserHistory"]:
+                L.append(f"- 第 {entry['attempt']} 轮 · {entry['summary']}")
+            L.extend(["","在临时站点运行，仅覆盖以下预设步骤，不代表本地双击或真机验证。",""])
+            for step in final["browserSteps"]:
+                L.append("- "+json.dumps(step,ensure_ascii=False))
         if manifest.get("site"):
-            L.extend(["请检查代码，再使用 site/index.html。files/ 下是分项原件，可能缺少其他成员提供的脚本或样式。工作台未自动运行网页。", ""])
+            note="" if final.get("browserCheck") else "工作台未自动运行网页。"
+            L.extend(["请检查代码，再使用 site/index.html。files/ 下是分项原件，可能缺少其他成员提供的脚本或样式。"+note, ""])
         for item in final["proof"]:
             L.append("- "+item)
     L.append("## 2. 团队")

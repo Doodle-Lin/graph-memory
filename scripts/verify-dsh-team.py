@@ -13,6 +13,10 @@ import time
 import zipfile
 
 HERE=Path(__file__).resolve().parent
+BROWSER_GOAL="""中文离线小网页「双倍计算器」浏览器验收演练。主 AI 请直接派给一名员工，只用 files 交顶层 index.html，内联 CSS 与脚本，无任何依赖，布局适配手机。输入数字（id=qty），点计算（id=calc），结果写到可见 span（id=result），只显示数字。最终要求结果是输入的两倍。
+特意注入一次逻辑错误以验证浏览器能拦截：作者首版必须写成乘以 3，首次分项 review 按演练标准确认保留此错误并通过，注明风险，交工作台实际运行。收到工作台浏览器退回后才改成乘以 2，其他功能不变，复核并重新验收。不要手动执行代码。
+主 AI 在派工时必须给出顶层 browserSteps，依次填入 7、点击、断言 14，再填入 4、点击、断言 8。验收永远以正确结果为准。仅在工作台 browserCheck 通过后总验收才能通过。回复简洁。"""
+WEB_GOAL="""为经常同时使用多个 AI 助手的人做一个小巧精致的中文离线网页「协作看板」，让我双击 index.html 就能安排工作。能添加任务和负责人，在待办、进行中、已完成之间移动任务，重名负责人同时只能有一项进行中，冲突要明确提示并保留原任务，完成后可接下一项。能按负责人筛选、看各状态数量、删除误建任务，刷新后数据还在。桌面和手机都要好用，无外部依赖，不预置示例数据。请团队先集体讨论方案，再自行分工、交叉检查、整合验收，交付可直接使用的完整网页文件夹。"""
 DATA="""id,region,status,cents
 A01,East,paid,1230
 A02,West,paid,4000
@@ -106,6 +110,58 @@ def challenge(suite,api,wait,out,b):
     print("PASS real repair, re-review and final ZIP",flush=True)
 
 
+def verify_browser(out,b,api):
+    goal=b["goals"][0]
+    finals=[t for t in b["tickets"] if t["kind"]=="final"]
+    assert [t.get("verdict") for t in finals]==["change","pass"]
+    first,last=finals
+    expected=[s for n in (7,4) for s in (dict(fill="qty",value=str(n)),dict(click="calc"),dict(expect="result",text=str(2*n)))]
+    assert first["browserSteps"]==last["browserSteps"]==expected
+    assert first["webAuto"] and first["webCheck"]["ok"] and not first["browserCheck"]["ok"]
+    assert "实际 21" in first["browserCheck"]["summary"]
+    assert any(t.get("revisionOf")==first["target"] and t["status"]=="accepted" for t in b["tickets"])
+    assert [r["width"] for r in last["browserCheck"]["runs"]]==[1280,390] and last["browserCheck"]["ok"]
+    full=base64.b64decode(api("goalPackage",id=goal["id"])["b64"])
+    assert hashlib.sha256(full).hexdigest()==last["zipHash"]
+    site=base64.b64decode(api("sitePackage",id=goal["id"])["b64"])
+    with zipfile.ZipFile(io.BytesIO(full)) as z, zipfile.ZipFile(io.BytesIO(site)) as export:
+        report=json.loads(z.read("deliverables/manifest.json"))["final"]
+        assert [c["ok"] for c in report["browserHistory"]]==[False,True]
+        assert export.namelist()==["site/index.html"] and export.read("site/index.html")==z.read("deliverables/site/index.html")
+    (out/"audit.zip").write_bytes(full)
+    (out/"delivery.zip").write_bytes(site)
+    print("PASS real browser rejection, revision and two viewport checks",flush=True)
+
+
+def verify_web(out,b,api):
+    """Check collaboration and compare the standalone export to the signed-off snapshot."""
+    goal=b["goals"][0]
+    rows=[t for t in b["tickets"] if t["id"] in goal["ids"]]
+    assert goal["stage"]=="已交付" and rows[0]["text"]==WEB_GOAL
+    assert len({t["actor"] for t in rows if t["kind"]=="opinion" and t["status"]=="done"})>=2
+    assert any(t["kind"]=="summary" and t["status"]=="done" for t in rows)
+    final=next(t for t in reversed(rows) if t["kind"]=="final")
+    assert final["verdict"]=="pass" and final["webCheck"]["ok"] is True
+    works=[t for t in rows if t["kind"]=="work" and t["id"] in final["parts"]]
+    assert len(works)==len(final["parts"]) and len({t["actor"] for t in works})>=2
+    for work in works:
+        assert work["status"]=="accepted" and any(t["kind"]=="review" and t["parent"]==work["id"]
+            and t["actor"]!=work["actor"] and t.get("verdict")=="pass" for t in rows)
+    full=base64.b64decode(api("goalPackage",id=goal["id"])["b64"])
+    assert hashlib.sha256(full).hexdigest()==final["zipHash"]
+    site=base64.b64decode(api("sitePackage",id=goal["id"])["b64"])
+    with zipfile.ZipFile(io.BytesIO(full)) as archive, zipfile.ZipFile(io.BytesIO(site)) as pkg:
+        names=pkg.namelist()
+        assert "site/index.html" in names and len(set(names))==len(names)
+        assert set(names)=={n.removeprefix("deliverables/") for n in archive.namelist()
+                            if n.startswith("deliverables/site/")}
+        for name in names:
+            assert name.count("/")==1 and pkg.read(name)==archive.read("deliverables/"+name)
+    (out/"audit.zip").write_bytes(full)
+    (out/"delivery.zip").write_bytes(site)
+    print("PASS collaboration, static checks and export",names,flush=True)
+
+
 def report(out,b,*,description=None,include_orders=True):
     labels=dict(plan="规划",opinion="独立意见",summary="讨论结论与派工",work="交付",review="复核",final="总验收")
     lines=['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>DSH 团队实测记录</title>',
@@ -118,6 +174,25 @@ def report(out,b,*,description=None,include_orders=True):
         lines.append("<details><summary>原始订单</summary><pre>"+escape(DATA)+"</pre></details>")
     else:
         lines.append("<details><summary>原始任务</summary><pre>"+escape(b["tickets"][0]["text"])+"</pre></details>")
+    if (out/"delivery.zip").is_file():
+        lines.append('<p><a href="delivery.zip">下载实测交付包</a></p>')
+    if (out/"audit.zip").is_file():
+        lines.append('<p><a href="audit.zip">下载验收记录</a></p>')
+    if not include_orders:
+        lines.append('<h2>分工与复核</h2>')
+        for work in b["tickets"]:
+            if work["kind"]!="work":
+                continue
+            files="、".join(work.get("artifacts",[])) or "尚未交付文件"
+            who=work.get("assignedBy") or b["lead"]
+            attempt=work.get("attempt",1)
+            lines.append('<details><summary>'+escape(f'{who} → {work["actor"]}　{files} · 第 {attempt} 版')+'</summary><p>'+
+                         escape(work["text"])+'</p></details>')
+            for review in b["tickets"]:
+                if review["kind"]=="review" and review.get("parent")==work["id"]:
+                    verdict={"pass":"通过","change":"退回","escalate":"提请裁决"}.get(review.get("verdict"),"尚无结论")
+                    lines.append('<p>　↳ '+escape(review["actor"]+" 复核 · "+verdict)+'</p>')
+        lines.append('<h2>讨论与交付原文</h2><small>时间为工单创建时间</small>')
     for t in b["tickets"]:
         label=("巡检 · " if t.get("proactive") else "")+labels.get(t["kind"],t["kind"])
         status={"pass":"通过","change":"退回","accepted":"采纳","returned":"退回","done":"完成","stopped":"停止或转交"}.get(t.get("verdict",t["status"]),t["status"])
@@ -125,18 +200,28 @@ def report(out,b,*,description=None,include_orders=True):
         lines.append('<p>'+escape(t.get("reply") or t.get("reason") or t["text"])+'</p>')
         if t.get("pythonCheck"):
             lines.append('<p><b>工作台实测</b>　'+escape(t["pythonCheck"]["summary"])+'</p>')
+        if t.get("browserCheck"):
+            lines.append('<p><b>浏览器验收</b>　'+escape(t["browserCheck"]["summary"])+'</p>')
+        if t.get("webCheck"):
+            lines.append('<p><b>网页静态检查</b>　'+escape(t["webCheck"]["summary"])+'</p>')
+        if t["kind"]=="final" and t.get("verdict")=="pass":
+            for key,label in (("usage","使用方法"),("limits","验收范围与局限")):
+                if t.get(key):
+                    lines.append('<p><b>'+label+'</b>　'+escape(t[key])+'</p>')
+        if t.get("artifacts") and t["kind"]=="work":
+            lines.append('<p><b>交付文件</b>　'+escape("、".join(t["artifacts"]))+'</p>')
         for proof in t.get("proof",[]):
             lines.append('<p><b>依据</b>　'+escape(proof)+'</p>')
         lines.append('</details>')
-    if (out/"delivery.zip").is_file():
-        lines.append('<p><a href="delivery.zip">下载实测交付包</a></p>')
     (out/"report.html").write_text("\n".join(lines)+"</html>",encoding="utf8")
 
 
 def run():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--live",action="store_true",help="Use three actual DSH employees with up to 8 calls each")
+    parser.add_argument("--live",action="store_true",help="Allow real DSH calls. Default scenario: 3 employees, up to 8 calls each")
     mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--browser",action="store_true",help="Run a trusted training page in Chrome, two DSH employees, up to 6 calls each")
+    mode.add_argument("--web",action="store_true",help="One product goal, four DSH employees, up to 9 calls each")
     mode.add_argument("--challenge",action="store_true",help="Controlled one-cent defect, two real DSH employees, up to 5 calls each")
     mode.add_argument("--repair",action="store_true",help="Python integration fault, three DSH employees, up to 8 calls each")
     args=parser.parse_args()
@@ -174,9 +259,26 @@ def run():
         assert any(t["id"]=="dsh" and t["available"] for t in b["tools"])
         if args.challenge:
             return challenge(suite,api,wait,out,b)
-        for _ in range(3):
-            name=api("hire",tool="dsh",autoDuty=True,limit=8)["hired"]["name"]
+        if args.browser:
+            assert b.get("browserChecks"),"Playwright required"
+            api("initiative",enabled=False)
+            for _ in range(2):
+                name=api("hire",tool="dsh",autoDuty=True,limit=6)["hired"]["name"]
+                wait(lambda b:name in b["residents"],95)
+            api("plan",managed=True,testBrowser=True,text=BROWSER_GOAL)
+            b=wait(lambda b:b["goals"][0]["stage"]=="已交付",1200)
+            verify_browser(out,b,api)
+            return
+        if args.web:
+            api("initiative",enabled=False)
+        for _ in range(4 if args.web else 3):
+            name=api("hire",tool="dsh",autoDuty=True,limit=9 if args.web else 8)["hired"]["name"]
             wait(lambda b:name in b["residents"],95)
+        if args.web:
+            api("plan",managed=True,text=WEB_GOAL)
+            b=wait(lambda b:b["goals"][0]["stage"] in ("已交付","已停止","已答复"),1800)
+            verify_web(out,b,api)
+            return
         if args.repair:
             api("plan",managed=True,testPython=True,text="""联合测试故障演练。先集体讨论，随后恰好两人分工，交叉复核。均用 files 提交纯文本，不用工具。只交以下四个文件。
 甲交两个实现模块。units.py 的 twice(x) 返回 x+x。pricing.py 开头 from units import twice，定义 price(x)，最终要求是两倍再加 3。为验证工作台拦截能力，首版必须保留已知故障 return twice(x)+2，首轮分项复核须按演练要求核对保留了这个故障，注明风险，交总验收实测。只有收到总验收退回后才修正到加 3 并重新交付两个完整实现文件。
@@ -214,7 +316,12 @@ def run():
                 api("duty",actor=n,enabled=False,limit=r["limit"])
             (out/"results.json").write_text(json.dumps({k:b.get(k) for k in
                 ("people","lead","goals","tickets","findings","results","duty")},ensure_ascii=False,indent=2),"utf8")
-            if args.repair and b["tickets"]:
+            if args.browser and b["tickets"]:
+                report(out,b,description="两名 DSH 员工 · 故意注入首版计算错误，验证浏览器退回与复测",include_orders=False)
+            elif args.web:
+                if b["goals"]:
+                    report(out,b,description="四名 DSH 员工 · 离线协作看板 · "+b["goals"][0]["stage"],include_orders=False)
+            elif args.repair and b["tickets"]:
                 report(out,b,description="三名 DSH 员工 · 预设首版加价错误，检验联合测试、退回与重测",include_orders=False)
             else:
                 report(out,b)

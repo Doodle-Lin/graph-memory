@@ -3376,6 +3376,58 @@ def goal_checks():
                     ({f"m{i}.py":impl for i in range(9)},"最多 12")]:
                 outcome=staff.python_check.check([dict(files={**modules,**patch})])
                 check(not outcome["ok"] and want in outcome["summary"],"联合测试：拒绝 "+want)
+        # Deterministic scheduler checks. Real Chrome and DSH run separately with --live --browser.
+        from unittest.mock import patch
+        browser=staff.browser_check
+        steps=[dict(click="go"),dict(expect="label",text="14")]
+        with patch.object(browser,"SUPPORTED",True), patch.object(browser,"poll") as run:
+            def browser_plan():
+                staff.manager(b,"plan",dict(text="浏览器演练",managed=True,goalFlow=True,testBrowser=True))
+                return b["tickets"][-1]
+            def dispatch():
+                reply(assignments={"Maker":dict(job,deliverable="files")},browserSteps=steps)
+                submit(b["tickets"][-1],{"index.html":"<p>v1</p>"})
+                return b["tickets"][-1]
+            root=browser_plan()
+            check(raises(lambda:reply(assignments={"Maker":job}),"browserSteps") and root["status"]=="pending",
+                  "浏览器：未定义步骤不能派工")
+            check(raises(lambda:browser.validate([dict(click="a[href]"),steps[-1]]),"元素 id") and
+                  raises(lambda:browser.validate([dict(eval="x")]),"元素 id") and
+                  raises(lambda:browser.validate(steps*7),"12") and
+                  raises(lambda:browser.validate(steps[1:]),"至少一次") and
+                  raises(lambda:browser.validate(steps[:1]),"expect"),"浏览器：拒绝脚本、任意选择器、超限和缺少断言")
+            first=dispatch()
+            run.return_value=None
+            tick()
+            check(first["status"]=="waiting" and first["browserSteps"]==steps and
+                  staff.goal_flow.cards(b)[0]["stage"]=="总验收","浏览器：异步验收时主 AI 尚不能接单")
+            run.return_value=dict(ok=False,summary="预期 14，实际 21")
+            tick()
+            revision=b["tickets"][-1]
+            check(first.get("webAuto") and revision.get("revisionOf")==first["parts"][0]
+                  and "实际 21" in revision["feedback"] and revision["status"]=="pending",
+                  "浏览器：失败后只生成一张返工单，不重复总验收")
+            submit(revision,{"index.html":"<p>v2</p>"})
+            final=b["tickets"][-1]
+            run.return_value=dict(ok=False,unavailable=True,summary="启动失败")
+            tick()
+            check(final["status"]=="blocked" and not final.get("webAuto"),"浏览器：环境故障不消耗返工次数")
+            staff.manager(b,"retry",dict(id=final["id"]))
+            run.return_value=dict(ok=True,summary="两种宽度通过")
+            tick()
+            check(final["status"]=="pending" and run.call_args.args[2]==steps,"浏览器：重试仍用最初断言")
+            reply(verdict="pass",proof=["已核对"],usage="打开网页",limits="仅预设步骤")
+            check([x["ok"] for x in final["browserHistory"]]==[False,True],"浏览器：交付保留两轮验收结果")
+            browser_plan()
+            first=dispatch()
+            run.return_value=dict(ok=False,summary="错误")
+            tick()
+            submit(b["tickets"][-1],{"index.html":"<p>v2</p>"})
+            final=b["tickets"][-1]
+            tick()
+            check(final["status"]=="blocked" and final["webAuto"] and b["tickets"][-1]==final,
+                  "浏览器：第二轮仍失败时停止自动重试")
+            staff.manager(b,"cancel",dict(id=final["id"]))
         uid=plan()
         reply(assignments={"Maker":job})
         work=b["tickets"][-1]
@@ -3466,7 +3518,23 @@ def goal_checks():
               and revision['actor']=='Maker' and revision['reviewer']=='Peer' and 'app.js' in revision['feedback']
               and 'wrong.js' in joiner.employee_context(room,b,revision)['files']['index.html'],
               '网页：两人分项通过后仅退回错误入口，附原件和实际文件名，保留交叉复核')
-        submit(revision,{'index.html':'<script src="app.js"></script>'})
+        ctx=joiner.employee_context(room,b,revision)
+        edit=dict(file="index.html",old="wrong.js",new="app.js")
+        delta=dict(changes=[edit])
+        fixed=joiner.expand_patch(ctx,delta)["files"]
+        check(fixed=={'index.html':'<script src="app.js"></script>'} and "wrong.js" in ctx["files"]["index.html"],
+              "返工：仅在副本上替换，保留上次交付")
+        multi=dict(ctx,files={**ctx["files"],"note.txt":"AAA"})
+        check(joiner.expand_patch(multi,delta)["files"]=={**fixed,"note.txt":"AAA"}
+              and joiner.expand_patch(ctx,dict(files=fixed))["files"]==fixed,
+              "返工：保留未改文件，兼容完整提交")
+        check(raises(lambda:joiner.expand_patch(multi,dict(changes=[edit,dict(file="note.txt",old="AA",new="B")])),
+                     "唯一匹配") and multi["files"]=={**ctx["files"],"note.txt":"AAA"}
+              and raises(lambda:joiner.expand_patch(ctx,dict(changes=[dict(edit,file="../app.js")])),"原有文件")
+              and raises(lambda:joiner.expand_patch(ctx,dict(delta,files=fixed)),"同时提交")
+              and raises(lambda:joiner.expand_patch(dict(ctx,current=page),delta),"仅文件返工"),
+              "返工：拒绝歧义、越界、混合提交和首次交付替换，整批失败无残留")
+        submit(revision,fixed)
         final=b['tickets'][-1]
         check(final['webCheck']['ok'] and final['parts']==[revision['id'],script['id']],
               '网页：修订后复核并重新检查，复用未变分项')
