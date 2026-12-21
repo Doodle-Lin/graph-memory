@@ -18,7 +18,7 @@ def test(root):
         path=sys.executable,argv=[sys.executable,"-B",str(stub)])])
     team=root/"copy with spaces"/"team"
     shutil.copytree(suite["TEAM"],team,ignore=shutil.ignore_patterns("__pycache__"))
-    front=suite["Front"](root/"data",team)
+    front=suite["Front"](root/"data",team,team_only=True)
     def call(action,**params):
         return front.call("/staff/"+action,dict(project_id="personal",**params))
     def until(condition,description):
@@ -57,7 +57,7 @@ def test(root):
         b=until(lambda b:b["duty"][name]["state"]=="今日额度已用完" and name not in b["residents"],"budget stops")
         assert [t["status"] for t in b["tickets"]]==["done","done","pending"]
         front.stop()
-        front=suite["Front"](root/"data",team)
+        front=suite["Front"](root/"data",team,team_only=True)
         b=call("state")
         assert b["duty"][name]["used"]==2 and len(b["people"])==1
         print("PASS server restart preserves budget and identity",flush=True)

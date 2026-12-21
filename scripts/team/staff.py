@@ -1,13 +1,17 @@
 """Persistent project employees. Each turn consumes one addressed ticket."""
+from collections import deque
+
 import evidence
 import goal_flow
 import python_check
+import web_check
 import office
 import copy
 import json
 import os
 import re
 import shutil
+import shlex
 import sys
 import time
 import uuid
@@ -18,6 +22,7 @@ from roundtable import require, clean, clock, child
 
 OWNER = "项目发起人"
 LIMIT = 3
+REVIEW_WAIT_SECONDS = 10
 # 离职/移出相关文案集中定义，事件与待办 reason 引用同一份，避免漂移。
 DEFAULT_REASON = "成员已离职"
 LEAD_LEFT = "原验收人离职"
@@ -116,7 +121,7 @@ def detect_tools():
                            argv=list(spec["argv"]), hint=spec["hint"],
                            path=str(path), available=available,
                            reason=reason,
-                           command=" ".join(arg or '""' for arg in spec["argv"])))
+                           command=shlex.join(spec["argv"]) if os.name != "nt" else " ".join(arg or '""' for arg in spec["argv"])))
     return result
 
 
@@ -159,7 +164,8 @@ def create(project, root):
 
 
 def public(b):
-    return {k:v for k,v in b.items() if k not in ("root","receipts","logged","_filed","_watch","_duty")}
+    # 本机的目录绑定、外部进展和额度等私有字段不进入员工房间。
+    return {k:v for k,v in b.items() if not k.startswith("_") and k not in ("root","receipts","logged")}
 
 
 def results(b):
@@ -187,7 +193,7 @@ def enqueue(b, actor, kind, text, *, task="", group="", attempt=1, parent=""):
                              status="pending", at=clock(), updated=clock()))
     source=next((t for t in b["tickets"] if t["id"]==parent),None)
     if source:
-        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries","verifyOf","repairOf","testPython"):
+        for key in ("managed","materials","goal","inspectable","proactive","sourceWork","handoff","goalFlow","recoveries","verifyOf","repairOf","testPython","projectKey"):
             if key in source:
                 b["tickets"][-1][key]=source[key]
     return uid
@@ -351,7 +357,7 @@ def offboard(b, actor, reason="", by_owner=True):
                     work.update(status="decision",reason=LEAD_LEFT_WORK,updated=clock())
     # 其余 pending 待办（含无接手人时主 AI 名下的全部）一律停止，历史保留。
     for t in b["tickets"]:
-        if t["actor"]==actor and t["status"] in ("pending","blocked"):
+        if t["actor"]==actor and t["status"] in ("pending","blocked","waiting"):
             t.update(status="stopped",reason=reason,updated=clock())
     # 被停的 pending 意见若让整组意见收敛，给主 AI 补一条汇总；
     # 没有主 AI 时先不生成，等新成员入职接任主 AI 时再补。
@@ -367,6 +373,8 @@ def offboard(b, actor, reason="", by_owner=True):
         pass
     b.get("probes",{}).pop(actor,None)
     b.get("capabilities",{}).pop(actor,None)
+    b.get("projectTurns",{}).pop(actor,None)
+    b.get("projectNext",{}).pop(actor,None)
     b.get("_duty",{}).pop(actor,None)
     office.retire(room(b),b,actor)
     del b["people"][actor]
@@ -391,14 +399,20 @@ def transfer(b,t,target,reason,automatic=False):
     # 旧看板的工单可能没有 criteria 键：转交不能因此崩溃，空标准照样随行。
     new=ticket(b,uid)
     new.update(handoff=t["actor"],criteria=list(t.get("criteria",[])))
-    for key in ("deliverable","requires","assignedBy","goal","feedback","revisionOf"):
+    for key in ("deliverable","requires","assignedBy","goal","feedback","revisionOf","needs","upstreamIds"):
         if key in t:
             new[key]=copy.deepcopy(t[key])
+    if t["status"]=="waiting":
+        new["status"]="waiting"
     # 复核人随单转交；若新作者恰好是原复核人，则清空让主 AI 复核，避免自验。
     reviewer=t.get("reviewer","")
     new["reviewer"]=reviewer if reviewer and reviewer!=target else ""
     t.update(status="stopped",reason=reason[:200]+" · 已转交 "+target,updated=clock())
     event(b,OWNER,("自动转交" if automatic else "人工转交")+" · "+t["actor"]+" → "+target,uid)
+
+
+def archived_project(b,t):
+    return b.get("_projects",{}).get(t.get("projectKey"),{}).get("archived",False)
 
 
 def manager(b, action, msg):
@@ -420,9 +434,26 @@ def manager(b, action, msg):
                 t["updated"]=clock()
         b["lead"]=actor
         event(b,OWNER,"指定主 AI · "+actor)
+    elif action=="preferNext":
+        require(b.get("project_id")=="personal" and b.get("_projects"),"请先在独立工作台添加项目")
+        require(isinstance(actor,str) and actor in b["people"],"员工不存在")
+        load=workload(b)[actor]
+        uid=msg.get("id")
+        # 只改这个成员的下一轮。接单、转交、移动项目或另一个窗口调整后不能照旧操作。
+        require(load["queue"] and msg.get("first")==load["queue"][0] and msg.get("current")==load["current"]
+                and msg.get("previous")==load["preferred"],"队列已变化，请重新选择")
+        if uid=="":
+            require(load["preferred"],"没有待取消的优先项")
+            prior=b["projectNext"].pop(actor)
+            event(b,OWNER,"恢复轮转 · "+actor,prior)
+        else:
+            require(uid in load["canPrefer"],"只能优先其他项目排在最前的待接单项")
+            require(msg.get("key")==ticket(b,uid).get("projectKey",""),"目标归属已变化，请重新选择")
+            b.setdefault("projectNext",{})[actor]=uid
+            event(b,OWNER,"下一项优先 · "+actor,uid)
     elif action=="transfer":
         t=ticket(b,msg.get("id"))
-        require(not b["paused"] and t["kind"]=="work" and t["status"] in ("pending","blocked"),
+        require(not b["paused"] and t["kind"]=="work" and t["status"] in ("pending","blocked","waiting"),
                 "只能转交未完成的执行工单")
         loads=workload(b)
         # 受阻单不在任何人手里，永远可转；排队单保持原校验，不许抢正在办的事。
@@ -432,10 +463,13 @@ def manager(b, action, msg):
                 and loads.get(actor,{}).get("state")=="idle","请选择空闲的非主 AI 员工")
         if t.get("goalFlow"):
             require(can_take_work(b,t,actor),"接手人或复核人能力不足，请检查能力声明")
+            if t.get("upstreamIds"):
+                goal_flow.upstream(room(b),b,t)
         transfer(b,t,actor,"发起人调整分工")
     elif action=="adoptGoal":
         rows=goal_flow.groups(b).get(msg.get("id"))
         require(rows and rows[0].get("managed") and not rows[0].get("goalFlow"),"目标已接管或不支持")
+        require(not archived_project(b,rows[0]),"项目已归档，请先恢复")
         require(goal_flow.inspect(rows)["stage"] not in ("已答复","已停止","部分停止"),"该目标已结束")
         for row in rows:
             row["goalFlow"]=True
@@ -483,6 +517,27 @@ def manager(b, action, msg):
     elif action=="retry":
         t=ticket(b,msg["id"])
         require(t["status"]=="blocked" and t["actor"] in b["people"],"请先确认员工仍在团队")
+        if t.get("needs"):
+            goal_flow.upstream(room(b),b,t)
+        if t.get("webAuto"):
+            require(not b["paused"],"团队已暂停，请先恢复团队")
+            target=t["webCheck"].get("target")
+            require(target and msg.get("webTarget")==target,"请确认要再修一次的分项")
+            require(t["actor"]==b["lead"],"请先指定主 AI")
+            revise_part(b,t,target,"发起人要求再次整改 · "+t["webCheck"]["summary"])
+            t.pop("reason",None)
+            event(b,OWNER,"手动退回网页分项 · "+ticket(b,target)["actor"],t["id"])
+            return
+        if "clarification" in msg:
+            require(t["kind"]=="plan" and t.get("managed") and not t.get("parent")
+                    and not t.get("assignments") and not any(x.get("parent")==t["id"] for x in b["tickets"]),
+                    "只能补充尚未派工的受阻目标")
+            extra="\n\n发起人补充（有冲突时以本次为准）："+clean(msg["clarification"])
+            goal=clean(t["text"]+extra)
+            t.setdefault("pastBlocks",[]).append(dict(at=t["updated"],reason=t.get("reason","")))
+            t.update(text=goal,goal=goal)
+            if t.get("changeRequest"):
+                t["changeRequest"]+=extra
         t.update(status="pending",updated=clock(),timeout=False,reason="",retry=t.get("retry",0)+1)
         event(b,OWNER,"重试 · "+t["text"][:100],t["id"])
     elif action=="resolve":
@@ -491,6 +546,7 @@ def manager(b, action, msg):
         decision=clean(msg.get("text"))
         if msg["accept"] is True and t.get("kind")=="work":
             # 人工采纳同样归档正式成果；空结果也写清单，不因缺文件/缺文字报错。
+            goal_flow.upstream(room(b),b,t)
             office.release(room(b),t)
         t["status"]="accepted" if msg["accept"] is True else "stopped"
         t["decision"]=decision
@@ -498,11 +554,13 @@ def manager(b, action, msg):
         event(b,OWNER,("人工采纳 · " if t["status"]=="accepted" else "终止 · ")+t["decision"][:200])
     elif action=="cancel":
         t=ticket(b,msg["id"])
-        require(t["status"] in ("pending","blocked"),"此待办已处理")
+        require(t["status"] in ("pending","blocked","waiting"),"此待办已处理")
         for other in b["tickets"]:
-            if other["group"]==t["group"] and other["status"] in ("pending","blocked"):
+            if other["group"]==t["group"] and other["status"] in ("pending","blocked","waiting"):
                 other["status"]="stopped"
                 other["updated"]=clock()
+                if other["kind"]=="review" and other.get("goalFlow"):
+                    ticket(b,other["parent"]).update(status="stopped",reason="复核已终止",updated=clock())
         group=t["group"]
         if any(x["kind"]=="opinion" and x["group"]==group for x in b["tickets"]):
             maybe_summary(b,group)
@@ -517,9 +575,24 @@ def manager(b, action, msg):
             require(not b["paused"],"团队已暂停，恢复后才能召集讨论")
             discuss(b,text,task)
         elif action=="plan":
+            require("basedOn" not in msg or msg.get("managed") is True,"继续修改需重新分工和验收")
+            project=msg.get("projectKey","")
+            if "basedOn" in msg:
+                original=ticket(b,msg["basedOn"]).get("projectKey","")
+                require("projectKey" not in msg or project==original,"修改版必须归属原项目")
+                project=original
+            require(isinstance(project,str) and (not project or (b["project_id"]=="personal" and
+                    project in b.get("_projects",{}) and not b["_projects"][project].get("archived"))),
+                    "项目不存在或已归档，请重新选择")
             if msg.get("managed") is True:
                 require(len(b["people"])>=2,"请先邀请一位执行员工，由主 AI 独立验收")
+                require(msg.get("testPython") is not True or python_check.SUPPORTED, python_check.UNSUPPORTED)
                 files=msg.get("inputs",{})
+                revision={}
+                if "basedOn" in msg:
+                    require(not b["paused"],"团队已暂停，请先恢复团队")
+                    evidence.validate_inputs(files)
+                    text,files,revision=goal_flow.revision_plan(room(b),b,msg,text,files)
                 key=evidence.validate_inputs(files)
                 if files:
                     folder=child(room(b),"inputs")
@@ -528,9 +601,11 @@ def manager(b, action, msg):
                 uid=enqueue(b,b["lead"],"plan",text,task=task)
                 ticket(b,uid).update(managed=True,goalFlow=msg.get("goalFlow") is True,
                                      testPython=msg.get("testPython") is True,goal=text,materials=key if files else "",sources=list(files),
-                                     inspectable=b.get("proactiveEnabled",True))
+                                     inspectable=b.get("proactiveEnabled",True),**revision)
             else:
-                enqueue(b,b["lead"],"plan",text,task=task)
+                uid=enqueue(b,b["lead"],"plan",text,task=task)
+            if project:
+                ticket(b,uid)["projectKey"]=project
         elif action=="mention":
             mention(b,text)
         else:
@@ -539,7 +614,7 @@ def manager(b, action, msg):
 
 
 def mention(b,text):
-    names=set(re.findall(r"@([\w-]+)",text))
+    names=set(re.findall(r"(?<![a-zA-Z0-9._%+-])@([\w-]+)",text))
     require(names and names.issubset(b["people"]), "请用 @员工名 加空格指定已加入的员工")
     for name in names:
         enqueue(b,name,"mention",text)
@@ -609,6 +684,19 @@ def employee(b,msg):
     require(not b["paused"] and name in b["people"],"团队暂停或尚未加入")
     t=ticket(b,msg.get("id"))
     require(t["status"]=="pending" and t["actor"]==name,"待办已处理或不属于你")
+    answer(b,msg,name,t,text)
+    # 只有业务回执成功才消耗一次项目轮次。排在前面的项目保留下轮位置，
+    # 新项目插在已等候项目之后、刚办完的项目之前。重启后继续轮转。
+    if b.get("_projects"):
+        key=t.get("projectKey","")
+        if b.get("projectNext",{}).get(name)==t["id"]:
+            del b["projectNext"][name]
+        # 待接单的临时优先项不能改写常规轮次，否则在办回执后再撤销也无法恢复顺序。
+        waiting=dict.fromkeys(x.get("projectKey","") for x in pending_for(b,name,regular=True))
+        b.setdefault("projectTurns",{})[name]=[key]+[k for k in waiting if k!=key]
+
+
+def answer(b,msg,name,t,text):
     kind=t["kind"]
     if msg.get("action")=="blocked":
         if (msg.get("runnerFailure") is True and kind=="work"
@@ -617,7 +705,7 @@ def employee(b,msg):
             if fallback:
                 transfer(b,t,fallback,text,automatic=True)
                 return
-        t.update(status="blocked",timeout=False,reason=text[:300],updated=clock())
+        t.update(status="blocked",timeout=False,reason=text[:1200 if kind=="plan" else 300],updated=clock())
         event(b,name,"受阻 · "+text[:180],t["id"])
         return
     if kind=="final":
@@ -705,10 +793,15 @@ def employee(b,msg):
                         f"或把资料附进 inputs 后改派{tail}")
             norm[who]=dict(job=clean(job if isinstance(job,str) else job["job"]),criteria=criteria,
                            deliverable=deliverable,requires=requires,reviewer=reviewer)
+            if isinstance(job,dict) and job.get("pinned") is True:
+                norm[who]["pinned"]=True
+            if isinstance(job,dict) and "dependsOn" in job:
+                norm[who]["dependsOn"]=job["dependsOn"]
+        staged=goal_flow.validate_dependencies(t,norm)
         if kind=="plan" and t.get("managed") and len(norm)>=2:
-            # 多人受控目标不能一句话直接拆活：先讨论（opinion→summary），再在汇总里派工。
-            require(False,"受控目标多人分工前请先讨论：把 discuss 设为 true 让全员先给意见，"
-                          "再由 summary 派工；或只派一人")
+            require(t.get("goalFlow") and (staged or msg.get("parallel") is True) and
+                    all(a["deliverable"]=="files" and a["criteria"] for a in norm.values()),
+                    "请先讨论（discuss=true）再由 summary 派工；goalFlow 文件任务可用 parallel=true 或 dependsOn、files 和逐项标准直接分工")
         if t.get("managed"):
             require(norm and all(a["criteria"] for a in norm.values()),"请为每位执行人列出验收标准")
         structured=all(a["criteria"] for a in norm.values())
@@ -719,7 +812,8 @@ def employee(b,msg):
             for index,who in enumerate(workers):
                 if not norm[who]["reviewer"]:
                     need=review_need(norm[who]["deliverable"])
-                    preferred=[x for x in workers if x!=who and x!=name]
+                    # A → B → C → A，避免每个人的成果都排在第一位员工名下。
+                    preferred=workers[index+1:]+workers[:index]
                     if need:
                         preferred=[x for x in preferred
                                    if all((capabilities_of(b,x) or {}).get(c) for c in need)]
@@ -755,6 +849,7 @@ def employee(b,msg):
         assignments=norm
     if kind=="work" and t.get("managed"):
         evidence.inputs(room(b),t)
+        goal_flow.upstream(room(b),b,t)
         reports=office.submit(room(b),b,t)
         require(reports,"请先交付文件，无法完成时报告 blocked")
         if t.get("repairOf"):
@@ -782,6 +877,7 @@ def employee(b,msg):
             work=ticket(b,t["parent"])
             if t.get("managed"):
                 evidence.inputs(room(b),work)
+                goal_flow.upstream(room(b),b,work)
                 evidence.verified(room(b),work)
                 require(all(r["ok"] for r in work["artifacts"].values()),"格式检查失败，请退回修改")
                 proof=msg.get("proof")
@@ -820,20 +916,29 @@ def employee(b,msg):
         discuss(b,"再议 · "+text,t.get("task",""),parent=t["id"])
     elif kind in ("plan","summary"):
         goal=(t.get("goal") or t.get("text") or "").strip()
+        assigned={}
         for who,a in assignments.items():
             uid=enqueue(b,who,"work",a["job"],task=t["task"],parent=t["id"])
             w=ticket(b,uid)
+            assigned[who]=w
             w["criteria"]=a["criteria"]
             w["deliverable"]=a["deliverable"]
             w["requires"]=list(a["requires"])
             w["assignedBy"]=name
             w["goal"]=goal
             w["reviewer"]=a["reviewer"]
+            if a.get("pinned"):
+                w["pinned"]=True
+            elif (t.get("managed") and t.get("goalFlow") and len(assignments)>1 and a["deliverable"]=="files"
+                  and isinstance(raw[who],dict) and not raw[who].get("reviewer")):
+                # 仅本轮自动轮转的复核可分流。旧单、指定人、转交、返修不继承此标志。
+                w["autoReviewer"]=True
         if assignments:
+            for who,a in assignments.items():
+                if a.get("dependsOn"):
+                    assigned[who].update(status="waiting",needs=[assigned[n]["group"] for n in a["dependsOn"]])
             # 分工落在 plan/summary 上，界面无需回溯父单即可展示谁做什么、交付什么、谁复核。
-            t["assignments"]={who:dict(job=a["job"],criteria=list(a["criteria"]),
-                                       deliverable=a["deliverable"],requires=list(a["requires"]),
-                                       reviewer=a["reviewer"]) for who,a in assignments.items()}
+            t["assignments"]=copy.deepcopy(assignments)
     elif kind=="opinion":
         # 意见全部回复或有人离职被停止后即可收敛；重复调用不会重复生成汇总。
         maybe_summary(b,t["group"])
@@ -871,6 +976,8 @@ def employee(b,msg):
                 rv=ticket(b,rid)
                 rv["criteria"]=list(t.get("criteria",[]))
                 rv["author"]=t["actor"]
+                if t.get("autoReviewer") and not t.get("retry") and reviewer!=b["lead"]:
+                    rv["autoReviewer"]=True
                 rv["reviewer"]=reviewer
                 rv["artifacts"]=copy.deepcopy(t.get("artifacts",{}))
                 rv["delivery"]=t.get("reply","")
@@ -905,7 +1012,7 @@ def employee(b,msg):
                 again=ticket(b,uid)
                 again["criteria"]=list(work.get("criteria",[]))
                 # 返工沿用原分工与复核人：同一人按同一标准复验，避免换人后口径漂移。
-                for key in ("deliverable","requires","assignedBy","goal","reviewer"):
+                for key in ("deliverable","requires","assignedBy","goal","reviewer","needs","upstreamIds","pinned"):
                     if key in work:
                         again[key]=copy.deepcopy(work[key])
     # Only owner messages create mention tickets. Replies never trigger other replies.
@@ -925,6 +1032,41 @@ def standby(b,t):
                  and can_take_work(b,t,n)),None)
 
 
+def revise_part(b,t,uid,text):
+    require(uid in t["parts"],"请用 target 指定要修订的分项编号")
+    works=goal_flow.latest(goal_flow.groups(b)[t["parent"]])
+    require(t["parts"]==[w["id"] for w in works],"验收对象已变化")
+    # Reopen the full downstream chain atomically. A new input invalidates even
+    # a previously accepted integration, but never unrelated components.
+    affected={}
+    for work in goal_flow.ordered(works):
+        if work["id"]!=uid and not any(key in affected for key in work.get("needs",[])):
+            continue
+        require(work["actor"] in b["people"] and work["actor"]!=b["lead"],"原作者无法接单，请升级处理")
+        require(work["attempt"]<LIMIT,"分项已达交付上限，请升级处理")
+        affected[work["group"]]=work
+    t.update(status="done",verdict="change",target=uid,reply=text,updated=clock())
+    for work in affected.values():
+        new=enqueue(b,work["actor"],"work",work["text"],task=work["task"],parent=t["id"],
+                    group=work["group"],attempt=work["attempt"]+1)
+        w=ticket(b,new)
+        for key in ("criteria","requires","deliverable","reviewer","assignedBy","needs","pinned"):
+            if key in work:
+                w[key]=copy.deepcopy(work[key])
+        w["revisionOf"]=work["id"]
+        if work["id"]!=uid:
+            w.update(status="waiting",feedback="前置成果已更新，请用 upstream 中的最新文件重新核对并交齐本分项。原整改原因："+text)
+            continue
+        if w.get("needs"):
+            w["upstreamIds"]=list(work["upstreamIds"])
+        w["feedback"]=text
+        if t.get("pythonCheck"):
+            w["feedback"]+="\n工作台联合测试 · "+t["pythonCheck"]["summary"]
+        web=t.get("webCheck",{})
+        if web.get("available"):
+            w["feedback"]+="\n当前交付文件："+web["available"]+"。保留原功能，修正引用或补齐本分项缺件，重新交齐本分项。"
+
+
 def finish_goal(b,t,msg,text):
     require(t["actor"]==b["lead"],"仅主 AI 可以总验收")
     rows=goal_flow.groups(b)[t["parent"]]
@@ -932,12 +1074,23 @@ def finish_goal(b,t,msg,text):
     require(verdict in ("pass","change","escalate"),"总验收需返回 pass、change 或 escalate")
     if verdict=="pass":
         evidence.inputs(room(b),t)
-        goal_flow.components(room(b),b,t)
+        parts=goal_flow.components(room(b),b,t)
+        # Pending finals created before the update must also pass the same check.
+        web=t.get("webCheck")
+        if not web and not rows[0].get("testPython"):
+            web=web_check.check(parts)
+        if web:
+            require(web["ok"] is not False,"网页静态检查未通过，请退回修订："+web["summary"])
         proof=msg.get("proof")
         require(isinstance(proof,list) and len(proof)==len(t["parts"])
                 and all(isinstance(v,str) and 0<len(v.strip())<=1000 for v in proof),"请按 parts 顺序逐项提供 proof")
         report=dict(actor=t["actor"],reply=text,proof=proof,usage=clean(msg.get("usage")),
                     limits=clean(msg.get("limits")),parts=t["parts"])
+        if web:
+            report["webCheck"]=web
+            report["webHistory"]=[dict(attempt=r["attempt"],ok=r["webCheck"]["ok"],summary=r["webCheck"]["summary"])
+                                  for r in rows if r["kind"]=="final" and r["id"]!=t["id"] and r.get("webCheck")]
+            report["webHistory"].append(dict(attempt=t["attempt"],ok=web["ok"],summary=web["summary"]))
         if rows[0].get("testPython"):
             check=t.get("pythonCheck",{})
             require(check.get("ok") is True,"Python 联合测试没有通过，请退回修订或升级处理")
@@ -949,25 +1102,68 @@ def finish_goal(b,t,msg,text):
         archive=child(goal_flow.folder(room(b),t["parent"]),office.PACKAGE_ZIP)
         t.update(report,status="done",verdict="pass",updated=clock(),zipHash=evidence.digest(archive.read_bytes()))
     elif verdict=="change" and t["attempt"]<2:
-        uid=msg.get("target")
-        require(uid in t["parts"],"请用 target 指定要修订的分项编号")
-        work=ticket(b,uid)
-        require(work["actor"] in b["people"] and work["actor"]!=b["lead"],"原作者无法接单，请升级处理")
-        require(work["attempt"]<LIMIT,"分项已达交付上限，请升级处理")
-        t.update(status="done",verdict="change",target=uid,reply=text,updated=clock())
-        new=enqueue(b,work["actor"],"work",work["text"],task=work["task"],parent=t["id"],
-                    group=work["group"],attempt=work["attempt"]+1)
-        w=ticket(b,new)
-        for key in ("criteria","requires","deliverable","reviewer","assignedBy"):
-            if key in work:
-                w[key]=copy.deepcopy(work[key])
-        w["revisionOf"]=uid
-        w["feedback"]=text
-        if t.get("pythonCheck"):
-            w["feedback"]+="\n工作台联合测试 · "+t["pythonCheck"]["summary"]
+        revise_part(b,t,msg.get("target"),text)
     else:
         t.update(status="blocked",verdict="escalate",reason=text,updated=clock())
     event(b,t["actor"],"总验收 · "+text[:160],t["id"])
+
+
+def preflight_web(b,final):
+    try:
+        result=web_check.check(goal_flow.components(room(b),b,final))
+    except (ValueError,OSError) as exc:
+        final.update(status="blocked",reason="无法核对分项归档："+str(exc)[:180])
+        event(b,OWNER,final["reason"],final["id"])
+        return True
+    if not result:
+        return False
+    final["webCheck"]=result
+    text="网页静态检查 · "+result["summary"]
+    event(b,OWNER,text,final["id"])
+    if result["ok"] is not False:
+        return False
+    # One automatic revision only. Ambiguous ownership goes to the lead rather than a guessed author.
+    if final["attempt"]>=2:
+        final.update(status="blocked",webAuto=True,reason="整改后仍未通过，已停止自动返修。"+text)
+        return True
+    if result.get("target"):
+        work=ticket(b,result["target"])
+        if work["actor"] in b["people"] and work["actor"]!=b["lead"] and work["attempt"]<LIMIT:
+            try:
+                revise_part(b,final,work["id"],text)
+            except ValueError as exc:
+                final.update(status="blocked",reason="无法自动整改："+str(exc)+"。"+text)
+                return True
+            final["webAuto"]=True
+            event(b,OWNER,"网页检查已自动退回给 "+work["actor"],final["id"])
+            return True
+    return False
+
+
+def advance_stages(b,rows):
+    works=goal_flow.latest(rows)
+    if not any(w["status"]=="waiting" for w in works):
+        return False
+    changed=False
+    for w in goal_flow.ordered(works):
+        if w["status"]!="waiting":
+            continue
+        parts=goal_flow.sources(works,w)
+        if any(p["status"]=="stopped" for p in parts):
+            w.update(status="stopped",reason="前置分项已终止，未派发",updated=clock())
+        elif all(p["status"]=="accepted" for p in parts):
+            w["upstreamIds"]=[p["id"] for p in parts]
+            try:
+                goal_flow.read_parts(room(b),parts)
+            except (OSError,ValueError) as exc:
+                w.update(status="blocked",reason="前置成果无法核对，请恢复归档后重试："+str(exc)[:150],updated=clock())
+            else:
+                w.update(status="pending",updated=clock())
+                event(b,OWNER,"前置复核通过 · "+"、".join(p["actor"] for p in parts)+" → "+w["actor"],w["id"])
+        else:
+            continue
+        changed=True
+    return changed
 
 
 def advance_goals(b):
@@ -976,8 +1172,9 @@ def advance_goals(b):
     changed=False
     for rows in goal_flow.groups(b).values():
         plan=rows[0]
-        if not plan.get("goalFlow"):
+        if not plan.get("goalFlow") or archived_project(b,plan):
             continue
+        changed=advance_stages(b,rows) or changed
         card=goal_flow.inspect(rows)
         if card["stage"]=="分项通过":
             uid=enqueue(b,b["lead"],"final",plan["text"],parent=plan["id"],task=plan["task"],
@@ -990,8 +1187,11 @@ def advance_goals(b):
                 except (ValueError,OSError):
                     final["pythonCheck"]=dict(ok=False,summary="读取归档失败，需检查分项文件")
                 event(b,OWNER,"Python 联合测试 · "+final["pythonCheck"]["summary"],uid)
-            event(b,OWNER,"分项通过，提交主 AI 总验收",uid)
             changed=True
+            if (not plan.get("testPython") and any("index.html" in (w.get("artifacts") or {})
+                    for w in goal_flow.latest(rows)) and preflight_web(b,final)):
+                continue
+            event(b,OWNER,"分项通过，提交主 AI 总验收",uid)
     return changed
 
 
@@ -1143,7 +1343,7 @@ def schedule_repair(b,day):
     if loads.get(b["lead"],{}).get("state")!="idle":
         return False
     for scan in b["tickets"]:
-        if not scan.get("verifyId") or scan.get("repairId") or scan.get("archivedFinding"):
+        if not scan.get("verifyId") or scan.get("repairId") or scan.get("archivedFinding") or archived_project(b,scan):
             continue
         state,verified=verification_status(b,scan)
         if state!="已证实":
@@ -1188,7 +1388,7 @@ def schedule_verification(b,day):
     if loads.get(b["lead"],{}).get("state")!="idle":
         return False
     for scan in b["tickets"]:
-        if not scan.get("finding") or scan.get("verifyId") or scan.get("archivedFinding"):
+        if not scan.get("finding") or scan.get("verifyId") or scan.get("archivedFinding") or archived_project(b,scan):
             continue
         source=ticket(b,scan["sourceWork"])
         candidates=[n for n,x in loads.items() if x["state"]=="idle"
@@ -1222,7 +1422,7 @@ def inspect_idle(b):
         return False
     source=next((t for t in reversed(b["tickets"]) if t.get("inspectable")
                  and t["kind"]=="work" and t["status"]=="accepted" and t.get("release")
-                 and not t.get("proactive") and not t.get("inspectionId")
+                 and not t.get("proactive") and not t.get("inspectionId") and not archived_project(b,t)
                  and (not t.get("goalFlow") or any(f.get("verdict")=="pass" and t["id"] in f.get("parts",[])
                      for f in b["tickets"] if f["kind"]=="final"))),None)
     if not source:
@@ -1286,23 +1486,131 @@ def residents(b):
     return list(resident_beats(b))
 
 
+def pending_for(b,name,current="",*,regular=False):
+    """One FIFO per project; interleave projects, keeping the claimed item first."""
+    rows=[t for t in b["tickets"] if t["actor"]==name and t["status"]=="pending"]
+    if len(rows)<2:
+        return rows
+    groups={}
+    claimed=None
+    for t in rows:
+        if t["id"]==current:
+            claimed=t
+        else:
+            groups.setdefault(t.get("projectKey",""),deque()).append(t)
+    turns=b.get("projectTurns",{}).get(name,[])
+    order=[k for k in turns[1:] if k in groups]
+    order.extend(k for k in groups if k not in turns)
+    if turns and turns[0] in groups:
+        order.append(turns[0])
+    if claimed:
+        key=claimed.get("projectKey","")
+        if key in order:
+            order.remove(key)
+            order.append(key)
+    preferred=b.get("projectNext",{}).get(name)
+    if preferred and not regular:
+        # 只提升指定工单所在项目的一轮。永远不绕过同项目的前一项、前置依赖或在办工单。
+        order.sort(key=lambda k:groups[k][0]["id"]!=preferred)
+    buckets=deque(groups[k] for k in order)
+    result=[claimed] if claimed else []
+    while buckets:
+        queue=buckets.popleft()
+        result.append(queue.popleft())
+        if queue:
+            buckets.append(queue)
+    return result
+
+
 def workload(b):
     """One execution slot per employee. Pending does not imply started."""
     beats=resident_beats(b)
     result={}
     for name in b["people"]:
         beat=beats.get(name,{})
-        pending=[t["id"] for t in b["tickets"] if t["actor"]==name and t["status"]=="pending"]
         current=beat.get("current")
-        active=current if isinstance(current,str) and current in pending else ""
+        pending=pending_for(b,name,current)
+        active=current if pending and pending[0]["id"]==current else ""
         meeting=current=="roundtable"
-        queue=[uid for uid in pending if uid!=active]
+        waiting=pending[1:] if active else pending
+        queue=[t["id"] for t in waiting]
         state=("busy" if active or meeting else "paused" if b["paused"] else
                "offline" if not beat else "queued" if queue else
                "idle" if current=="" else "unknown")
         result[name]=dict(state=state,current=active,roundtable=meeting,queue=queue,
                           blocked=sum(t["actor"]==name and t["status"]=="blocked" for t in b["tickets"]))
+        if b.get("_projects"):
+            heads={}
+            for t in waiting:
+                heads.setdefault(t.get("projectKey",""),t["id"])
+            preferred=b.get("projectNext",{}).get(name)
+            result[name].update(preferred=preferred if queue and queue[0]==preferred else "",
+                                canPrefer=list(heads.values())[1:])
     return result
+
+
+def queued_review(t,now):
+    if not t.get("autoReviewer") or t.get("rerouted") or t.get("reviewShift"):
+        return False
+    # 刚交付时其他人可能也在收尾，留出一次心跳窗口，避免打乱正常轮转。
+    try:
+        return now-datetime.fromisoformat(t["updated"]).timestamp()>=REVIEW_WAIT_SECONDS
+    except (KeyError,TypeError,ValueError,OverflowError,OSError):
+        return False
+
+
+def rebalance(path,b):
+    """分流排队的首次文件执行和自动复核；不挪在办、专人、返修和人工安排。"""
+    if b["paused"] or len(b["people"])<3:
+        return False
+    now=time.time()
+    candidates=[t for t in b["tickets"] if t["status"]=="pending"
+                and (t["kind"]=="work" or (t["kind"]=="review" and t["actor"]!=b["lead"] and queued_review(t,now)))
+                and t.get("managed") and t.get("goalFlow") and t.get("deliverable")=="files"
+                and t.get("attempt")==1 and not any(t.get(k) for k in
+                ("pinned","handoff","retry","recoveries","proactive","repairOf","verifyOf","feedback","revisionOf"))]
+    if not candidates:
+        return False
+    loads=workload(b)
+    # 尚未收到忙碌心跳时，队首可能已经被领取，绝不挪走。
+    waiting={uid for load in loads.values() if load["state"] in ("busy","queued")
+             for uid in (load["queue"] if load["state"]=="busy" else load["queue"][1:])}
+    idle=[n for n,load in loads.items() if load["state"]=="idle" and n!=b["lead"]]
+    if not idle or not waiting:
+        return False
+    if b.get("_projects"):
+        rank={uid:i for load in loads.values() for i,uid in enumerate(load["queue"])}
+        candidates.sort(key=lambda t:rank.get(t["id"],len(rank)))
+    if b.get("_duty"):
+        import duty
+        budgets=duty.summary(path,b)
+        idle=[n for n in idle if n not in budgets or
+              (budgets[n]["enabled"] and budgets[n]["used"]<budgets[n]["limit"])]
+    changed=False
+    for t in candidates:
+        if not idle:
+            break
+        if t["id"] not in waiting:
+            continue
+        if t["kind"]=="review":
+            work=ticket(b,t["parent"])
+            target=next((n for n in idle if n!=work["actor"] and n!=t.get("author") and
+                         all((capabilities_of(b,n) or {}).get(c) for c in review_need(t["deliverable"]))),None)
+            if not target:
+                continue
+            previous=t["actor"]
+            t.update(actor=target,reviewer=target,reviewShift=previous,updated=clock())
+            work["reviewer"]=target
+            event(b,OWNER,"自动转交复核 · "+previous+" → "+target,t["id"])
+        else:
+            options=[n for n in idle if can_take_work(b,t,n)]
+            if not options:
+                continue
+            target=min(options,key=lambda n:n==t.get("reviewer"))
+            transfer(b,t,target,"原执行人忙碌，排队任务由空闲成员接手",automatic=True)
+        idle.remove(target)
+        changed=True
+    return changed
 
 
 def schedule_inspection(b,source,peers,day):
@@ -1364,6 +1672,14 @@ def sync(path,b,api):
     changed=check_residents(b) or changed
     changed=recover_timeouts(b) or changed
     changed=advance_goals(b) or changed
+    changed=rebalance(path,b) or changed
+    if b.get("projectNext"):
+        # 停止、转交或更换主 AI 时，优先权不转移给其他工单或其他人。
+        pending={(t["actor"],t["id"]) for t in b["tickets"] if t["status"]=="pending"}
+        for name,uid in list(b["projectNext"].items()):
+            if (name,uid) not in pending:
+                del b["projectNext"][name]
+                changed=True
     scheduled=inspect_idle(b)
     if office.prepare(base,b) or scheduled or changed:
         rt.write(path,b)

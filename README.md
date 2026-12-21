@@ -2,7 +2,26 @@
 
 **任务中心**以文件夹管理项目。在项目中设定目标，邀请不同工具里的 AI 共同提案、互评和修订，在报告中回顾进展。
 
-想让多个 AI 一起工作，双击 `start-task-center.cmd` → 从文件夹导入 → 协作 → 发起协作。将同一条邀请指令发给每个能读写项目文件的会话。项目页的「AI 员工」可以组一支跨任务的常驻团队：页面自动检测本机工具，一键启动常驻值守（不是子 agent）；主 AI 拆解派工、验收交付，你只做最终裁决。详见[项目协作](docs/TEAM.md)。
+## 在 Mac 上管理项目和团队
+
+安装 Python 3.10 或更新版本，双击仓库根目录的 **`start-team.command`**。也可以在仓库根目录运行 `python3 -B scripts/team/server.py --team-only`。无需构建 Rust 或安装 .NET。保留终端窗口，按 Control + C 停止工作台。
+
+**已有多个项目？** 打开「项目总览 → 新建项目」，只填名称即可，或选择已有项目目录。无需先组队。点「＋ 目标」交给同一支团队协作；「需跟进」集中看阻碍，「团队调度」看谁在做、下一项是什么。「进度汇总」可随时复制或下载最近 24 小时、7 天或 30 天的进展。
+
+在其他工具里开发时，绑定目录可自动看到文件增删改的数量。再点「接入 Agent → 复制给 Agent」，把说明发给在本机该目录工作的 Agent，即可读取本项目的进展、上报具体改动和下一步。不会自动读取代码或导入历史对话。详见[多项目与外部开发](docs/TEAM.md#多项目与外部开发)。
+
+**第一次试用团队？** 打开「我的团队」，不建项目也能直接开始：
+
+1. 选「核对费用」或写下自己的目标，点击「创建团队并邀请成员」。这一步不会发出草稿，也不调用模型。
+2. 如果已安装并登录本机命令行工具，选「快速组队」，确认工具和每日调用上限。没有可用工具时，把「复制员工邀请」得到的同一段话发给两个能读写本机文件的 AI 会话。只有一人时可以先 `@名字` 单独提问。
+3. 确认成员在线后点「发送目标」。遇到问题先看顶部的「等你处理」。交付后，在目标卡点「预览」查看明细，展开「核对验收依据」检查复核记录。费用示例的三笔合计应为 **901 元**。可直接复制交付摘要，或下载本目标交付包。
+4. 要改结果，点「继续修改」，只写变化，例如「增加币种列，保留三笔明细和合计」。勾选要沿用的文件，确认后重新分工和验收。原版保留，新版交付后可「对照上一版」。
+
+工作台运行在本机，但接入的 AI 工具可能将资料发给模型服务商并产生费用。请先用非敏感示例试用。独立入口的项目和进度汇总与 Windows 完整版的任务中心项目库分开，不含项目圆桌；macOS 暂不支持受限的 Python 联合测试。详见[独立团队说明](docs/TEAM.md#我的团队独立工作)。
+
+## Windows 完整版
+
+双击 `start-task-center.cmd` → 从文件夹导入 → 协作 → 发起协作。将同一条邀请指令发给每个能读写项目文件的会话。项目页的「AI 员工」可以组一支跨任务的常驻团队：页面自动检测本机工具，一键启动常驻值守（不是子 agent）；主 AI 拆解派工、验收交付，你只做最终裁决。详见[项目协作](docs/TEAM.md)。
 
 - 真相源是本地库（`%LOCALAPPDATA%\GraphMemory\workspace-v1\tasks-v2.db`），界面、CLI、MCP 用**同一个库**
 - 状态只有五个字段：`state` / `stage` / `next_step` / `blockers` / `done_criteria`，**不存百分比**
@@ -10,7 +29,7 @@
 
 现行规格：[界面规范](docs/design/TASK_CENTER_UI_SPEC.md) · [API v2](docs/design/TASK_CENTER_API_V2.md) · [宿主接入](docs/design/TASK_CENTER_HOSTS.md) · [设计缘起与现状对账](docs/design/TASK_CENTER_V0.md)
 
-## 第一次用（五分钟）
+## Windows 完整版首次启动
 
 ### 1. 起服务
 
@@ -82,6 +101,8 @@ graph-memory-cli task doctor
 python scripts/verify-task-mcp.py     # MCP 五个任务工具（真走 stdio）
 python scripts/verify-task-center.py  # 三期能力 + 新用户路径（接口层）
 python scripts/verify-team.py        # AI 员工全链路 + 协作最小链路（真起服务，假终端值守）
+python scripts/verify-team-only.py   # 独立工作台组队、交付、基于上一版修改与并行协作
+python scripts/verify-portfolio.py   # 跨项目轮转、进度汇总、目录变化和外部 Agent 双向同步
 python scripts/verify-team-ui.py     # AI 员工页：成果清单/空态、分工-讨论-复核、按钮审核（隔离服务 + 真浏览器）
 python scripts/simulate-team-e2e.py  # 手工端到端演练（约 2 分钟，不在 verify-all）：真实服务 + 模拟员工
 python scripts/verify-worktree.py    # 员工隔离 worktree 脚本（临时 git 仓库）

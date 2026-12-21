@@ -1,4 +1,5 @@
 """Coordinator-owned membership directories and append-only delivery snapshots."""
+import io
 import json
 import re
 import shutil
@@ -359,6 +360,23 @@ def _cell(text,limit=60):
     return s if len(s)<=limit else s[:limit]+"…"
 
 
+def site_package(blob):
+    """Export only the flat site from the already verified, immutable goal ZIP."""
+    prefix=PACKAGE_NAME+"/site/"
+    output=io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(blob)) as source, zipfile.ZipFile(output,"w") as target:
+        rt.require(prefix+"index.html" in source.namelist(),"这份交付包没有合并的网页，请下载完整交付包")
+        for item in source.infolist():
+            if not item.filename.startswith(prefix):
+                continue
+            name=item.filename[len(prefix):]
+            rt.require(name not in ("", ".", "..") and not re.search(r"[/\\:]",name),"网页文件名无效")
+            # Preserve the original timestamp so repeated downloads of a version agree.
+            info=zipfile.ZipInfo("site/"+name,item.date_time)
+            target.writestr(info,source.read(item),compress_type=zipfile.ZIP_DEFLATED)
+    return output.getvalue()
+
+
 def _package_readme(b,manifest):
     """人读的交付包说明：目标、团队、分工、讨论、验收成果、未完成项、局限。"""
     L=[]
@@ -384,6 +402,14 @@ def _package_readme(b,manifest):
                 status="通过" if entry["ok"] else "未通过"
                 L.append(f"- 第 {entry.get('attempt',1)} 轮 · {status} · {entry['summary']}")
             L.extend(["","已测试的所有 Python 文件放在 run/，请在该目录中使用。",""])
+        if final.get("webCheck"):
+            L.extend(["### 网页静态检查（未运行网页）", ""])
+            for entry in final["webHistory"]:
+                status={True:"通过",False:"未通过",None:"未检查"}[entry["ok"]]
+                L.append(f"- 第 {entry['attempt']} 轮 · {status} · {entry['summary']}")
+            L.append("")
+        if manifest.get("site"):
+            L.extend(["请检查代码，再使用 site/index.html。files/ 下是分项原件，可能缺少其他成员提供的脚本或样式。工作台未自动运行网页。", ""])
         for item in final["proof"]:
             L.append("- "+item)
     L.append("## 2. 团队")
@@ -392,7 +418,8 @@ def _package_readme(b,manifest):
     for name,role in (manifest["team"].get("people") or {}).items():
         caps=manifest["team"].get("capabilities",{}).get(name) or {}
         done=[k for k in ("read","run","write") if caps.get(k)]
-        L.append(f"- {name}：{_cell(role,80)}{(' ｜ 能力：'+('、'.join(done) if done else '未声明/仅对话')) if caps else ' ｜ 能力：未声明'}")
+        access="、".join(done) if done else ("无（仍可提交文件，由工作台保存）" if caps else "未声明")
+        L.append(f"- {name}：{_cell(role,80)} ｜ 本机项目权限：{access}")
     L.append("")
     L.append("## 3. 分工与交付形式")
     L.append("")
@@ -508,12 +535,13 @@ def assemble(room,b,by,note="",*,destination=None,final=None):
             if not isinstance(a,dict):
                 continue
             work=next((w for w in b.get("tickets",[]) if w.get("kind")=="work"
-                       and w.get("parent")==t["id"] and w.get("actor")==who),None)
-            assignments.append(dict(plan_id=t["id"],plan_kind=t.get("kind",""),actor=who,
+                       and w.get("assignmentParent",w.get("parent"))==t["id"] and w.get("assignedTo",w.get("actor"))==who),None)
+            assignments.append(dict(plan_id=t["id"],plan_kind=t.get("kind",""),actor=work["actor"] if work else who,
                                     job=str(a.get("job","")),deliverable=str(a.get("deliverable","")),
                                     requires=list(a.get("requires") or []),
                                     criteria=list(a.get("criteria") or []),
-                                    reviewer=str(a.get("reviewer","")),
+                                    reviewer=str((work or {}).get("reviewer") or a.get("reviewer","")),
+                                    upstream_ids=list((work or {}).get("upstreamIds",[])),
                                     work_id=work["id"] if work else "",
                                     work_status=str(work.get("status","")) if work else ""))
     discussions=[]
@@ -597,6 +625,13 @@ def assemble(room,b,by,note="",*,destination=None,final=None):
                 for name in final["pythonCheck"]["files"]:
                     src=next(f for f in pkg_files if f["name"]==name)
                     shutil.copyfile(tmp/src["path"],rt.child(run,name))
+            elif final and final.get("webCheck",{}).get("site"):
+                # The same verified snapshot used by the web check, not a second eligibility rule.
+                site=rt.child(tmp,"site")
+                site.mkdir()
+                for f in pkg_files:
+                    shutil.copyfile(tmp/f["path"],rt.child(site,f["name"]))
+                manifest["site"]="site/index.html"
         (tmp/"README.md").write_text(_package_readme(b,manifest),encoding="utf-8")
         (tmp/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
         if target.exists():

@@ -11,11 +11,15 @@ import staff
 
 
 def lock(path):
-    import msvcrt
     handle=path.open("a+b")
     try:
         handle.seek(0)
-        msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return handle
     except OSError:
         handle.close()
@@ -119,7 +123,7 @@ def ensure(path,b,n,rec):
     # Start outside the project, resolving tools from the server's trusted environment.
     with file.with_suffix(".log").open("ab") as output:
         subprocess.Popen(args,cwd=str(rt.HERE),stdin=subprocess.DEVNULL,stdout=output,stderr=output,
-                         creationflags=subprocess.CREATE_NO_WINDOW,close_fds=True,
+                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),close_fds=True,
                          env=staff.runner_environment(rec["tool"],path.parents[1]))
     staff.event(b,staff.OWNER,("启动自动值守 · " if len(starts)==1 else "恢复自动值守 · ")+n)
     return "等待启动或恢复"

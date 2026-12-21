@@ -33,6 +33,7 @@ def free_port() -> int:
 
 def find_chrome() -> str | None:
     for p in [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
@@ -45,7 +46,7 @@ def find_chrome() -> str | None:
 def find_service() -> Path | None:
     build = os.environ.get("GM_BUILD_DIR")
     base = Path(build) if build else ROOT / "src-tauri" / "target" / "debug"
-    exe = base / "graph-memory-service.exe"
+    exe = base / ("graph-memory-service.exe" if os.name=="nt" else "graph-memory-service")
     return exe if exe.is_file() else None
 
 

@@ -1,4 +1,5 @@
 /* ------------------------------------------------------------------ data */
+const teamOnly = document.body.classList.contains("team-only");
 let T0 = new Date("2026-11-26T10:10:00+08:00");
 const HOSTS = {
   "claude-code": { color:"#b4623a", label:"claude-code" },
@@ -165,7 +166,7 @@ let DOCTOR = null;
 const apiTimeoutMs = () => window.__apiTimeout || 12000;
 async function api(path, body) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), path==="/staff/repairTree"?900000:apiTimeoutMs());
+  const timer = setTimeout(() => ctrl.abort(), ["/staff/repairTree","/staff/pickProject"].includes(path)?900000:apiTimeoutMs());
   const init = { signal: ctrl.signal };
   if (body !== undefined) {
     init.method = "POST";
@@ -2353,6 +2354,7 @@ document.addEventListener("keydown", (e) => {
     if ($("#modal").classList.contains("on")) return closeModal();
     if (location.hash.startsWith("#/p/")) { location.hash = "#/"; return; }
   }
+  if (teamOnly) return;
   // 输入框里不抢键。target 可能是 document（合成事件/某些宿主），所以先确认有 matches。
   if (e.target && e.target.matches && e.target.matches("input,textarea,select")) return;
   if (e.key === "/") { e.preventDefault(); location.hash = "#/"; setTimeout(()=>{$("#q")&&$("#q").focus();},0); return; }
@@ -2390,7 +2392,7 @@ function applyUrlParams() {
   }
 }
 applyUrlParams();
-window.addEventListener("hashchange", () => { applyUrlParams(); render(); });
+if (!teamOnly) window.addEventListener("hashchange", () => { applyUrlParams(); render(); });
 
 /* 验证钩子：打开 `#/?selftest=1` 时，页面自己通过 /api/v2/log 写一条，用来证明
    "界面 → 接口 → 库" 这条链路真的通（不是只有读通）。只在原型里存在。 */
@@ -2416,6 +2418,16 @@ async function selfTest() {
 
 /* 启动：同源托管（http/https）时读真实数据，双击打开时退回演示数据。 */
 async function boot() {
+  if (teamOnly) {
+    // 独立团队只读自己的看板，不向任务库发请求，也不显示示例项目。
+    PROJECTS.length = NOTES.length = 0;
+    if (location.protocol === "file:") {
+      $("#teamConnection").textContent = "尚未启动";
+      $("#view").textContent = "请双击项目根目录的 start-team.command 启动工作台，不要直接打开此网页。";
+      return;
+    }
+    return window.mountStaff({id:"personal", tasks:[]}, $("#teamSlot"));
+  }
   let saved = "comfortable";
   try { saved = localStorage.getItem("tc.density") || "comfortable"; } catch (_) {}
   const startQp = new URLSearchParams((location.hash.split("?")[1] || ""));

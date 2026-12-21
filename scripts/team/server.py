@@ -7,9 +7,12 @@ import json
 import mimetypes
 import os
 import re
+import shlex
 import subprocess
+import sys
 import threading
 import time
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,11 +20,14 @@ from pathlib import Path
 import roundtable as rt
 import staff
 import duty
+import portfolio
+import project_watch
 import repair_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 lock = threading.RLock()
 errors = {}
+team_only = False
 # SSE：watch 每轮 sync 后把「项目状态指纹」记下来，订阅连接读到变化就立刻推一帧，
 # 页面从 3 秒轮询变成事件驱动；指纹没变不推，帧里只有 key，正文仍走 /staff/state。
 _sse_lock = threading.Lock()
@@ -36,7 +42,7 @@ def code_stamp():
     一刻的字节码。所以「复用还是替换」只能以代码是否相同为准，而不是
     进程是否活着：昨天就有一个旧实例把新加的员工入口挡了一下午。"""
     digest = hashlib.sha256()
-    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py", "duty.py", "python_check.py", "repair_tree.py"):
+    for name in ("server.py", "roundtable.py", "staff.py", "join.py", "memory_ctx.py", "worktree.py", "evidence.py", "office.py", "goal_flow.py", "duty.py", "python_check.py", "web_check.py", "web_modules.cjs", "repair_tree.py", "pick_directory.py", "portfolio.py", "project_watch.py", "project_update.py"):
         digest.update((rt.HERE / name).read_bytes())
     return digest.hexdigest()[:16]
 
@@ -78,6 +84,24 @@ def task_api(path, payload=None):
     return result
 
 
+def open_folder(folder):
+    if os.name == "nt":
+        os.startfile(folder)
+    else:
+        cmd = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.run([cmd, str(folder)], check=True, timeout=15)
+
+
+def pick_directory(repair=False):
+    # Tk (especially Cocoa) must run on the main thread, not an HTTP worker.
+    args = [sys.executable, "-B", str(rt.HERE/"pick_directory.py")]
+    if repair:
+        args.append("--repair")
+    proc = subprocess.run(args, capture_output=True)
+    rt.require(proc.returncode == 0, "无法打开目录选择窗口，请检查 Python 的 Tk 支持")
+    return json.loads(proc.stdout)
+
+
 def ensure_backend():
     try:
         status, info = backend("/api/service")
@@ -85,8 +109,10 @@ def ensure_backend():
             return
     except (OSError, ValueError, KeyError, http.client.HTTPException):
         pass
-    exe = ROOT/"src-tauri/target/debug/graph-memory-service.exe"
-    proc = subprocess.Popen([exe,"--data-dir",data,"--port","0"], creationflags=subprocess.CREATE_NO_WINDOW)
+    exe = ROOT/"src-tauri/target/debug"/("graph-memory-service.exe" if os.name == "nt" else "graph-memory-service")
+    if not exe.is_file():
+        raise SystemExit("未找到任务服务，请先构建 graph-memory-service，或使用 --team-only 启动独立团队。")
+    proc = subprocess.Popen([exe,"--data-dir",data,"--port","0"], creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     for _ in range(80):
         time.sleep(.2)
         try:
@@ -139,9 +165,45 @@ def sync(b):
             pass
 
 
+def scan_projects(retry_after):
+    path=cache/"employees-personal.json"
+    if not path.exists():
+        return
+    # 文件系统慢也不能卡住员工心跳。只在写入变化时短暂占用锁，并核对绑定代次。
+    projects=rt.read(path).get("_projects",{})
+    for key,p in project_watch.scheduled(projects,retry_after,time.monotonic()):
+        try:
+            result=project_watch.observe(cache,key,p["directory"],p["binding"])
+        except (OSError,ValueError):
+            result=dict(issue="读取目录记录失败，请检查工作台数据目录")
+        if "files" not in result and p.get("issue")==result["issue"]:
+            continue
+        with lock:
+            b=rt.read(path)
+            current=b.get("_projects",{}).get(key,{})
+            try:
+                changed=project_watch.apply(cache,current,p["binding"],result)
+            except (OSError,ValueError):
+                current["issue"]="无法保存目录记录，请检查工作台数据目录"
+                changed=True
+            if changed:
+                b["_portfolioVersion"]=uuid.uuid4().hex
+                rt.write(path,b)
+
+
+def watch_projects():
+    retry_after={}
+    while True:
+        try:
+            scan_projects(retry_after)
+        except Exception as exc:
+            print("项目目录同步异常：",exc,flush=True)
+        time.sleep(project_watch.INTERVAL)
+
+
 def watch():
     while True:
-        for path in cache.glob("employees-*.json"):
+        for path in cache.glob("employees-personal.json" if team_only else "employees-*.json"):
             with lock:
                 try:
                     staff.sync(path,rt.read(path),task_api)
@@ -149,10 +211,11 @@ def watch():
                     staff_board=rt.read(path)
                     duty.supervise(path,staff_board)
                     sse_publish("staff:"+staff_board["project_id"],dict(staff.public(staff_board),
-                                duty=duty.summary(path,staff_board),workload=staff.workload(staff_board)))
+                                duty=duty.summary(path,staff_board),workload=staff.workload(staff_board),
+                                portfolioVersion=staff_board.get("_portfolioVersion")))
                 except Exception as exc:
                     errors[path]=str(exc)
-        for path in cache.glob("project-*.json"):
+        for path in (() if team_only else cache.glob("project-*.json")):
             with lock:
                 try:
                     b = rt.read(path)
@@ -178,9 +241,9 @@ def sse_publish(key, state):
 
 
 def sse_handler(handler, key):
-    """一条 SSE 长连接：状态指纹变化推一帧；15 秒没变化发 keep-alive 注释行。
+    """一条 SSE 长连接：状态指纹变化推一帧；20 秒没变化发 ping 帧。
 
-    连接断开（浏览器关闭/网络抖动）时清理等待事件；页面侧断连超过 10 秒
+    连接断开（浏览器关闭/网络抖动）时清理等待事件；页面侧在断连时
     会自动回退到轮询，所以这里不需要重连逻辑。
     """
     handler.send_response(200)
@@ -221,13 +284,27 @@ def sse_handler(handler, key):
                     _sse_waiters.pop(key, None)
 
 
-def employees(action,body):
+def employees(action,body,prepared=None):
     pid=body["project_id"]
     path=state_file(pid).with_name("employees-"+pid+".json")
     b=rt.read(path) if path.exists() else None
     hired=None
     if pid=="personal":
         rt.require(not body.get("task"),"独立团队不能关联项目任务")
+    if action.startswith("project"):
+        rt.require(pid=="personal","请在独立团队中管理这些项目")
+        rt.require(b or action=="projectSave","请先在项目总览添加项目")
+        if action in ("projectStatus","projectUpdate"):
+            p=portfolio.locate(b,body)
+            created=False
+            if action=="projectUpdate" and portfolio.note(p,body,external=True):
+                b["_portfolioVersion"]=uuid.uuid4().hex
+                rt.write(path,b)
+                created=True
+            return dict(portfolio.status(b,p,staff.workload(b),duty.summary(path,b)),recorded=created)
+        if action=="projectReport":
+            return portfolio.report(b,staff.workload(b),body,duty.summary(path,b))
+        rt.require(action in portfolio.ACTIONS,"未知项目操作")
     if action=="folder":
         rt.require(b,"请先创建团队")
         base=staff.room(b)
@@ -251,23 +328,29 @@ def employees(action,body):
         else:
             # 正式成果根目录：按需创建，没有成果也返回空目录而不是报错。
             folder=staff.office.directory(base,"results")
-        os.startfile(folder)
+        open_folder(folder)
         return {"ok":True}
-    if action=="download":
+    if action=="revisionInfo":
+        rt.require(b,"请先创建团队")
+        root,choices,_=staff.goal_flow.revision_source(staff.room(b),b,body.get("id"))
+        return dict(goal=root["text"],task=root.get("task",""),files=choices)
+    if action in ("download","preview"):
         rt.require(b,"请先创建团队")
         t=staff.ticket(b,body.get("id"))
         rt.require(t["kind"]=="work" and t.get("artifacts"),"没有可下载的文件")
         files=staff.evidence.verified(staff.room(b),t)
         name=body.get("name")
         rt.require(isinstance(name,str) and name in files,"找不到交付文件")
+        if action=="preview":
+            return staff.evidence.preview(name,files[name],t["artifacts"][name])
         return dict(text=files[name])
-    if action=="goalPackage":
+    if action in ("goalPackage","sitePackage"):
         rt.require(b,"团队不存在")
         uid=body.get("id")
         rows=staff.goal_flow.groups(b).get(uid)
         rt.require(rows,"目标不存在")
         stage=staff.goal_flow.inspect(rows)["stage"]
-        if stage=="分项通过" and not rows[0].get("goalFlow"):
+        if action=="goalPackage" and stage=="分项通过" and not rows[0].get("goalFlow"):
             staff.goal_flow.assemble(staff.room(b),b,rows,staff.OWNER)
         else:
             rt.require(stage=="已交付","请先完成总验收")
@@ -275,7 +358,10 @@ def employees(action,body):
         blob=zpath.read_bytes()
         if stage=="已交付":
             rt.require(hashlib.sha256(blob).hexdigest()==next(x for x in reversed(rows) if x["kind"]=="final")["zipHash"],"交付包已被替换")
-        return dict(name="goal-"+uid[:10]+".zip",bytes=len(blob),b64=base64.b64encode(blob).decode("ascii"))
+        if action=="sitePackage":
+            blob=staff.office.site_package(blob)
+        prefix="网页成品-" if action=="sitePackage" else "goal-"
+        return dict(name=prefix+uid[:10]+".zip",bytes=len(blob),b64=base64.b64encode(blob).decode("ascii"))
     if action=="package":
         # 打包下载：交付包 zip 以 base64 返回（前端做 Blob 下载）；没有就先整理，不静默给空包。
         # 注意变量别叫 data：employees() 里其它分支用的是模块级 data（数据目录），
@@ -287,10 +373,16 @@ def employees(action,body):
         blob=zpath.read_bytes()
         return {"name":staff.office.PACKAGE_ZIP,"bytes":len(blob),
                 "b64":base64.b64encode(blob).decode("ascii")}
-    if action=="create" and not b and pid=="personal":
+    if action in ("create","projectSave") and not b and pid=="personal":
+        initial={}
+        if action=="projectSave":
+            portfolio.manage(cache,initial,action,body,prepared)
         root=rt.child(cache,"personal")
         root.mkdir(exist_ok=True)
         b=staff.create(pid,root)
+        b.update(initial)
+        # 空闲巡检会额外调用模型；新的独立团队需主动开启，不改已有团队的偏好。
+        b["proactiveEnabled"]=False
         rt.write(path,b)
         staff.sync(path,b,task_api)
     elif action=="create" and not b:
@@ -304,8 +396,22 @@ def employees(action,body):
         staff.sync(path,b,task_api)
     elif action not in ("state","create"):
         rt.require(b,"请先创建团队")
-        if action=="duty":
+        if action in portfolio.ACTIONS:
+            portfolio.manage(cache,b,action,body,prepared)
+        elif action=="duty":
             duty.configure(b,body)
+        elif action=="quickTeam":
+            rt.require(pid=="personal","仅独立团队支持快速组队")
+            rt.require(not b["paused"],"请先恢复团队")
+            # 在看板锁内核对用户确认的人数。全部登记成功后才统一写盘，
+            # 后台看护只会启动已保存的成员，重复请求不会多开值守。
+            count=body.get("count")
+            target=body.get("target",2)
+            rt.require(type(target) is int and 2<=target<=6 and type(count) is int
+                       and count>0 and count==target-len(b["people"]),
+                       "成员人数已变化，请刷新后重新确认")
+            for _ in range(count):
+                duty.enroll(b,body.get("tool"),body.get("limit"))
         elif action=="hire" and body.get("autoDuty") is True:
             rt.require(not b["paused"],"请先恢复团队")
             hired=duty.enroll(b,body.get("tool"),body.get("limit"))
@@ -374,8 +480,9 @@ def employees(action,body):
     # state 只带最近 200 条动态：board.json 仍保留全量审计，页面不为此每 3 秒
     # 拖一份无限增长的 JSON。讨论/工单仍在 tickets 里，最近动态足够 UI 用。
     view["events"]=list(view.get("events",[]))[-200:]
-    result=dict(view,pythonChecks=True,duty=duty.summary(path,b),findings=staff.findings(b),goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
-                runner=str(rt.HERE/"join.py"),presence=staff.activity(b),residents=staff.residents(b),
+    result=dict(view,pythonChecks=staff.python_check.SUPPORTED,duty=duty.summary(path,b),findings=staff.findings(b),goals=staff.goal_flow.cards(b),entry=str(staff.room(b)/"SKILL.md"),workload=staff.workload(b),
+                runner=str(rt.HERE/"join.py"),pythonPath=sys.executable if os.name!="nt" else "",
+                presence=staff.activity(b),residents=staff.residents(b),
                 tools=staff.detect_tools(),warning=errors.get(path,""),
                 # 正式成果清单恒存在：空结果返回 []，字段含义见 team 任务/EMPLOYEE.md。
                 results=staff.results(b),
@@ -383,6 +490,10 @@ def employees(action,body):
                 package=staff.package_state(b))
     if hired:
         result["hired"]=dict(name=hired["name"],label=hired["label"])
+    if pid=="personal":
+        result["portfolio"]=portfolio.overview(b,result["goals"],result["workload"],duties=result["duty"])
+        command=[sys.executable,"-I","-B",str(rt.HERE/"project_update.py"),"--data-dir",str(cache.parent)]
+        result["projectCommand"]=(subprocess.list2cmdline if os.name=="nt" else shlex.join)(command)
     return result
 
 
@@ -421,7 +532,7 @@ def collaboration(action, body):
             if b["phase"]=="ready":
                 target = rt.child(rt.child(target,"output"),str(b["round"]))
             rt.require(target.is_dir(), "目录不可用")
-            os.startfile(target)
+            open_folder(target)
         else:
             rt.require(b["phase"] not in rt.END, "本次协作已结束")
             if action == "note":
@@ -468,6 +579,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         body = None
         path = self.path.split("?")[0]
+        if team_only:
+            if path.startswith(("/api/", "/roundtable/")):
+                return self.send({"error":"独立团队模式未启动项目服务"}, 404)
+            if self.command == "GET" and path.startswith("/staff/") and self.path != path+"?project_id=personal":
+                return self.send({"error":"仅支持独立团队"}, 400)
         # SSE 订阅：GET 长连接，不走 POST/Origin 校验，也不占全局锁（只读内存事件）。
         if path == "/staff/events" and self.command == "GET":
             pid = re.fullmatch(r"[\w-]{1,100}",
@@ -509,6 +625,8 @@ class Handler(BaseHTTPRequestHandler):
             rt.require(0 < size <= 32_000_000, "请求长度无效")
             body = json.loads(self.rfile.read(size))
             rt.require(isinstance(body,dict), "需要 JSON 对象")
+            if team_only and body.get("project_id") != "personal":
+                return self.send({"error":"仅支持独立团队"}, 400)
         if re.fullmatch(r"/api/v2/[\w/-]+|/api/service",path):
             status, result = backend(path,body)
             if path == "/api/v2/projects" and body is None and status==200:
@@ -526,42 +644,36 @@ class Handler(BaseHTTPRequestHandler):
                 repair_tree.approved(board,body["id"])
             # User selects the repository locally. Neither a model reply nor
             # an HTTP argument may choose a test command or opt into execution.
-            import tkinter as tk
-            from tkinter import filedialog,messagebox
-            window=tk.Tk()
-            window.withdraw()
-            window.attributes("-topmost",True)
-            try:
-                repo=filedialog.askdirectory(parent=window,mustexist=True,title="选择可信的 Git 仓库根目录")
-                if not repo:
-                    return self.send(dict(cancelled=True))
-                test=messagebox.askyesnocancel("创建独立 Git 工作区",
-                    f"{repo}\n\n同时运行 Python unittest 测试？\n是：执行仓库代码，拥有本机用户权限，仅用于可信项目。\n否：只暂存并检查 Git 差异。\n取消：不创建工作区。\n\n不会提交、推送或合并。",
-                    default="no",parent=window)
-                if test is None:
-                    return self.send(dict(cancelled=True))
-            finally:
-                window.destroy()
+            repo, test = pick_directory(repair=True)
+            if not repo:
+                return self.send(dict(cancelled=True))
             return self.send(repair_tree.prepare(board,body["id"],repo,test))
         if body is not None and path == "/roundtable/pick":
-            import tkinter as tk
-            from tkinter.filedialog import askdirectory
-            window = tk.Tk()
-            window.withdraw()
-            window.attributes("-topmost", True)
-            try:
-                return self.send(askdirectory(parent=window, mustexist=True) or "")
-            finally:
-                window.destroy()
+            return self.send(pick_directory()[0])
         if body is not None and path.startswith("/staff/"):
+            action=path.removeprefix("/staff/")
+            rt.require("/" not in action,"未知团队操作")
+            if action=="pickProject":
+                rt.require(body["project_id"]=="personal","请在独立团队中选择目录")
+                return self.send(pick_directory()[0])
+            prepared=None
+            if action=="projectSave" and "directory" in body:
+                rt.require(body["project_id"]=="personal","请在独立团队中绑定目录")
+                prepared=project_watch.prepare(cache,body["directory"])
             with lock:
-                return self.send(employees(path.split("/")[-1],body))
+                result=employees(action,body,prepared)
+            return self.send(result)
         if body is not None and path.startswith("/roundtable/"):
             with lock:
                 return self.send(collaboration(path.split("/")[-1],body))
-        if path in ("/","/index.html","/app.css","/app.js","/roundtable.js","/staff.js"):
+        if path in ("/","/index.html","/app.css","/app.js","/roundtable.js","/staff.js","/portfolio.js","/portfolio.css"):
             name = path[1:] or "index.html"
+            if name == "index.html" and team_only:
+                name = "team.html"
             content = (ROOT/"web"/name).read_bytes()
+            if name == "team.html":
+                workspace = hashlib.sha256(str(cache).encode()).hexdigest()[:16]
+                content = content.replace(b"__WORKSPACE__", workspace.encode())
             if name=="index.html":
                 content = content.replace(b"<!-- project-roundtable -->",b'<script src="staff.js"></script><script src="roundtable.js"></script>')
             return self.send(content,200,"text/javascript" if name.endswith(".js") else mimetypes.guess_type(name)[0])
@@ -576,54 +688,73 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-if __name__=="__main__":
+def default_data_dir():
+    if sys.platform == "darwin":
+        base = Path.home()/"Library/Application Support"
+    elif os.name == "nt":
+        base = Path(os.environ["LOCALAPPDATA"])
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home()/".local/share")
+    return base/"GraphMemory/workspace-v1"
+
+
+def main():
+    global data, cache, address, team_only
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-dir",type=Path,required=True)
-    parser.add_argument("--port",type=int,default=8752)
-    parser.add_argument("--no-browser",action="store_true")
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--port", type=int, default=8752)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--team-only", action="store_true", help="只启动我的团队，不需要 Rust 任务服务")
     args = parser.parse_args()
-    data = args.data_dir.resolve()
+    team_only = args.team_only
+    data = (args.data_dir or default_data_dir()).expanduser().resolve()
     cache = data/"roundtable"
-    cache.mkdir(parents=True,exist_ok=True)
-    import msvcrt
-    guard = (cache/"server.lock").open("a+b")
-    guard.seek(0)
+    cache.mkdir(parents=True, exist_ok=True)
     stamp = code_stamp()
-    acquired = False
-    try:
-        msvcrt.locking(guard.fileno(),msvcrt.LK_NBLCK,1)
-        acquired = True
-    except OSError:
+    guard = duty.lock(cache/"server.lock")
+    if not guard:
         try:
             info = rt.read(cache/"ui.json")
         except (OSError, ValueError):
             info = {}
-        if info.get("code") == stamp:
-            url = info.get("url","")
-            rt.require(re.fullmatch(r"http://127\.0\.0\.1:\d+/",url),"本地地址无效")
+        if info.get("code") == stamp and info.get("team_only", False) == team_only:
+            url = info.get("url", "")
+            rt.require(re.fullmatch(r"http://127\.0\.0\.1:\d+/", url), "本地地址无效")
+            print(url, flush=True)
             if not args.no_browser:
                 webbrowser.open(url)
-            raise SystemExit(0)
-        # 记录在案的实例跑的是旧代码：替换它，而不是把用户送回旧界面。
+            return
+        if os.name != "nt" or team_only or info.get("team_only"):
+            raise SystemExit("此数据目录已由另一版本或模式的工作台使用，请先在原窗口按 Ctrl+C 停止。")
         retire_stale(info)
         for _ in range(60):
-            try:
-                msvcrt.locking(guard.fileno(),msvcrt.LK_NBLCK,1)
-                acquired = True
+            guard = duty.lock(cache/"server.lock")
+            if guard:
                 break
-            except OSError:
-                time.sleep(.5)
-    rt.require(acquired,"上一个界面进程没有退出，请在任务管理器结束 python 进程后重试")
-    ensure_backend()
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
-    except OSError:
-        server = ThreadingHTTPServer(("127.0.0.1",0),Handler)
-    address = "127.0.0.1:"+str(server.server_port)
-    url = "http://"+address+"/"
-    rt.write(cache/"ui.json",{"url":url,"pid":os.getpid(),"code":stamp})
-    print(url,flush=True)
-    threading.Thread(target=watch,daemon=True).start()
-    if not args.no_browser:
-        webbrowser.open(url)
-    server.serve_forever()
+            time.sleep(.5)
+        if not guard:
+            raise SystemExit("上一个界面进程没有退出，请先停止原工作台后重试")
+    with guard:
+        if not team_only:
+            ensure_backend()
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        except OSError:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        with server:
+            address = "127.0.0.1:"+str(server.server_port)
+            url = "http://"+address+"/"
+            rt.write(cache/"ui.json", dict(url=url, pid=os.getpid(), code=stamp, team_only=team_only))
+            print(url, flush=True)
+            threading.Thread(target=watch, daemon=True).start()
+            threading.Thread(target=watch_projects,daemon=True).start()
+            if not args.no_browser:
+                webbrowser.open(url)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print("工作台已停止。")
+
+
+if __name__ == "__main__":
+    main()

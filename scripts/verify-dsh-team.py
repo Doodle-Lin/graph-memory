@@ -195,6 +195,7 @@ def run():
                 assert {n.split("/")[-1] for n in z.namelist() if n.startswith("deliverables/run/") and not n.endswith("/")}=={"units.py","pricing.py","test_units.py","test_pricing.py"}
             print("PASS repair",[t["pythonCheck"] for t in finals])
             return
+        api("initiative",enabled=True)  # 本场景明确要验证交付后的巡检
         api("followups",enabled=True)
         api("plan",text=GOAL,inputs={"orders.csv":DATA},managed=True)
         b=wait(lambda b:b["goals"][0]["stage"]=="已交付",1200)

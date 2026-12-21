@@ -36,6 +36,23 @@ def inputs(room, ticket):
     return files
 
 
+def preview(name, text, report):
+    """Only structure a CSV that passed the same checks as the archived file."""
+    result = dict(text=text)
+    if not report.get("ok"):
+        result["warning"] = "文件格式检查未通过，仅显示原文：" + report.get("detail", "")
+    elif Path(name).suffix.lower() == ".csv":
+        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+        header = next(rows)
+        sample = []
+        count = 0
+        for count, row in enumerate(rows, 1):
+            if count <= 50:
+                sample.append(row[:16])
+        result["table"] = dict(header=header[:16], rows=sample, totalRows=count, totalColumns=len(header))
+    return result
+
+
 def check_file(name, text):
     require(text.strip(), "文件为空")
     ext = Path(name).suffix.lower()

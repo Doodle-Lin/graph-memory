@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作台 · Graph Memory</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="portfolio.css">
+</head>
+<body class="team-only" data-workspace="__WORKSPACE__">
+<header class="team-bar">
+  <div class="brand"><div class="mark"></div><b>Graph Memory</b></div>
+  <nav class="workspace-tabs" aria-label="切换工作台"><a id="projectsTab" href="#projects">项目总览</a><a id="teamTab" href="#team">我的团队</a></nav>
+  <span id="teamConnection" role="status">正在连接…</span>
+</header>
+<main class="wrap" id="view">
+  <section id="portfolio" hidden aria-labelledby="portfolioTitle">
+    <div class="pf-head"><div><h1 id="portfolioTitle">项目总览</h1><p id="pfStats"></p></div>
+      <div class="pf-actions"><button class="btn" id="pfReport">进度汇总</button><button class="btn primary" id="pfAdd">＋ 新建项目</button></div>
+    </div>
+    <div id="pfSchedule"></div>
+    <div class="pf-tools"><div id="pfFilters" aria-label="项目筛选"></div>
+      <div class="pf-find"><input type="search" id="pfSearch" placeholder="搜索项目或目标" aria-label="搜索项目或目标">
+        <button class="btn" id="pfCompact" aria-pressed="false">紧凑视图</button></div></div>
+    <div id="pfCards"></div>
+  </section>
+  <div id="teamSlot" hidden></div>
+</main>
+<div id="modal"><div class="dialog" id="dialog"></div></div>
+<div id="toast" role="status"></div>
+<script src="portfolio.js"></script>
+<script src="staff.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

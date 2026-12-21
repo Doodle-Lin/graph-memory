@@ -10,6 +10,11 @@ import sys
 import tempfile
 
 
+# Darwin aliases RLIMIT_AS to RLIMIT_RSS; it cannot enforce our address-space cap.
+SUPPORTED = sys.platform != "darwin"
+UNSUPPORTED = "macOS 暂不支持受限的 Python 联合测试，请关闭此选项"
+
+
 def bundle(parts):
     files={}
     for part in parts:
@@ -31,6 +36,8 @@ def bundle(parts):
 
 
 def check(parts):
+    if not SUPPORTED:
+        return dict(ok=False, summary=UNSUPPORTED)
     try:
         files=bundle(parts)
         with tempfile.TemporaryDirectory() as cwd:

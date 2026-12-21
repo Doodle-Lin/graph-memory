@@ -1,0 +1,155 @@
+/* 独立模式的项目总览与团队共用一套导航。 */
+.team-only .staff-page[hidden],.team-only .goal-main>[hidden],#portfolio [hidden],#portfolio[hidden]{display:none}
+.team-only .team-bar{padding-block:12px}
+.workspace-tabs{display:flex;align-items:center;gap:4px;margin-right:auto;margin-left:16px;padding:3px;background:var(--surface2);border-radius:10px}
+.workspace-tabs a{padding:7px 16px;font-size:13px;color:var(--ink2);border-radius:8px;white-space:nowrap}
+.workspace-tabs a[aria-current=page]{background:var(--surface);box-shadow:0 1px 4px #1f38341a;color:var(--accent);font-weight:650}
+.workspace-tabs a:hover,.pf-text:hover,.pf-goal-link:hover b,.pf-name button:hover,.pf-more:hover{color:var(--accent);text-decoration:underline}
+#portfolio{overflow-wrap:anywhere;padding-bottom:36px}
+#portfolio h1,#portfolio h2,#portfolio h3,#portfolio p,.pf-dialog p{margin:0}
+#portfolio h1{font-size:26px;font-weight:650;line-height:1.5;letter-spacing:-.02em}
+#portfolio h2{font-size:17px;font-weight:650;line-height:1.5;min-width:0}
+#portfolio h3{font-weight:600;font-size:14px}
+.pf-head,.pf-actions,.pf-tools,.pf-footer,.pf-progress,.pf-name>div,.pf-path,.pf-compose,.pf-intro,.pf-policy{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pf-head,.pf-tools,.pf-footer,.pf-policy{justify-content:space-between}
+.pf-head{margin:6px 0 20px;gap:12px}
+#pfStats{color:var(--ink3);font-size:13px;padding-top:5px}
+.pf-head .btn{padding:9px 16px}
+.pf-queue{background:var(--surface2);border-radius:10px;color:var(--ink2);font-size:13px;border:1px solid var(--line)}
+.pf-queue>summary{padding:12px 16px;cursor:pointer}
+.pf-queue>summary b{margin-inline:4px 16px;color:var(--ink);font-weight:600}
+.pf-queue>summary span{font-variant-numeric:tabular-nums}
+.pf-intro,.pf-policy,.pf-roster{padding:12px 16px}
+.pf-roster{background:var(--surface);border-block:1px solid var(--line);font-size:12.5px}
+.pf-roster>div{display:grid;grid-template-columns:minmax(120px,1fr) minmax(140px,1fr) minmax(0,4fr);gap:8px;padding:6px 0}
+.pf-roster>div+div{border-top:1px solid var(--line)}
+.pf-roster b{color:var(--ink)}
+.pf-lineup>summary{padding:6px 0;color:var(--accent);cursor:pointer;font-weight:500}
+.pf-queued{display:flex;gap:8px;align-items:center;padding-block:3px}
+.pf-queued span{flex:1;min-width:0}
+.pf-queued b{color:var(--accent)}
+.pf-queued .btn{flex:none;padding:5px 9px;font-size:12px;color:var(--accent)}
+.pf-lineup .pf-queued{border-top:1px solid var(--line);padding-block:6px}
+.pf-policy{font-size:12px}
+.pf-tools{margin:20px 0 12px;gap:12px}
+.pf-find{display:flex;gap:8px;align-items:stretch;min-width:0;max-width:100%}
+#pfCompact{flex:none;padding:7px 11px;font-size:13px}
+#pfCompact[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--accent2)}
+#pfFilters{display:flex;align-items:center;gap:3px;flex-wrap:wrap}
+#pfFilters button{border-radius:7px;padding:6px 11px;color:var(--ink2);font-size:13px}
+#pfFilters button:hover{background:var(--surface2)}
+#pfFilters button[aria-pressed=true]{color:var(--accent);font-weight:650;background:var(--accent2)}
+#pfFilters button span{margin-left:4px;font-variant-numeric:tabular-nums}
+#pfFilters [data-filter=risk]:not([aria-pressed=true]) span{color:var(--danger)}
+#pfSearch,.pf-dialog select,.pf-compose select{font:inherit;font-size:13px;background:var(--surface);color:var(--ink2);border:1px solid var(--line2);padding:7px 10px;border-radius:8px;min-width:0;max-width:100%}
+#pfSearch{width:210px}
+#pfCards{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+#pfCards.pf-compact{gap:6px}
+.pf-skim{display:grid;width:100%;padding:14px 18px;border-radius:inherit;align-items:center;gap:16px;
+  grid-template-columns:minmax(0,1fr) minmax(155px,.7fr) minmax(0,1.6fr) auto auto;
+  text-align:left;font-size:13px;color:var(--ink2);overflow-wrap:anywhere}
+.pf-skim:hover,.pf-skim:focus-visible{background:var(--surface2)}
+.pf-skim-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pf-skim-name b{font-size:15px;color:var(--ink);font-weight:600}
+.pf-skim .pf-dim{font-variant-numeric:tabular-nums}
+.pf-empty,.pf-card{border:1px solid var(--line);border-radius:12px;box-shadow:0 2px 4px #1b472c03;background:var(--surface)}
+.pf-empty{display:grid;justify-items:center;padding:48px 24px;gap:14px;margin-top:16px;text-align:center}
+.pf-empty p{max-width:480px;font-size:14px;color:var(--ink2)}
+.pf-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) minmax(0,1.25fr);gap:24px;padding:18px 20px 14px;font-size:13px;color:var(--ink2)}
+.pf-grid>div{min-width:0;display:flex;align-items:flex-start;flex-direction:column;gap:5px}
+.pf-grid .pf-name{gap:8px}
+.pf-name button,.pf-goal-link,.pf-more{padding:0;text-align:left;color:var(--ink);max-width:100%}
+.pf-name button{overflow-wrap:anywhere}
+.pf-state{color:var(--ink2);background:var(--surface2);font-weight:500;white-space:nowrap;border-radius:6px;font-size:12px;padding:3px 8px}
+.pf-state.live,.pf-state.passed{color:var(--accent);background:var(--accent2)}
+.pf-state.risk{color:var(--danger);background:var(--danger2)}
+.pf-progress{font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums;width:100%}
+.pf-track{height:5px;flex:0 1 76px;border-radius:5px;background:#e7eae8;overflow:hidden}
+.pf-track i{display:block;height:100%;background:var(--accent)}
+.pf-goal-link{display:grid;gap:4px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.pf-goal-link b{font-size:14px;font-weight:600}
+.pf-goal-link span,.pf-more,.pf-next,.pf-text{color:var(--accent);font-size:12.5px}
+.pf-text{padding:2px 6px;font-weight:500}
+.pf-goal-link:hover span{text-decoration:underline}
+.pf-limited{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.pf-latest .pf-limited{-webkit-line-clamp:3}
+.pf-warning,.pf-error{color:var(--danger)}
+.pf-dim,.pf-source,.pf-event span,.pf-compose span{font-size:12px;color:var(--ink3)}
+.pf-source{font-variant-numeric:tabular-nums}
+.pf-footer{padding:10px 20px;border-top:1px solid var(--line);gap:6px}
+.pf-footer .btn,.pf-item .btn{padding:5px 10px;font-size:12.5px;border-color:var(--line)}
+.pf-footer .btn:hover,.pf-item .btn:hover{border-color:var(--line2);background:var(--surface2)}
+.pf-footer .pf-accent,.pf-footer .pf-accent:hover{color:var(--accent);background:var(--accent2);font-weight:600;border-color:transparent}
+.pf-details{background:#fafbf9;border-radius:0 0 12px 12px;padding:16px 20px;border-top:1px solid var(--line);font-size:13px;color:var(--ink2)}
+.pf-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}
+.pf-item,.pf-event{padding:10px 0;border-bottom:1px solid var(--line)}
+.pf-event:last-child{border-bottom:0;padding-bottom:0}
+.pf-item{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:6px}
+.pf-item>div{min-width:0;display:grid;gap:4px}
+.pf-dir,.pf-signal{margin-bottom:14px}
+.pf-signal{padding:12px 14px;border-left:3px solid var(--line2);background:var(--surface)}
+.pf-signal .pf-text{padding:5px 0 0;margin-right:14px}
+.pf-compose{font-size:13px}
+.pf-compose select{max-width:min(260px,100%);flex:1 1 140px}
+.pf-compose span{flex:auto;text-align:right}
+.pf-context{font-size:12px;color:var(--ink3);margin:-4px 0 10px;overflow-wrap:anywhere}
+.pf-context button{padding-left:0;margin-left:6px}
+.pf-card,.pf-more{scroll-margin-top:10px}
+.pf-dialog{width:min(630px,94vw);max-height:90dvh}
+.pf-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.pf-dialog .staff-preview-head{flex:none}
+.pf-dialog .staff-preview-body{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;gap:12px;min-height:0;overflow:auto;overscroll-behavior:contain}
+.pf-dialog .staff-preview-body>.btn{justify-self:start;white-space:normal}
+.pf-dialog p{line-height:1.65}
+.pf-dialog pre{font-family:inherit;max-height:47dvh}
+.pf-form{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.pf-form .field label{font-size:13px;font-weight:600;color:var(--ink2)}
+.pf-form :is(input,select,textarea){min-width:0}
+.pf-form p{color:var(--ink3)}
+.pf-path input{flex:1 1 160px}
+.pf-submit{display:flex;justify-content:flex-end}
+#pfArchive{color:var(--danger);padding:0}
+@media(max-width:900px){
+  .pf-skim{grid-template-columns:minmax(0,1fr) minmax(155px,.7fr) auto auto;gap:6px 12px}
+  .pf-skim .pf-limited{grid-row:2;grid-column:1/-1}
+  .pf-grid{gap:16px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .pf-latest{grid-column:1/-1;border-top:1px dashed var(--line);padding-top:10px}
+  .pf-latest .pf-limited{-webkit-line-clamp:2}
+  .pf-policy .btn{flex-shrink:0}
+}
+@media(max-width:660px){
+  .team-only .team-bar{gap:8px;flex-wrap:wrap;padding-block:9px}
+  .workspace-tabs{margin:0;order:3;width:100%;justify-content:center}
+  .workspace-tabs a{flex:1;text-align:center;padding:6px}
+  #portfolio h1{font-size:21px}#portfolio h2{font-size:16px}
+  .pf-head{margin:0 0 12px;gap:8px}
+  .pf-head .pf-actions{width:100%}
+  .pf-head .btn{flex:auto;padding:8px}
+  #pfStats{padding:0;font-size:12px}
+  .pf-queue>summary,.pf-intro,.pf-roster,.pf-policy{padding:10px 12px}
+  .pf-queue>summary b{margin-right:8px}
+  .pf-queued .btn{padding-block:8px}
+  .pf-roster>div{grid-template-columns:1fr 1fr;gap:3px}
+  .pf-roster>div>div{grid-column:1/-1}
+  .pf-tools{margin:12px 0 10px;gap:8px}
+  .pf-find{width:100%}
+  #pfSearch{width:0;flex:auto;font-size:16px;padding:6px 10px}
+  #pfFilters button{font-size:12px;padding:6px 5px}
+  #pfFilters button span{margin-left:1px}
+  .pf-skim{padding:10px 12px;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 6px}
+  .pf-skim-name{grid-column:1/3}
+  .pf-skim>span:last-child{grid-column:3;grid-row:1}
+  .pf-skim>span:nth-child(4){grid-column:2/4;text-align:right}
+  .pf-skim .pf-limited{grid-row:3}
+  .pf-grid,.pf-columns{grid-template-columns:minmax(0,1fr);gap:10px}
+  .pf-grid,.pf-details{padding:12px}
+  .pf-grid .pf-name{gap:4px}
+  .pf-dim:empty{display:none}
+  .pf-footer{padding:8px 12px}
+  .pf-footer .btn{padding:7px 6px;flex:auto;font-size:12px}
+  .pf-footer .pf-actions{gap:5px;flex:auto}
+  .pf-more{padding:6px 0}
+  .pf-compose span{text-align:left}
+  .pf-dialog .field :is(input,textarea,select),.pf-compose select{font-size:16px}
+  .pf-form{gap:10px}
+}

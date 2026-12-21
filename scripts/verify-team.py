@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import socket
 import stat
 import subprocess
@@ -29,7 +30,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TEAM = REPO / "scripts" / "team"
-SERVICE = REPO / "src-tauri" / "target" / "debug" / "graph-memory-service.exe"
+SERVICE = REPO / "src-tauri" / "target" / "debug" / ("graph-memory-service.exe" if os.name=="nt" else "graph-memory-service")
 sys.path.insert(0, str(TEAM))
 import roundtable as rt  # noqa: E402
 import staff  # noqa: E402
@@ -71,7 +72,7 @@ def raises(fn, want):
 
 # ---------------------------------------------------------------- A 段：引擎直测
 def engine_checks():
-    root = Path(tempfile.mkdtemp(prefix="gm-team-engine-"))
+    root = Path(tempfile.mkdtemp(prefix="gm-team-engine-")).resolve()
     try:
         check(not joiner.restart_needed(), "自愈：值守先记下当前代码指纹，不误报重启")
         joiner.SELF_STAMP = "过时指纹"
@@ -1403,7 +1404,7 @@ def engine_results_checks(root):
           and by_name["report.md"]["size"] == len("报告正文".encode("utf8"))
           and by_name["notes/readme.txt"]["ok"] is True,
           "成果：results/<名称>.json 清单记录文件名、大小、sha256、作者、时间与验收人")
-    check([p.name for p in snapshot.iterdir()] == ["notes", "report.md"],
+    check(sorted(p.name for p in snapshot.iterdir()) == ["notes", "report.md"],
           "成果：清单落在快照目录之外，不污染交付文件清单")
     entry = next((e for e in staff.results(b) if e["id"] == work["id"]), None)
     check(entry is not None and entry["name"] == release and entry["release"] == release
@@ -1418,6 +1419,16 @@ def engine_results_checks(root):
           and all(f["bytes"] == f["size"] for f in entry["files"])
           and entry["files"][1]["sha256"] == digest,
           "成果：state.results 条目字段齐全并与磁盘清单一致（name/ticket/accepted_at/path/files.bytes）")
+    csv_text = 'item,amount\r\n"含逗号,和\n换行",001\r\n'
+    table = evidence.preview("data.CSV", csv_text, {"ok": True})["table"]
+    check(table["rows"] == [["含逗号,和\n换行", "001"]], "预览：保留 CSV 引号内逗号、换行和数字前导零")
+    wide = (",".join(str(n) for n in range(18)) + "\n") * 52
+    sample = evidence.preview("wide.csv", wide, {"ok": True})
+    table = sample["table"]
+    check((table["totalColumns"], table["totalRows"], len(table["header"]), len(table["rows"]), len(table["rows"][0]))
+          == (18, 51, 16, 50, 16) and sample["text"] == wide, "预览：大表格限制展示范围，保留完整原文及准确行列数")
+    invalid = evidence.preview("bad.csv", "a,b\n1", {"ok": False, "detail": "列数不符"})
+    check("table" not in invalid and "列数不符" in invalid["warning"], "预览：格式不符时提示并退回纯文本")
     check(evidence.verified(room, work)["report.md"] == "报告正文",
           "成果：归档后 evidence.verified 仍按清单核对原文件")
 
@@ -1506,6 +1517,7 @@ def engine_compat_checks(root):
                             ignore=shutil.ignore_patterns("__pycache__", "inbox"))
             source = "真实 12-17 看板副本"
         else:
+            dest.mkdir()
             staff.create("legacy", dest)
             legacy = dict(project_id="legacy", people={"oldlead": "旧主 AI", "oldauthor": "旧作者"},
                           lead="oldlead", events=[], paused=False,
@@ -2037,8 +2049,26 @@ def kill_joins(room, names):
 class Front:
     """Python 前门（server.py）+ Rust 任务服务的组合，负责 /staff/* 与 /roundtable/*。"""
 
-    def __init__(self, data_dir, team_dir=TEAM):
+    def __init__(self, data_dir, team_dir=TEAM, *, team_only=False):
         data_dir.mkdir(parents=True, exist_ok=True)
+        self.rust = None if team_only else self.start_backend(data_dir)
+        self.port = free_port()
+        args = [sys.executable, "-B", str(team_dir / "server.py"), "--data-dir", str(data_dir),
+                "--port", str(self.port), "--no-browser"]
+        if team_only:
+            args.append("--team-only")
+        self.proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.base = self.proc.stdout.readline().decode("utf-8", "replace").strip()
+        try:
+            if not self.base.startswith("http://127.0.0.1:"):
+                raise RuntimeError("Python 前门没起来：" + self.base)
+            self.call("/staff/state", {"project_id": "personal" if team_only else "none"})
+        except Exception:
+            self.stop()
+            raise
+
+    @staticmethod
+    def start_backend(data_dir):
         rust = subprocess.Popen([str(SERVICE), "--data-dir", str(data_dir), "--port", "0"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
@@ -2054,19 +2084,7 @@ class Front:
         else:
             rust.terminate()
             raise RuntimeError("Rust 服务没起来")
-        self.rust = rust
-        self.port = free_port()
-        self.proc = subprocess.Popen([sys.executable, str(team_dir / "server.py"), "--data-dir", str(data_dir),
-                                      "--port", str(self.port), "--no-browser"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.base = self.proc.stdout.readline().decode("utf-8", "replace").strip()
-        for _ in range(60):
-            try:
-                self.call("/staff/state", {"project_id": "none"})
-                return
-            except Exception:
-                time.sleep(0.5)
-        raise RuntimeError("Python 前门没起来：" + self.base)
+        return rust
 
     def call(self, path, body=None):
         data = json.dumps(body or {}, ensure_ascii=False).encode()
@@ -2081,8 +2099,9 @@ class Front:
 
     def stop(self):
         self.proc.terminate()
-        self.rust.terminate()
-        for p in (self.proc, self.rust):
+        if self.rust:
+            self.rust.terminate()
+        for p in filter(None, (self.proc, self.rust)):
             try:
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -2960,6 +2979,296 @@ def office_checks(repair=False):
                   "升级：只创建旧员工目录，不重复派工或伪造历史归档")
 
 
+def scheduling_checks():
+    import duty
+    import office
+    with tempfile.TemporaryDirectory() as tmp:
+        b=staff.create('personal',Path(tmp))
+        b['proactiveEnabled']=False
+        room=staff.room(b)
+        path=Path(tmp)/'state.json'
+        def tick():
+            rt.write(path,b)
+            staff.sync(path,b,None)
+        def reply(t,**kw):
+            staff.employee(b,dict(actor=t['actor'],id=t['id'],text='核对完成',**kw))
+        def plan(**extra):
+            staff.manager(b,'plan',dict(text='核对数据',managed=True,goalFlow=True,inputs={'数.txt':'23'}))
+            p=b['tickets'][-1]
+            reply(p,assignments={'Busy':dict(job='报告',criteria=['核对合计'],requires=['read'],deliverable='files',**extra)})
+            return b['tickets'][-1]
+        for n in ('Lead','Busy','NoRead','Disabled','Capped','Free','Offline'):
+            staff.employee(b,dict(action='join',actor=n,text='值守',capabilities=[] if n=='NoRead' else ['read']))
+            if n=='Offline':
+                continue
+            tick()
+            joiner.beat(room,n,token=n,claim=True)
+            tick()
+            joiner.beat(room,n,token=n,ack=b['probes'][n]['challenge'])
+        tick()
+        b['_duty']={n:dict(key=n,enabled=n!='Disabled',limit=1,state='值守中',starts=[]) for n in ('Capped','Disabled')}
+        rt.write(duty.ledger(path,b['_duty']['Capped']),dict(day=datetime.now().date().isoformat(),used=1))
+        active=plan()
+        tick()
+        check(active['status']=='pending' and staff.workload(b)['Busy']['state']=='queued', '分流：保留可能刚被领取的队首')
+        joiner.beat(room,'Busy',token='Busy',current=active['id'])
+        pinned=plan(pinned=True)
+        waiting=plan()
+        later=plan()
+        b['paused']=True
+        tick()
+        check(waiting['status']=='pending','分流：团队暂停不调度')
+        b['paused']=False
+        tick()
+        moved=b['tickets'][-1]
+        check(moved['actor']=='Free' and moved['parent']==waiting['id'] and waiting['status']=='stopped'
+              and moved['handoff']=='Busy' and moved['group']==waiting['group'] and moved['materials']==waiting['materials']
+              and moved['criteria']==waiting['criteria'] and moved['requires']==['read'],
+              '分流：跳过无能力、停用、额度用完和离线人选，原组与验收要求随行')
+        tick()
+        check(all(t['status']=='pending' for t in (active,pinned,later,moved)) and b['tickets'][-1]==moved
+              and raises(lambda:reply(waiting),'待办已处理'), '分流：不抢在办和专人，空闲者只接一单，旧编号拒收')
+        joiner.deliver(room,'draft',{'report.md':'23'},destination=office.job_path(room,b,moved))
+        reply(moved)
+        review=b['tickets'][-1]
+        reply(review,verdict='pass',proof=['合计 23'])
+        tick()
+        final=next(t for t in b['tickets'] if t['kind']=='final')
+        check(later['status']=='stopped' and b['tickets'][-1]['parent']==later['id'], '分流：空闲后继续接手下一项')
+        check(final.get('parts')==[moved['id']] and review['actor']=='Lead', '分流：仅新作者成果进入非作者复核及总验收')
+        reply(final,verdict='pass',usage='打开报告',limits='仅样本',proof=['23'])
+        package=staff.goal_flow.folder(room,final['parent'])/'deliverables'/'manifest.json'
+        entry=rt.read(package)['assignments'][0]
+        check(entry['actor']=='Free' and entry['work_id']==moved['id'], '分流：交付清单反映实际完成人')
+        reply(pinned,action='blocked')
+        check(raises(lambda:staff.manager(b,'retry',dict(id=pinned['id'],clarification='不应修改执行单')),'尚未派工')
+              and pinned['status']=='blocked', '补充：不能改写已派发工单')
+        staff.manager(b,'plan',dict(text='网页',managed=True,goalFlow=True))
+        p=b['tickets'][-1]
+        files=dict(job='页面',criteria=['完整'],deliverable='files')
+        check(raises(lambda:reply(p,assignments={'Free':files,'Busy':files}),'先讨论') and
+              raises(lambda:reply(p,parallel=True,assignments={'Free':files,'NoRead':dict(files,requires=['run'])}),'运行命令')
+              and p['status']=='pending','并行分工：必须声明独立，不绕过本机能力校验')
+        reply(p,action='blocked')
+        check(raises(lambda:staff.manager(b,'retry',dict(id=p['id'],clarification='x'*12000)),'12000')
+              and p['text']=='网页' and p['status']=='blocked','补充：超长要求不改变原目标')
+
+        # 文件交叉复核：刻意让轮转复核人正在做别的事，作者已空闲。
+        def queued_pair(**spec):
+            staff.manager(b,'plan',dict(text='交叉校对',managed=True,goalFlow=True))
+            reply(b['tickets'][-1],parallel=True,assignments={'NoRead':dict(files,**spec),'Busy':dict(files,pinned=True)})
+            w=b['tickets'][-2]
+            office.prepare(room,b)
+            joiner.deliver(room,'draft',{'note.txt':'23'},destination=office.job_path(room,b,w))
+            reply(w)
+            return w,b['tickets'][-1]
+        fixed,explicit=queued_pair(reviewer='Busy')
+        _,locked=queued_pair(pinned=True)
+        writer,review=queued_pair()
+        tick()
+        check(review['actor']=='Busy' and review.get('autoReviewer') and not explicit.get('autoReviewer')
+              and not locked.get('autoReviewer'), '复核分流：新单保留轮转，指定人和专人不参与')
+        old=(datetime.now().astimezone()-timedelta(seconds=20)).isoformat(timespec='seconds')
+        for t in (explicit,locked,review):
+            t['updated']=old
+        tick()
+        check(review['actor']=='Busy' and staff.workload(b)['NoRead']['state']=='idle',
+              '复核分流：只有作者空闲时不自验，也不交给停用、离线、额度耗尽者')
+        def add_peer(n):
+            staff.employee(b,dict(action='join',actor=n,text='复核员',capabilities=[]))
+            tick()
+            joiner.beat(room,n,token=n,claim=True)
+            tick()
+            joiner.beat(room,n,token=n,ack=b['probes'][n]['challenge'])
+        joiner.beat(room,'Busy',token='Busy',current=review['id'])
+        add_peer('Peer')
+        tick()
+        check(review['actor']=='Busy' and explicit['actor']=='Busy' and locked['actor']=='Busy',
+              '复核分流：在办、指定人和专人任务不被空闲成员抢走')
+        joiner.beat(room,'Busy',token='Busy',current=active['id'])
+        count=len(b['tickets'])
+        tick()
+        check(review.get('reviewShift')=='Busy' and review['actor']==review['reviewer']==writer['reviewer']=='Peer'
+              and len(b['tickets'])==count and review['parent']==writer['id'] and review['criteria']==writer['criteria']
+              and review['artifacts']==writer['artifacts'] and fixed['reviewer']=='Busy',
+              '复核分流：忙碌者的排队复核由空闲同事接手，工单数量、证据与标准不变')
+        check(raises(lambda:staff.employee(b,dict(actor='Busy',id=review['id'],text='过期',verdict='pass',proof=['23'])),
+                     '不属于你'), '复核分流：不再接受原复核人的过期回复')
+        review['updated']=old
+        peer_busy=staff.enqueue(b,'Peer','mention','答复')
+        joiner.beat(room,'Peer',token='Peer',current=peer_busy)
+        add_peer('Other')
+        tick()
+        check(review['actor']=='Peer' and explicit['actor']==locked['actor']=='Busy', '复核分流：同一复核不反复转手')
+        reply(review,verdict='pass',proof=['已核对'])
+        check(writer['status']=='accepted' and writer['reviewer']=='Peer', '复核分流：新复核人可按原标准完成验收')
+
+
+def web_checks():
+    from unittest.mock import patch
+    def inspect(html, **files):
+        return staff.web_check.check([dict(id='entry',files={'index.html':html}),dict(id='assets',files=files)])
+    check(staff.web_check.check([dict(id='one',files={'todo.md':'index.html'})]) is None,
+          '网页：非网页不受影响')
+    check(inspect('<img src="assets/logo.svg">',**{'assets/logo.svg':'<svg/>'})['ok'] is None,
+          '网页：非平铺项目明确标记未检查')
+    html='''<!--<script src="bad.js"></script>--><style>body{content:"url(x)"}</style>
+        <link href="./theme%20one.css?v=1#x" rel="stylesheet"><img src="data:image/png;base64,xxx">
+        <script src="https://example.invalid/lib.js"></script><template><img src="{{url}}"></template>'''
+    files={'theme one.css':'@import url(colors.css);/* url(missing) */',
+           'colors.css':'@import "theme one.css";body{background:url(logo.svg#shape)}', 'logo.svg':'<svg/>'}
+    out=inspect(html,**files)
+    check(out['ok'] and '外部' in out['summary'],'网页：转义文件名、参数、注释、内嵌资源、外部资源和循环 CSS 引用')
+    del files['logo.svg']
+    out=inspect(html,**files)
+    check(not out['ok'] and out['target']=='assets' and 'colors.css' in out['summary'] and 'logo.svg' in out['summary'],
+          '网页：定位间接引用的缺图，关联样式作者')
+    out=inspect('<script src="scripts/APP.js"></script>',**{'app.js':'ok'})
+    check(not out['ok'] and out['target']=='entry' and 'app.js' in out['summary'],'网页：目录或大小写不符给出正确文件名')
+    out=inspect('<base href="https://example.invalid/"><img src="remote.svg">')
+    check(out['ok'] is None and 'base' in out['summary'],'网页：自定义基地址不误判为本地缺件')
+    out=inspect('<link href="theme.css" rel="stylesheet"><img src="x.svg">',**{'theme.css':'body{background:url(x.svg)}'})
+    check(not out['ok'] and 'target' not in out,'网页：同一个缺件涉及多个分项不自动归责')
+    module='<script type="module" src="view.js"></script>'
+    app={'view.js':'import {paint} from "./draw.js"; paint();', 'draw.js':'export const render=1;'}
+    with patch.object(staff.web_check.shutil, 'which', return_value=None):
+        check('未完整检查' in inspect(module,**app)['summary'],'网页：没有 Node 仍检查 HTML、CSS，明确脚本未核对')
+    if not shutil.which('node'):
+        print('SKIP  未安装 Node，跳过脚本语法和模块链接验证')
+        return
+    out=inspect(module,**app)
+    check(not out['ok'] and out['target']=='assets' and 'paint' in out['summary'] and 'render' in out['summary'],
+          '网页：真实模块链接发现导出不匹配并提示可用名称')
+    del app['draw.js']
+    out=inspect(module,**app)
+    check(not out['ok'] and '找不到模块 ./draw.js' in out['summary'],'网页：模块引用缺失拦截')
+    app['draw.js']='export function paint(){}; throw Error("不应运行")'
+    out=inspect(module+'<script>throw Error("不应运行")</script><script type="application/json">{}</script>',**app)
+    check(out['ok'] and '模块导入导出' in out['summary'],'网页：只解析链接，不执行脚本、不误读数据标签')
+    out=inspect('<script src="a.js"></script>',**{'a.js':'const x = ;'})
+    check(not out['ok'] and out['target']=='assets' and '语法错误' in out['summary'],'网页：普通脚本语法错误定位到作者')
+
+
+def stage_checks():
+    """Multi-step jobs bind to approved files, not author names, titles or drafts."""
+    import copy
+    import office
+    with tempfile.TemporaryDirectory() as tmp:
+        b=staff.create("personal",Path(tmp))
+        room=staff.room(b)
+        for n in ("Lead","East","West","Sum","Note","Other"):
+            staff.employee(b,dict(actor=n,action="join",text="核对表格"))
+        def reply(t,**kw):
+            staff.employee(b,dict(actor=t["actor"],id=t["id"],text="见附件",**kw))
+        def job(*needs):
+            return dict(job="交付明细",deliverable="files",criteria=["逐行核对"],dependsOn=list(needs))
+        def plan():
+            staff.manager(b,"plan",dict(text="汇总",managed=True,goalFlow=True))
+            return b["tickets"][-1]
+        def launch(t):
+            reply(t,assignments=dict(Note=job("Sum"),Sum=job("East","West"),East=job(),West=job()))
+            office.prepare(room,b)
+            return b["tickets"][-4:]
+        def context(w):
+            return joiner.employee_context(room,staff.public(b),w)
+        def submit(w,value):
+            office.prepare(room,b)
+            joiner.deliver(room,"draft",{"数据.txt":value},destination=office.job_path(room,b,w))
+            reply(w)
+            review=b["tickets"][-1]
+            assert review["actor"]!=w["actor"] and review["kind"]=="review"
+            return review
+        def accept(r):
+            reply(r,verdict="pass",proof=["核对文件"])
+            staff.advance_goals(b)
+        def sources(w):
+            return [p["files"]["数据.txt"] for p in context(w)["upstream"]]
+        root=plan()
+        for deps,reason in [(["West","West"],"重复"),(["Other"],"同一份"),(["East"],"自己"),
+                            (["West"],"循环"),("West","员工名"),([{}],"员工名")]:
+            work=job()
+            work["dependsOn"]=deps
+            before=copy.deepcopy(b)
+            check(raises(lambda:reply(root,assignments=dict(East=work,West=job("East"))),reason) and b==before,
+                  "交接：原子拒绝无效依赖 "+str(deps))
+        check(raises(lambda:reply(root,assignments=dict(East=job("West"),West=dict(job(),deliverable=""))),"files"),
+              "交接：须全部为文件分项")
+        note,total,east,west=launch(root)
+        check(not note.get("desk") and not total.get("desk") and not staff.workload(b)["Sum"]["queue"] and
+              raises(lambda:reply(total),"待办已处理"),"交接：前置未通过时不建工作区、不占队列、不能抢答")
+        alternate=plan()
+        n2,s2,e2,w2=launch(alternate)
+        accept(submit(e2,"另一目标"))
+        staff.manager(b,"cancel",dict(id=submit(w2,"停止")["id"]))
+        staff.advance_goals(b)
+        check(all(w["status"]=="stopped" for w in (w2,n2,s2)) and total["status"]=="waiting",
+              "交接：同名目标互不影响，复核取消后跨两级停止")
+        reply(submit(east,"错误"),verdict="change")
+        east=b["tickets"][-1]
+        accept(submit(east,"10"))
+        staff.transfer(b,west,"Other","改派")
+        west=b["tickets"][-1]
+        review=submit(west,"20")
+        staff.advance_goals(b)
+        check(total["status"]=="waiting" and staff.goal_flow.cards(b)[-1]["stage"]=="复核",
+              "交接：返修与改派后未复核不能汇总，等待项不干扰阶段")
+        changed=room/"results"/east["release"]/"数据.txt"
+        changed.write_text("11",encoding="utf8")
+        reply(review,verdict="pass",proof=["20"])
+        b["paused"]=True
+        check(not staff.advance_goals(b) and total["status"]=="waiting","交接：暂停期间不解锁")
+        b["paused"]=False
+        staff.advance_goals(b)
+        check(total["status"]=="blocked" and raises(lambda:staff.manager(b,"retry",dict(id=total["id"])),"修改"),
+              "交接：前置文件变动不传出，须恢复后重试")
+        changed.write_text("10",encoding="utf8")
+        staff.manager(b,"retry",dict(id=total["id"]))
+        check(sources(total)==["10","20"] and total["upstreamIds"]==[east["id"],west["id"]],
+              "交接：同名文件不合并，读取的是最新返修与接手者归档")
+        staff.transfer(b,total,"West","换人汇总")
+        total=b["tickets"][-1]
+        review=submit(total,"旧合计")
+        check(sources(review)==["10","20"] and context(review)["files"]=={"数据.txt":"旧合计"},
+              "交接：汇总转交后复核者同时拿到来源与待验文件")
+        reply(review,verdict="change")
+        total=b["tickets"][-1]
+        check(sources(total)==["10","20"] and context(total)["files"]=={"数据.txt":"旧合计"},
+              "交接：汇总退回后能区分旧稿与前置成果")
+        review=submit(total,"30")
+        changed.write_text("99",encoding="utf8")
+        check(raises(lambda:accept(review),"修改") and review["status"]=="pending","交接：复核通过前重新查验前置原件")
+        changed.write_text("10",encoding="utf8")
+        accept(review)
+        check(sources(note)==["30"] and not staff.advance_goals(b),"交接：只传直接来源，重复轮询不二次派发")
+        accept(submit(note,"说明"))
+        final=b["tickets"][-1]
+        note["attempt"]=staff.LIMIT
+        before=copy.deepcopy(b)
+        check(raises(lambda:reply(final,verdict="change",target=east["id"]),"上限") and before==b,
+              "交接：最末项次数用完时全链保持原状")
+        note["attempt"]=1
+        reply(final,verdict="change",target=east["id"])
+        e3,s3,n3=b["tickets"][-3:]
+        check([w["status"] for w in (e3,s3,n3)]==["pending","waiting","waiting"] and west["status"]=="accepted",
+              "交接：总验收退回重开相关链路，无关项不重跑")
+        accept(submit(e3,"15"))
+        check(sources(s3)==["15","20"] and context(s3)["files"]=={"数据.txt":"30"},"交接：重新汇总拿到新明细与本项历史版本")
+        accept(submit(s3,"35"))
+        accept(submit(n3,"说明35"))
+        final=b["tickets"][-1]
+        s3["upstreamIds"][0]=east["id"]
+        check(raises(lambda:context(final),"已变更"),"交接：拒绝含过期来源的总验收")
+        s3["upstreamIds"][0]=e3["id"]
+        reply(final,verdict="pass",proof=["已读"]*4,usage="查看说明",limits="仅示例")
+        check(final["parts"]==[n3["id"],s3["id"],e3["id"],west["id"]] and staff.goal_flow.cards(b)[-1]["stage"]=="已交付",
+              "交接：多级返修后只交付四个最新分项")
+        n4,s4,e4,w4=launch(plan())
+        staff.manager(b,"remove",dict(actor="Sum"))
+        staff.advance_goals(b)
+        check(n4["status"]==s4["status"]=="stopped" and w4["status"]==e4["status"]=="pending",
+              "交接：待接手员工离职不遗留永久等待")
+
+
 def goal_checks():
     import zipfile
     import office
@@ -2995,51 +3304,56 @@ def goal_checks():
             staff.employee(b,dict(actor=n,action="join",text="值守"))
             beat(n)
         job=dict(job="报告",criteria=["内容准确"])
-        staff.manager(b,"plan",dict(text="测试纯函数",managed=True,goalFlow=True,testPython=True))
-        project=b["tickets"][-1]["id"]
-        reply(assignments={"Maker":job})
-        impl="def twice(x):\n    return x+x\n"
-        files={"calc.py":impl,"test_calc.py":"from calc import twice\nassert twice(2)==5"}
-        first=b["tickets"][-1]
-        submit(first,files)
-        passed=dict(verdict="pass",proof=["核对"],usage="打开 run",limits="例子")
-        check(not b["tickets"][-1]["pythonCheck"]["ok"] and raises(lambda:reply(**passed),"联合测试"),
-              "联合测试：错误断言无法被主 AI 强行通过")
-        reply(verdict="change",target=first["id"])
-        files["test_calc.py"]="from calc import twice\nassert twice(2)==4"
-        submit(b["tickets"][-1],files)
-        check(b["tickets"][-1]["pythonCheck"]["ok"],"联合测试：修改后重测")
-        reply(**passed)
-        with zipfile.ZipFile(staff.goal_flow.folder(room,project)/office.PACKAGE_ZIP) as z:
-            check(all(z.read("deliverables/run/"+k).decode()==v for k,v in files.items()),
-                  "联合测试：合并可运行文件夹仅保留通过版本")
-            history=json.loads(z.read("deliverables/manifest.json"))["final"]["pythonHistory"]
-            check([r["ok"] for r in history]==[False,True] and "第 2 轮 · 通过" in z.read("deliverables/README.md").decode(),
-                  "联合测试：交付包保留两轮验收记录")
-        for source in ("import os", "open('sample')", "assert True","assert twice.__globals__"):
-            outcome=staff.python_check.check([dict(files={"calc.py":impl,"test_calc.py":"from calc import twice\n"+source})])
-            check(not outcome["ok"],"联合测试：拒绝 "+source)
-        parts=[dict(files={"calc.py":impl}),dict(files={"test_calc.py":files["test_calc.py"]})]
-        check(staff.python_check.check(parts)["ok"],"联合测试：跨两个分项装载实现与测试")
-        check(not staff.python_check.check(parts+[dict(files={"CALC.py":impl})])["ok"],
-              "联合测试：拒绝大小写同名文件冲突")
-        check(not staff.python_check.check([parts[0]])["ok"],"联合测试：缺少测试脚本不能通过")
-        modules={"price.py":"from calc import twice\ndef price(x):\n    return twice(x)+3",
-                 "test_price.py":"from price import price\nassert price(2)==7",**files}
-        outcome=staff.python_check.check([dict(files=modules)])
-        check(outcome["ok"] and set(outcome["files"])==set(modules),"联合测试：两模块两脚本，逆序依赖")
-        for patch,want in [
-                ({"calc.py":"from price import price\n"+impl},"循环导入"),
-                ({"extra.py":"def extra(): return 1"},"未调用模块"),
-                ({"test_price.py":"from price import price\nassert True"},"实际调用"),
-                ({"test_price.py":"from price import price\nassert price(2)==8"},"test_price.py 第 2 行"),
-                ({"test_price.py":"from price import missing"},"未定义"),
-                ({"test_price.py":"from price import price as p"},"禁止别名"),
-                ({"price.py":"from os import getcwd\ndef price(x): return x"},"只能从本次"),
-                ({"test_price.py":"from test_calc import twice"},"只能从本次"),
-                ({f"m{i}.py":impl for i in range(9)},"最多 12")]:
-            outcome=staff.python_check.check([dict(files={**modules,**patch})])
-            check(not outcome["ok"] and want in outcome["summary"],"联合测试：拒绝 "+want)
+        if not staff.python_check.SUPPORTED:
+            check(raises(lambda: staff.manager(b,"plan",dict(text="测试纯函数",managed=True,testPython=True)),
+                         "暂不支持") and not b["tickets"] and not staff.python_check.check([])["ok"],
+                  "联合测试：平台无法限制内存时拒绝启用，不创建工单")
+        else:
+            staff.manager(b,"plan",dict(text="测试纯函数",managed=True,goalFlow=True,testPython=True))
+            project=b["tickets"][-1]["id"]
+            reply(assignments={"Maker":job})
+            impl="def twice(x):\n    return x+x\n"
+            files={"calc.py":impl,"test_calc.py":"from calc import twice\nassert twice(2)==5"}
+            first=b["tickets"][-1]
+            submit(first,files)
+            passed=dict(verdict="pass",proof=["核对"],usage="打开 run",limits="例子")
+            check(not b["tickets"][-1]["pythonCheck"]["ok"] and raises(lambda:reply(**passed),"联合测试"),
+                  "联合测试：错误断言无法被主 AI 强行通过")
+            reply(verdict="change",target=first["id"])
+            files["test_calc.py"]="from calc import twice\nassert twice(2)==4"
+            submit(b["tickets"][-1],files)
+            check(b["tickets"][-1]["pythonCheck"]["ok"],"联合测试：修改后重测")
+            reply(**passed)
+            with zipfile.ZipFile(staff.goal_flow.folder(room,project)/office.PACKAGE_ZIP) as z:
+                check(all(z.read("deliverables/run/"+k).decode()==v for k,v in files.items()),
+                      "联合测试：合并可运行文件夹仅保留通过版本")
+                history=json.loads(z.read("deliverables/manifest.json"))["final"]["pythonHistory"]
+                check([r["ok"] for r in history]==[False,True] and "第 2 轮 · 通过" in z.read("deliverables/README.md").decode(),
+                      "联合测试：交付包保留两轮验收记录")
+            for source in ("import os", "open('sample')", "assert True","assert twice.__globals__"):
+                outcome=staff.python_check.check([dict(files={"calc.py":impl,"test_calc.py":"from calc import twice\n"+source})])
+                check(not outcome["ok"],"联合测试：拒绝 "+source)
+            parts=[dict(files={"calc.py":impl}),dict(files={"test_calc.py":files["test_calc.py"]})]
+            check(staff.python_check.check(parts)["ok"],"联合测试：跨两个分项装载实现与测试")
+            check(not staff.python_check.check(parts+[dict(files={"CALC.py":impl})])["ok"],
+                  "联合测试：拒绝大小写同名文件冲突")
+            check(not staff.python_check.check([parts[0]])["ok"],"联合测试：缺少测试脚本不能通过")
+            modules={"price.py":"from calc import twice\ndef price(x):\n    return twice(x)+3",
+                     "test_price.py":"from price import price\nassert price(2)==7",**files}
+            outcome=staff.python_check.check([dict(files=modules)])
+            check(outcome["ok"] and set(outcome["files"])==set(modules),"联合测试：两模块两脚本，逆序依赖")
+            for patch,want in [
+                    ({"calc.py":"from price import price\n"+impl},"循环导入"),
+                    ({"extra.py":"def extra(): return 1"},"未调用模块"),
+                    ({"test_price.py":"from price import price\nassert True"},"实际调用"),
+                    ({"test_price.py":"from price import price\nassert price(2)==8"},"test_price.py 第 2 行"),
+                    ({"test_price.py":"from price import missing"},"未定义"),
+                    ({"test_price.py":"from price import price as p"},"禁止别名"),
+                    ({"price.py":"from os import getcwd\ndef price(x): return x"},"只能从本次"),
+                    ({"test_price.py":"from test_calc import twice"},"只能从本次"),
+                    ({f"m{i}.py":impl for i in range(9)},"最多 12")]:
+                outcome=staff.python_check.check([dict(files={**modules,**patch})])
+                check(not outcome["ok"] and want in outcome["summary"],"联合测试：拒绝 "+want)
         uid=plan()
         reply(assignments={"Maker":job})
         work=b["tickets"][-1]
@@ -3072,6 +3386,15 @@ def goal_checks():
         check(raises(lambda:reply(**dict(passed,proof=[])),"proof"),"目标：总验收不能无证据通过")
         reply(**passed)
         tick()
+        root,choices,files=staff.goal_flow.revision_source(room,b,uid)
+        check(list(files.values())==["revised"],"继续修改：总验收曾退回时只沿用最终版本")
+        prior=room/"results"/new["release"]/"report.md"
+        prior.write_bytes(b"other")
+        count=len(b["tickets"])
+        check(raises(lambda:staff.manager(b,"plan",dict(text="继续修订",managed=True,basedOn=uid,
+                     keep=[choices[0]["key"]])),"已被修改") and len(b["tickets"])==count,
+              "继续修改：选好资料后文件发生变化时拒绝派发，不产生工单")
+        prior.write_bytes(b"revised")
         staff.employee(b,dict(actor="Peer",action="join",text="值守"))
         beat("Peer")
         other=plan()
@@ -3110,6 +3433,63 @@ def goal_checks():
         reply(verdict="change",target=b["tickets"][-1]["parts"][1])
         tick()
         check(staff.goal_flow.cards(b)[0]["stage"]=="受阻","目标：再次要求整改时停止自动循环")
+
+        project=plan()
+        reply(parallel=True,assignments={name:dict(job,deliverable='files') for name in ('Maker','Peer')})
+        page,script=b['tickets'][-2:]
+        submit(page,{'index.html':'<script src="wrong.js"></script>'})
+        submit(script,{'app.js':'document.title="ok";'})
+        auto,revision=b['tickets'][-2:]
+        check(auto.get('webAuto') and auto['verdict']=='change' and revision['revisionOf']==page['id']
+              and revision['actor']=='Maker' and revision['reviewer']=='Peer' and 'app.js' in revision['feedback']
+              and 'wrong.js' in joiner.employee_context(room,b,revision)['files']['index.html'],
+              '网页：两人分项通过后仅退回错误入口，附原件和实际文件名，保留交叉复核')
+        submit(revision,{'index.html':'<script src="app.js"></script>'})
+        final=b['tickets'][-1]
+        check(final['webCheck']['ok'] and final['parts']==[revision['id'],script['id']],
+              '网页：修订后复核并重新检查，复用未变分项')
+        reply(**dict(passed,proof=['入口','脚本']))
+        with zipfile.ZipFile(staff.goal_flow.folder(room,project)/office.PACKAGE_ZIP) as z:
+            manifest=json.loads(z.read('deliverables/manifest.json'))
+            check(manifest['site']=='site/index.html' and [x['ok'] for x in manifest['final']['webHistory']]==[False,True]
+                  and '未运行网页' in z.read('deliverables/README.md').decode() and
+                  all(b'wrong.js' not in z.read(n) for n in z.namelist() if n.endswith('index.html')),
+                  '网页：交付包保留整改记录，网页与分项原件均不含旧错版')
+        project=plan()
+        reply(parallel=True,assignments={name:dict(job,deliverable='files') for name in ('Maker','Peer')})
+        page,script=b['tickets'][-2:]
+        submit(page,{'index.html':'<body>页面</body>','app.js':'a'})
+        submit(script,{'APP.JS':'b'})
+        final=b['tickets'][-1]
+        check(final['status']=='pending' and '重名' in final['webCheck']['summary'] and
+              raises(lambda:reply(**dict(passed,proof=['a','b'])),'静态检查') and not staff.goal_flow.folder(room,project).exists(),
+              '网页：重名不能猜测作者，交主 AI 协调，不允许强行通过')
+        reply(verdict='change',target=script['id'])
+        submit(b['tickets'][-1],{'app.js':'still duplicated'})
+        blocked=b['tickets'][-1]
+        count=len(b['tickets'])
+        tick()
+        check(blocked['status']=='blocked' and len(b['tickets'])==count and not staff.goal_flow.folder(room,project).exists(),
+              '网页：两轮仍失败停止，不再产生派工或交付包')
+
+        project=plan()
+        reply(assignments={'Maker':dict(job,deliverable='files')})
+        for _ in range(2):
+            submit(b['tickets'][-1],{'index.html':'<script src="absent.js"></script>'})
+        blocked=b['tickets'][-1]
+        request=dict(id=blocked['id'],webTarget=blocked['webCheck']['target'])
+        staff.manager(b,'toggle',{})
+        check(raises(lambda:staff.manager(b,'retry',request),'暂停'),'网页：暂停时不能要求重派')
+        staff.manager(b,'toggle',{})
+        check(raises(lambda:staff.manager(b,'retry',dict(id=blocked['id'])),'确认'),
+              '网页：必须明确确认返修对象，不能笼统重试失败的总验收')
+        staff.manager(b,'retry',request)
+        third=b['tickets'][-1]
+        submit(third,{'index.html':'<script src="absent.js"></script>'})
+        blocked=b['tickets'][-1]
+        check(third['attempt']==3 and blocked['status']=='blocked' and
+              raises(lambda:staff.manager(b,'retry',dict(id=blocked['id'],webTarget=third['id'])),'上限'),
+              '网页：手动重派仍遵守每分项三次上限')
 
         staff.manager(b,"plan",dict(text="旧目标",managed=True))
         old=b["tickets"][-1]
@@ -3192,10 +3572,11 @@ def desktop_wait_checks():
             check(load["state"]=="busy" and load["current"]==answer["tickets"][0]
                   and load["queue"]==[b["tickets"][-1]["id"]],"负载：区分正在办理和排队工单")
             renew_cmd=answer.get("renew","")
-            check(renew_cmd.startswith(sys.executable) and "--renew" in renew_cmd
+            quoted_python = subprocess.list2cmdline([sys.executable]) if os.name=="nt" else shlex.quote(sys.executable)
+            check(renew_cmd.startswith(quoted_python+" ") and "--renew" in renew_cmd
                   and answer["tickets"][0] in renew_cmd and result["session"] in renew_cmd,
                   "续跳：接单返回附带可直接后台执行的续跳命令")
-            keeper=subprocess.Popen(renew_cmd.split(),stdout=subprocess.DEVNULL)
+            keeper=subprocess.Popen(renew_cmd if os.name=="nt" else shlex.split(renew_cmd),stdout=subprocess.DEVNULL)
             try:
                 beat_file=room/"presence"/"member-Desk.json"
                 seen=False
@@ -3277,8 +3658,11 @@ def roundtable_unreadable_checks():
 
 
 def main():
+    scheduling_checks()
     office_checks(repair=True)
+    web_checks()
     goal_checks()
+    stage_checks()
     desktop_wait_checks()
     office_checks()
     managed_checks()
