@@ -277,7 +277,11 @@ def run_scenario(name, js_body, seed, window_size="1440,1000", budget=22000):
     kill_spawned()
     ids = seed(cache) or {}
     width = int(window_size.split(",")[0])
-    viewport = f'ok(innerWidth==={width},"实际布局宽度 "+innerWidth+"px，预期 {width}px");'
+    # Windows 的 headless Chrome 把 --window-size 当外框尺寸，布局视口固定少 16px
+    # （实测 1280→1264、1440→1424、900→884、720→704）；macOS 上是精确值。
+    # 窄屏走 iframe 固定宽度，不受这个差异影响。滚动条本身用 --hide-scrollbars 管不到它。
+    layout = width if (os.name != "nt" or width < 500) else width - 16
+    viewport = f'ok(innerWidth==={layout},"实际布局宽度 "+innerWidth+"px，预期 {layout}px");'
     body = COMMON_JS + viewport + "\nvar IDS=" + json.dumps(ids, ensure_ascii=False) + ";\n" + js_body
     page = build_page(body, standalone=name in (
         "recover", "standalone", "single", "quick", "attention", "delivery", "comparison", "blocked",

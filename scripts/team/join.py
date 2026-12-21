@@ -166,7 +166,7 @@ def deliver(room, number, files, *, destination=None):
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("x",encoding="utf8",newline="") as stream:
                 stream.write(text)
-        staging.rename(output/str(number))
+        rt.rename(staging, output/str(number))
 
 
 class ReplyRejected(ValueError):

@@ -40,6 +40,21 @@ def write(path, obj):
     raise last
 
 
+def rename(source, target, attempts=10):
+    # 同类的瞬时占用也会落在目录 rename 上：Windows 上新写入的 .js 会被扫描程序
+    # 短暂持有，把所在目录改名报 WinError 5（实测 data.js / app.js 必现，过
+    # 0.1 秒再试就好）。交付草稿和成果快照都是「写好目录再改名」，重试几次。
+    last = None
+    for attempt in range(attempts):
+        try:
+            Path(source).rename(target)
+            return
+        except PermissionError as exc:
+            last = exc
+            time.sleep(0.05 * (attempt + 1))
+    raise last
+
+
 def clock():
     return datetime.now().astimezone().isoformat(timespec="seconds")
 

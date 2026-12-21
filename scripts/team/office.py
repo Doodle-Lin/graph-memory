@@ -36,7 +36,7 @@ def retire(room,b,name):
         dest=rt.child(directory(room,"former"),key)
         if home.exists():
             rt.require(not dest.exists(),"离职目录已存在")
-            home.rename(dest)
+            rt.rename(home,dest)
         b["desks"].pop(name)
 
 
@@ -100,7 +100,7 @@ def snapshot(room,t,base,parent,name):
                 out.parent.mkdir(parents=True,exist_ok=True)
                 with out.open("xb") as stream:
                     stream.write(data)
-            stage.rename(target)
+            rt.rename(stage,target)
     _,published=evidence.inspect(room,t["id"],base=target)
     rt.require(published==reports,"已有不同版本，禁止覆盖")
     return reports
@@ -155,7 +155,7 @@ def release(room,t):
                 data=reply.encode("utf8")
                 with (stage/"delivery.md").open("xb") as stream:
                     stream.write(data)
-                stage.rename(target)
+                rt.rename(stage,target)
             path=rt.child(target,"delivery.md")
             rt.require(path.is_file() and not path.is_symlink(),"已有不同版本，禁止覆盖")
             data=path.read_bytes()
@@ -636,12 +636,12 @@ def assemble(room,b,by,note="",*,destination=None,final=None):
         (tmp/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
         if target.exists():
             old=rt.child(dest,".pkg-old-"+uuid.uuid4().hex)
-            target.rename(old)
+            rt.rename(target,old)
         try:
-            tmp.rename(target)
+            rt.rename(tmp,target)
         except OSError:
             if old is not None and old.exists() and not target.exists():
-                old.rename(target)
+                rt.rename(old,target)
             raise
         if old is not None:
             shutil.rmtree(old,ignore_errors=True)

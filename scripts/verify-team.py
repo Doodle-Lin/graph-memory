@@ -896,6 +896,28 @@ def engine_presence_checks(root):
     check(seq["n"] == 3 and rt.read(room / "presence" / "member-carol.json").get("at"),
           "在线记录：瞬时占用时 rt.write 重试后成功，不丢心跳")
 
+    # 同类瞬时占用也会落在「目录 rename」上：Windows 上新写入的 .js 会被扫描程序
+    # 短暂持有，把所在目录改名报 WinError 5（实测 data.js / app.js 必现，过 0.1 秒再试就好）。
+    real_rename = Path.rename
+    rseq = {"n": 0}
+
+    def flaky_rename(self, target):
+        rseq["n"] += 1
+        if rseq["n"] <= 2:
+            raise PermissionError("scanner holds the file (simulated)")
+        return real_rename(self, target)
+
+    Path.rename = flaky_rename
+    try:
+        rsrc = room / "output" / "rename-src"
+        rsrc.mkdir(parents=True, exist_ok=True)
+        (rsrc / "app.js").write_text("x", encoding="utf8")
+        rt.rename(rsrc, room / "output" / "rename-dst")
+    finally:
+        Path.rename = real_rename
+    check(rseq["n"] == 3 and (room / "output" / "rename-dst" / "app.js").is_file() and not rsrc.exists(),
+          "交付：目录重命名遇瞬时占用会重试，不把一次 WinError 5 当成交付失败")
+
     real_write = rt.write
     calls = {"n": 0}
 
