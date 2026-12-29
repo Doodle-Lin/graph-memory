@@ -374,6 +374,29 @@ const haystack = (p) => (p.name + " " + p.tasks.map(t => t.title + " " + t.goal 
 
 const openTasks = (p) => p.tasks.filter(t => t.state === "doing" || t.state === "blocked" || t.state === "todo");
 const blockers = (p) => p.tasks.flatMap(t => t.blockers || []);
+const projectStats = (p) => {
+  const open = openTasks(p);
+  const done = p.tasks.filter(t => t.state === "done");
+  const active = open.length + done.length;
+  return {
+    open,
+    done,
+    active,
+    percent: active ? Math.round(done.length * 100 / active) : 0
+  };
+};
+const projectPhase = (p) => {
+  if (blockers(p).length) return { key: "blocked", label: "阻塞" };
+  const open = openTasks(p);
+  if (open.length) return { key: "doing", label: "在跑" };
+  if (p.tasks.some(t => t.state === "done")) return { key: "done", label: "已完成" };
+  if (p.tasks.length) return { key: "dropped", label: "已放弃" };
+  return { key: "empty", label: "未启动" };
+};
+const activityAt = (p) => {
+  const values = [lastAt(p), p.lastSessionAt ? new Date(p.lastSessionAt) : null].filter(Boolean);
+  return values.length ? new Date(Math.max(...values.map(x => x.getTime()))) : null;
+};
 const nextOf = (p) => {
   const t = p.tasks.filter(x => x.state === "blocked").concat(openTasks(p))[0];
   return t ? {task:t, text:t.next} : null;
@@ -445,22 +468,39 @@ function rowHtml(p, i, closed, droppedRow) {
   const l = latestLog(p);
   const nx = nextOf(p);
   const bl = blockers(p);
+  const stats = projectStats(p);
+  const phase = projectPhase(p);
   // 全被放弃的项目不给"完成"的灰色条：它没有做完任何事，只是不做了。
-  const state = droppedRow ? "" : closed ? "done" : bl.length ? "blocked" : "doing";
+  const state = droppedRow ? "" : closed ? "done" : phase.key;
   const lean = window.__density !== "full";
   const sel = (window.__cursorActive && i === cursor) ? "sel" : "";
-  const metaInline = `<span class="ptop-right"><button class="rowact" data-handoff="${p.id}" title="复制续接摘要并打开工作区">接力</button><span class="pmeta-inline">${l ? fmt(l.at) : "无记录"}</span></span>`;
+  const metaInline = `<span class="ptop-right"><button class="rowact quick" data-record="${p.id}" title="不用先建任务，直接记一句进展">记进展</button><button class="rowact" data-handoff="${p.id}" title="复制续接摘要并打开工作区">接力</button><span class="pmeta-inline">${l ? fmt(l.at) : "无记录"}</span></span>`;
   const staleDays = l ? Math.floor((T0 - l.at) / 86400000) : 0;
   const staleNow = isStale(p) && staleDays >= 1;
   // 两档密度都要显示：紧凑模式走的是 pstage 模板，别让同一个事实只在一种密度下可见。
   const gapChip = p.gap
     ? `<span class="chip danger" title="${esc((p.gap.reason || "") + " · 来源 " + hostLabel(p.gap.host) + " · " + fmt(new Date(p.gap.at)))}">有产出无记录</span>`
     : "";
+  const phaseChip = `<span class="pstate ${phase.key === "empty" ? "unstarted" : phase.key}">${phase.label}</span>`;
+  if (phase.key === "empty" && !closed && !droppedRow) {
+    return `<article class="prow lean unstarted ${sel}" data-i="${i}" data-id="${p.id}">
+      <div class="spine unstarted"></div>
+      <div class="pbody">
+        <div class="ptop">
+          <span class="pname">${esc(p.name)}</span>${phaseChip}
+          <span class="pstage">未建任务</span>${gapChip}${metaInline}
+        </div>
+      </div>
+    </article>`;
+  }
   const chips = lean
-    ? `<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · 最后记录 ${staleDays} 天前` : ""}</span>${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}`
-    : `<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
-  const nextLine = closed ? "" :
+    ? `${phaseChip}<span class="pstage ${staleNow?"warn":""}">${esc(p.stage)}${staleNow ? ` · 最后记录 ${staleDays} 天前` : ""}</span>${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}`
+    : `${phaseChip}<span class="chip stage">${esc(p.stage)}</span>${bl.length ? `<span class="chip danger">阻塞 ${bl.length}</span>` : ""}${gapChip}${droppedRow ? `<span class="chip ghost">全部放弃</span>` : ""}<span class="chip ghost">${p.hosts.map(h=>HOSTS[h].label).join(" · ") || "没有记录"}</span>`;
+  const nextLine = closed || (phase.key !== "doing" && phase.key !== "blocked") ? "" :
     `<div class="pline"><span class="k accent">下一步</span><span class="v ${nx?"":"muted"}" title="${nx ? esc(nx.text) : ""}">${nx ? esc(nx.text) : "未记录下一步"}</span></div>`;
+  const progressLine = stats.active
+    ? `<div class="pprogress"><div class="ptrack"><i style="width:${stats.percent}%"></i></div><span>${stats.done.length}/${stats.active} 个任务完成 · ${stats.open.length} 个未完成</span></div>`
+    : `<div class="pprogress unstarted"><span>未建任务，先补目标再看完成度</span></div>`;
   return `
     <article class="prow ${lean?"lean":""} ${sel} ${closed?"closed":""}" data-i="${i}" data-id="${p.id}">
       <div class="spine ${state}"></div>
@@ -473,13 +513,14 @@ function rowHtml(p, i, closed, droppedRow) {
         <div class="pline"><span class="k">现在</span><span class="v ${l?"":"muted"}" title="${l ? esc(`${l.task ? l.task.title : ""}：${l.summary}`) : ""}">${l ? esc(l.summary) : "未记录进展"}</span></div>
         ${bl.length ? `<div class="pline"><span class="k danger">卡在</span><span class="v danger" title="${esc(bl[0])}">${esc(bl[0])}</span></div>` : ""}
         ${nextLine}
+        ${progressLine}
       </div>
       ${lean ? "" : `<div class="pmeta">
         <div class="t">${l ? fmt(l.at) : "—"}</div>
         <div class="git">${p.git ? `⎇ ${p.git.branch} +${p.git.ahead} ~${p.git.dirty}` : ""}</div>
         <div class="hostrow">${hostDots(p.hosts.length?p.hosts:["human"])}</div>
       </div>
-      <div class="actcell"><button class="btn" data-jump="${p.id}">接力</button></div>`}
+      <div class="actcell"><button class="btn" data-record="${p.id}">记进展</button><button class="btn" data-jump="${p.id}">接力</button></div>`}
     </article>`;
 }
 
@@ -500,7 +541,16 @@ function viewCorridor() {
   const closed = finished;
   const dormant = dormantAll.filter(keep);
   const nBlocked = all.filter(p => blockers(p).length).length;
-  const f = window.__filter || "all";
+  const runningAll = live.filter(p => openTasks(p).length);
+  const noTaskProjects = live.filter(p => p.dormant);
+  const taskTotals = live.reduce((sum, p) => {
+    const s = projectStats(p);
+    sum.done += s.done.length;
+    sum.active += s.active;
+    return sum;
+  }, { done: 0, active: 0 });
+  const activityTimes = live.map(activityAt).filter(Boolean);
+  const f = window.__filter || "portfolio";
   // 规范 §3：阻塞 > 有下一步 > 最近活动 > 项目名。纯规则，不做"智能排序"。
   const rank = (p) => (blockers(p).length ? 0 : nextOf(p) ? 1 : 2);
   running.sort((a, b) => {
@@ -511,7 +561,16 @@ function viewCorridor() {
     if (la !== lb) return lb - la;
     return a.name.localeCompare(b.name);
   });
+  const portfolioRank = (p) => ({ blocked: 0, doing: 1, empty: 2, done: 3, dropped: 4 }[projectPhase(p).key] ?? 5);
+  const portfolioRows = live.filter(keep).sort((a, b) => {
+    const phaseGap = portfolioRank(a) - portfolioRank(b);
+    if (phaseGap) return phaseGap;
+    const activityGap = (activityAt(b)?.getTime() || 0) - (activityAt(a)?.getTime() || 0);
+    if (activityGap) return activityGap;
+    return a.name.localeCompare(b.name);
+  });
   const list = f === "blocked" ? running.filter(p => blockers(p).length)
+    : f === "portfolio" ? portfolioRows
     : f === "done" ? closed
     : f === "dropped" ? dropped
     : f === "archived" ? archived.filter(keep)
@@ -519,7 +578,7 @@ function viewCorridor() {
   const emptyState = demoEmpty || (LIVE.on && PROJECTS.length === 0);
   const subLine = emptyState
     ? "从工作文件夹开始，围绕一个目标一起推敲和交付。"
-    : `<b>${running.length}</b> 个项目在跑 · <b>${nBlocked}</b> 个有阻塞 · <b>${closed.length}</b> 个刚结束${dropped.length ? ` · <b>${dropped.length}</b> 个已放弃` : ""} · 最近活动 ${all.filter(lastAt).length ? fmt(new Date(Math.max(...all.filter(lastAt).map(lastAt)))) : "—"}`;
+    : `<b>${live.length}</b> 个项目 · <b>${runningAll.length}</b> 个在跑 · <b>${noTaskProjects.length}</b> 个未建任务 · <b>${nBlocked}</b> 个有阻塞 · 最近活动 ${activityTimes.length ? fmt(new Date(Math.max(...activityTimes.map(x => x.getTime())))) : "—"}`;
   let html = `${offlineBanner()}
     <div class="top">
       <div>
@@ -527,6 +586,13 @@ function viewCorridor() {
         <div class="sub">${subLine}</div>
       </div>
     </div>
+    ${emptyState ? "" : `<section class="portfolio-pulse" aria-label="项目总览">
+      <div><b>${live.length}</b><span>未归档项目</span></div>
+      <div><b>${runningAll.length}</b><span>在跑</span></div>
+      <div><b>${noTaskProjects.length}</b><span>未建任务</span></div>
+      <div><b>${nBlocked}</b><span>有阻塞</span></div>
+      <div class="portfolio-progress"><div class="ptrack"><i style="width:${taskTotals.active ? Math.round(taskTotals.done * 100 / taskTotals.active) : 0}%"></i></div><span>任务完成 ${taskTotals.done}/${taskTotals.active}</span></div>
+    </section>`}
     ${(() => {
       if (!LIVE.on || !DOCTOR || !PROJECTS.length || window.__doctorDismissed || window.roundtable) return "";
       const checks = DOCTOR.checks || [];
@@ -541,7 +607,8 @@ function viewCorridor() {
     })()}
     <div class="toolbar">
       <div class="seg" id="filter">
-        <button class="${f==="all"?"on":""}" data-f="all">全部</button>
+        <button class="${f==="portfolio"?"on":""}" data-f="portfolio">全部 ${live.length}</button>
+        <button class="${f==="all"?"on":""}" data-f="all">在跑 ${runningAll.length}</button>
         <button class="${f==="blocked"?"on":""}" data-f="blocked">有阻塞</button>
         <button class="${f==="done"?"on":""}" data-f="done">刚结束</button>
         ${dropped.length ? `<button class="${f==="dropped"?"on":""}" data-f="dropped">已放弃 ${dropped.length}</button>` : ""}
@@ -580,14 +647,14 @@ function viewCorridor() {
   // 「在跑」为空不代表页面为空：下面还可能有"刚结束"和"没有记录"两组。
   // 只有当三组都空时才说"没有符合条件的项目"；否则给一行提示，别用大空态盖掉真实内容。
   const nothingToShow = !list.length && !closed.length && !dropped.length && !dormant.length;
-  const narrowed = !!(q || f !== "all");
+  const narrowed = !!(q || f !== "portfolio");
   html += `<div class="rows" id="rows">` + (list.length
     ? list.map((p, i) => rowHtml(p, i, f === "done" || f === "dropped", f === "dropped")).join("")
     : nothingToShow
       ? `<div class="empty" style="padding:26px"><h2>没有符合条件的项目</h2><p>${narrowed ? "换个筛选，或把搜索框清空。" : "还没有项目。"}</p></div>`
       : `<div style="padding:8px 2px 2px;color:var(--ink3);font-size:12.5px">${narrowed
-          ? "没有符合条件的在跑项目；下面是其他项目。"
-          : "现在没有在跑的项目；下面是还没有记录的项目。"}</div>`) + `</div>`;
+          ? "没有符合条件的项目；可切回「全部」查看所有项目。"
+          : "还没有项目。"}</div>`) + `</div>`;
 
   const collapsed = window.__collapsed || {};
   // 一大片"没有记录"的项目默认收起：第一眼该看到在做的事，不是一个空项目名录。
@@ -639,7 +706,11 @@ function viewCorridor() {
     render();
   });
   document.querySelectorAll(".prow").forEach(el => {
-    el.onclick = (e) => { if (e.target.dataset.jump || e.target.dataset.handoff) return; location.hash = "#/p/" + el.dataset.id; };
+    el.onclick = (e) => { if (e.target.dataset.jump || e.target.dataset.handoff || e.target.dataset.record) return; location.hash = "#/p/" + el.dataset.id; };
+  });
+  document.querySelectorAll("[data-record]").forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    openRecord(b.dataset.record);
   });
   document.querySelectorAll("[data-handoff]").forEach(b => b.onclick = (e) => {
     e.stopPropagation();
@@ -2197,25 +2268,29 @@ const pickableTasks = (p) => p.tasks
   .sort((a, b) => (TASK_RANK[a.state] ?? 9) - (TASK_RANK[b.state] ?? 9));
 
 function openRecord(pid, tid) {
-  // 从项目页按 R 时要落到这个项目，而不是永远落到第一个项目。
-  const p = P(pid) || P(currentProjectId()) || PROJECTS.find(x => !x.dormant) || PROJECTS[0];
-  let task = p.tasks.find(t=>t.id===tid) || pickableTasks(p)[0] || p.tasks[0];
-  if (!task && LIVE.on) {
-    toast("这个项目还没有任务：先在项目页点「＋ 新建任务」");
-    return;
-  }
-  if (!task) {
-    task = { id: p.id+"-t1", title:"未命名任务", stage:"设计", state:"doing",
-             goal:"（还没写目标：这件事为什么值得做）", next:"（还没写下一步）", criteria:[], logs:[] };
-    p.tasks.push(task);
-  }
+  // 从项目页按 R 时落到这个项目；从走廊打开时先选项目，不能默默写到第一个项目。
+  const choosingProject = !pid;
+  let p = P(pid) || P(currentProjectId()) ||
+    PROJECTS.find(x => x.status !== "archived" && !x.dormant) ||
+    PROJECTS.find(x => x.status !== "archived") || PROJECTS[0];
+  if (!p) { toast("还没有项目：先创建一个项目"); return; }
+  if (p.status === "archived") { toast("这个项目已归档，先恢复后再记录"); return; }
+  let task = p.tasks.find(t=>t.id===tid) || pickableTasks(p)[0] || p.tasks[0] || null;
   $("#dialog").innerHTML = `
     <header><b>记录项目状态</b><button class="btn" data-close>Esc</button></header>
     <div class="body">
-      <div class="field"><label>项目 / 任务${p.tasks.length > 8 ? ` <span class="req">共 ${p.tasks.length} 个，按状态排列</span>` : ""}</label>
+      ${choosingProject ? `<div class="field"><label for="rProject">项目</label>
+        <select id="rProject">${PROJECTS.filter(x => x.status !== "archived").map(x =>
+          `<option value="${x.id}" ${x.id===p.id?"selected":""}>${esc(projectPhase(x).label)} · ${esc(x.name)}</option>`).join("")}</select></div>` : ""}
+      <div class="field" id="rTaskField"><label for="rTask">任务${p.tasks.length > 8 ? ` <span class="req">共 ${p.tasks.length} 个，按状态排列</span>` : ""}</label>
         <select id="rTask">
           ${pickableTasks(p).map(t=>`<option value="${t.id}" ${task&&t.id===task.id?"selected":""}>${STATE_LABEL[t.state] || t.state} · ${esc(t.title)}</option>`).join("")}
         </select>
+      </div>
+      <div id="rNewTask" hidden>
+        <div class="field"><label for="rNewTitle">这个项目还没有任务，先给它起个名</label>
+          <input id="rNewTitle" maxlength="100" value="主线推进"></div>
+        <div class="fhint">不用先去建任务。写入时会自动创建这项任务，并把下面的内容记成第一条进度；之后可在项目页改标题和目标。</div>
       </div>
       <div class="field"><label>这次实际做了什么（一句事实，不是计划）</label>
         <textarea id="rSum" placeholder="例如：把三张表的 DDL 写完了，备份白名单还没动"></textarea></div>
@@ -2243,12 +2318,20 @@ function openRecord(pid, tid) {
   $("#modal").classList.add("on");
   document.querySelectorAll("#dialog [data-close]").forEach(b => b.onclick = closeModal);
 
+  // 本次弹窗里已经创建、但还没成功写入日志的任务：网络失败后重试时复用，别重复建。
+  const createdByProject = new Map();
+  const choices = () => {
+    const rows = p.tasks.slice();
+    const created = createdByProject.get(p.id);
+    if (created && !rows.some(t => t.id === created.id)) rows.push(created);
+    return pickableTasks({tasks: rows});
+  };
   // 状态一变就把后果说清楚：阻塞必须先写清卡在哪，完成前得勾完条件。
   const syncState = () => {
     const s = $("#rState .on").dataset.s;
     $("#rBlockWrap").style.display = s === "blocked" ? "" : "none";
     const hint = $("#rCritHint");
-    const left = (task.criteria || []).filter(c => !c.done);
+    const left = ((task && (task.criteria || task.done_criteria)) || []).filter(c => !c.done);
     if (s === "done" && left.length) {
       hint.style.display = "";
       hint.style.color = "var(--warn)";
@@ -2257,13 +2340,27 @@ function openRecord(pid, tid) {
       hint.style.display = "none";
     }
   };
+  const setDefaultState = () => {
+    const initial = task && STATE_LABEL[task.state] && task.state !== "todo" ? task.state : "doing";
+    document.querySelectorAll("#rState button").forEach(x => x.classList.toggle("on", x.dataset.s === initial));
+    syncState();
+  };
+  const paintTasks = () => {
+    const options = choices();
+    const field = $("#rTaskField"), fresh = $("#rNewTask"), pick = $("#rTask");
+    field.hidden = !options.length;
+    fresh.hidden = !!options.length;
+    pick.innerHTML = options.map(t =>
+      `<option value="${t.id}" ${task && t.id===task.id?"selected":""}>${STATE_LABEL[t.state] || t.state} · ${esc(t.title)}</option>`).join("");
+    setDefaultState();
+  };
   const upd = () => {
     const s = $("#rState .on").dataset.s;
     const blockLine = s === "blocked"
       ? `,\n            "blockers": ["${$("#rBlock").value.slice(0,20)}…"]` : "";
     $("#rPrev").textContent =
 `{ "tool": "task_log",
-  "args": { "task_id": "${$("#rTask").value}",
+  "args": { "task_id": "${task ? task.id : "（写入时新建）"}",
             "summary": "${$("#rSum").value.slice(0,26)}…",
             "state": "${s}"${blockLine},
             "next_step": "${$("#rNext").value.slice(0,20)}…" } }`;
@@ -2274,21 +2371,27 @@ function openRecord(pid, tid) {
     syncState(); upd();
     if (b.dataset.s === "blocked") $("#rBlock").focus();
   });
-  // 三个输入框同一套行为（更新调用预览 + Enter 提交）：写成一个循环，别让两条列表各自漂移。
-  ["rSum","rNext","rBlock"].forEach(id => { const el = $("#"+id); if (!el) return;
+  // 输入框同一套行为（更新调用预览 + Enter 提交）：写成一个循环，别让两条列表各自漂移。
+  ["rSum","rNext","rBlock","rNewTitle"].forEach(id => { const el = $("#"+id); if (!el) return;
     el.oninput = upd;
     el.onkeydown = ev => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey || el.tagName !== "TEXTAREA")) { ev.preventDefault(); $("#rGo").click(); } }; });
   $("#rTask").onchange = () => {
-    task = p.tasks.find(x => x.id === $("#rTask").value) || task;
-    syncState(); upd();
+    task = choices().find(x => x.id === $("#rTask").value) || task;
+    setDefaultState(); upd();
   };
-  syncState(); upd();
+  const rp = $("#rProject");
+  if (rp) rp.onchange = () => {
+    p = P(rp.value) || p;
+    task = createdByProject.get(p.id) || pickableTasks(p)[0] || p.tasks[0] || null;
+    paintTasks(); upd();
+  };
+  paintTasks(); upd();
   // 按 R 打开后直接能打字：焦点落在"这次做了什么"，省掉一串 Tab。
   setTimeout(() => { const el = $("#rSum"); if (el) el.focus(); }, 30);
 
   const showErr = (msg) => { const box = $("#rErr"); box.textContent = friendlyError(msg); box.classList.add("on"); };
   $("#rGo").onclick = async () => {
-    const t = p.tasks.find(x=>x.id===$("#rTask").value);
+    let t = task;
     const state = $("#rState .on").dataset.s;
     const sum = $("#rSum").value.trim();
     const next = $("#rNext").value.trim();
@@ -2301,6 +2404,15 @@ function openRecord(pid, tid) {
     btn.textContent = "写入中…";
     if (LIVE.on) {
       try {
+        if (!t) {
+          const title = ($("#rNewTitle").value.trim() || "主线推进").slice(0, 100);
+          t = await api("/api/v2/tasks", {
+            project_id: p.id, title, goal: `持续推进「${p.name}」的当前主线`,
+            stage: "实现", state: "todo"
+          });
+          task = t;
+          createdByProject.set(p.id, t);
+        }
         await api("/api/v2/log", {
           task_id: t.id, summary: sum, actor: "human", state,
           next_step: next || undefined,
@@ -2316,6 +2428,13 @@ function openRecord(pid, tid) {
         btn.textContent = "写入";
       }
       return;
+    }
+    if (!t) {
+      t = { id: p.id+"-t1", title: ($("#rNewTitle").value.trim() || "主线推进"), stage:"设计", state:"todo",
+            goal:`持续推进「${p.name}」的当前主线`, next:"", criteria:[], logs:[] };
+      task = t;
+      p.tasks.push(t);
+      p.dormant = false;
     }
     t.logs.unshift({ at:new Date(), actor:"human", summary:sum, next:next });
     t.state = state;

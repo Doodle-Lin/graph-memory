@@ -93,6 +93,7 @@ body.compact .grouplbl{margin:14px 0 6px}
 .pmeta-inline{font-size:11.5px;color:var(--ink3);white-space:nowrap}
 .ptop-right{margin-left:auto;display:flex;align-items:center;gap:10px}
 .rowact{opacity:0;font-size:11.5px;color:var(--accent);background:none;border:0;cursor:pointer;padding:0;transition:opacity .12s}
+.rowact.quick{opacity:1;font-weight:600}
 .prow:hover .rowact,.prow.sel .rowact,.prow:focus-within .rowact{opacity:1}
 @media (hover:none){.rowact{opacity:1}}
 .pmeta-inline code{font-family:var(--mono);font-size:10.5px;color:var(--ink3)}
@@ -105,6 +106,32 @@ body.compact .grouplbl{margin:14px 0 6px}
 .spine.doing{background:var(--accent)}
 .spine.blocked{background:var(--danger)}
 .spine.done{background:var(--ink4)}
+.spine.unstarted{background:var(--line2)}
+.spine.dropped{background:var(--ink4)}
+.portfolio-pulse{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(210px,1.5fr);gap:10px;margin:0 0 16px}
+.portfolio-pulse>div{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:11px 13px;display:flex;align-items:center;gap:10px;min-width:0}
+.portfolio-pulse b{font-size:20px;line-height:1;font-variant-numeric:tabular-nums}
+.portfolio-pulse span{font-size:12px;color:var(--ink3)}
+.portfolio-progress{display:flex;align-items:center;gap:10px}
+.portfolio-progress .ptrack{flex:1}
+.pstate{padding:2px 7px;border-radius:6px;font-size:11px;background:var(--surface2);color:var(--ink2);white-space:nowrap}
+.pstate.doing{background:var(--accent2);color:var(--accent);font-weight:600}
+.pstate.blocked{background:var(--danger2);color:var(--danger);font-weight:600}
+.pstate.done,.pstate.dropped{background:var(--surface2);color:var(--ink3)}
+.pstate.unstarted{background:var(--surface2);color:var(--ink4)}
+.prow.unstarted .pbody{padding:8px 15px}
+.prow.unstarted .ptop{margin-bottom:0}
+.prow.unstarted .pstage{color:var(--ink4)}
+.pprogress{display:flex;align-items:center;gap:10px;margin-top:7px;min-width:0}
+.pprogress .ptrack{position:relative;flex:1;height:6px;background:var(--surface2);border-radius:4px;overflow:hidden}
+.pprogress .ptrack i{display:block;height:100%;background:var(--accent)}
+.pprogress>span{font-size:11.5px;color:var(--ink3);white-space:nowrap}
+.pprogress.unstarted>span{color:var(--ink4)}
+.pprogress.unstarted .ptrack{background:transparent;border:1px dashed var(--line2)}
+body.compact .pprogress{margin-top:5px}
+body.compact .pprogress>span{font-size:11px}
+@media (max-width:900px){.portfolio-pulse{grid-template-columns:repeat(2,minmax(0,1fr))}.portfolio-progress{grid-column:1/-1}}
+@media (max-width:520px){.portfolio-pulse{grid-template-columns:1fr}.prow .pprogress>span{white-space:normal}}
 .pbody{padding:12px 16px 13px 15px;min-width:0}
 .ptop{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px}
 .pname{font-size:14.5px;font-weight:650;letter-spacing:-.005em}
@@ -127,7 +154,7 @@ body.compact .grouplbl{margin:14px 0 6px}
 .pmeta .t{font-variant-numeric:tabular-nums;color:var(--ink2)}
 .pmeta .git{font-family:var(--mono);font-size:10.5px;color:var(--ink3)}
 .hostrow{display:flex;align-items:center;gap:4px;margin-top:2px}
-.actcell{display:flex;align-items:center;justify-content:center;border-left:1px solid var(--line)}
+.actcell{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;border-left:1px solid var(--line)}
 .actcell .btn{padding:5px 9px;font-size:12px}
 
 /* ---------- empty ---------- */
@@ -248,6 +275,7 @@ body.compact .grouplbl{margin:14px 0 6px}
 .field input,.field textarea,.field select{font:inherit;font-size:13px;border:1px solid var(--line2);border-radius:7px;padding:8px 10px;background:#fff;color:var(--ink);outline:0}
 .field input:focus,.field textarea:focus,.field select:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent2)}
 .field textarea{min-height:74px;resize:vertical;line-height:1.55}
+#dialog .field[hidden],#dialog #rNewTask[hidden]{display:none}
 .req{color:var(--ink4);font-size:10px;letter-spacing:.04em}
 .fhint{font-size:11px;color:var(--ink3);line-height:1.5}
 .banner{display:flex;align-items:center;gap:12px;background:var(--warn2);border:1px solid #f0e3c4;color:#7a5600;border-radius:9px;padding:9px 12px;font-size:12.5px;margin-bottom:14px}

@@ -40,6 +40,86 @@ KEYBOARD = r"""
       ok(document.activeElement && document.activeElement.id === "q", "A7 / 聚焦搜索框");
 """
 
+PORTFOLIO = r"""
+      var pActive = await post("/api/v2/projects", { name: "总览-在跑", workspaces: [] });
+      var pDone = await post("/api/v2/projects", { name: "总览-已完成", workspaces: [] });
+      var pCold = await post("/api/v2/projects", { name: "总览-未启动", workspaces: [] });
+      await post("/api/v2/tasks", { project_id: pActive.id, title: "活", goal: "g", stage: "实现", state: "doing", next_step: "x" });
+      await post("/api/v2/tasks", {
+        project_id: pDone.id, title: "完", goal: "g", stage: "验证", state: "done",
+        done_criteria: [{ text: "完成", done: true }]
+      });
+      await refresh(); location.hash = "#/"; await wait(1600);
+      ok(await until(function () { return !!q(".portfolio-pulse"); }, 10000), "P1 多项目总览显示在项目页顶部");
+      var pulse = q(".portfolio-pulse").innerText;
+      ok(pulse.indexOf("3") >= 0 && pulse.indexOf("在跑") >= 0 && pulse.indexOf("未建任务") >= 0, "P2 总览能看到项目数、在跑数和未建任务数");
+      ok(pulse.indexOf("任务完成 1/2") >= 0, "P3 总览按未放弃任务计算整体完成度");
+      ok(document.querySelectorAll("#rows .prow").length === 3, "P4 默认「全部」列出全部未归档项目");
+      ok(q('[data-f="portfolio"]').innerText.indexOf("全部 3") >= 0, "P5 全部按钮带项目数");
+      ok(q('[data-f="all"]').innerText.indexOf("在跑 1") >= 0, "P6 在跑按钮与全部按钮分开");
+      ok(q("#rows .prow .pstate").innerText === "在跑", "P7 在跑项目排在第一行");
+      var cold = Array.prototype.find.call(document.querySelectorAll("#rows .prow"), function (r) { return r.innerText.indexOf("总览-未启动") >= 0; });
+      ok(!!cold && cold.classList.contains("unstarted") && cold.innerText.indexOf("未建任务") >= 0, "P8 未建任务项目用紧凑行说明状态");
+      q('[data-f="all"]').click(); await wait(700);
+      ok(document.querySelectorAll("#rows .prow").length === 1 && q("#rows .pname").innerText === "总览-在跑", "P9 切到在跑后只显示有未完成工作的项目");
+      q('[data-f="portfolio"]').click(); await wait(700);
+      ok(document.querySelectorAll("#rows .prow").length === 3, "P10 回到全部后恢复多项目清单");
+"""
+
+QUICK_LOG = r"""
+      var pEmpty = await post("/api/v2/projects", { name: "零任务项目", workspaces: [] });
+      var pOther = await post("/api/v2/projects", { name: "另一个空项目", workspaces: [] });
+      var pHas = await post("/api/v2/projects", { name: "已有任务项目", workspaces: [] });
+      await post("/api/v2/tasks", { project_id: pHas.id, title: "已有任务", goal: "g", stage: "实现", state: "doing" });
+      await refresh(); location.hash = "#/"; await wait(1600);
+
+      var emptyRow = null;
+      await until(function () {
+        emptyRow = Array.prototype.find.call(document.querySelectorAll("#rows .prow"),
+          function (r) { return r.innerText.indexOf("零任务项目") >= 0; });
+        return !!emptyRow;
+      }, 8000);
+      var quick = emptyRow && emptyRow.querySelector('[data-record="' + pEmpty.id + '"]');
+      ok(!!quick, "W1 零任务项目行里有「记进展」而不是只能先去建任务");
+      if (quick) quick.click();
+      ok(await waitModal(true), "W2 点「记进展」打开记录弹窗");
+      await wait(300);
+      ok((q("#dialog").innerText || "").indexOf("这个项目还没有任务") >= 0, "W3 无任务时说明会自动创建任务");
+      ok(!!q("#rNewTitle") && q("#rNewTitle").value === "主线推进", "W4 新任务有默认名字且可改");
+      setVal(q("#rNewTitle"), "环境整理");
+      setVal(q("#rSum"), "先把旧的验证环境停掉");
+      setVal(q("#rNext"), "补齐新环境说明");
+      q("#rGo").click();
+      ok(await waitModal(false), "W5 第一次记录无需先去别处建任务");
+      await wait(1500);
+      var made = (await post("/api/v2/tasks/list", {})).tasks.filter(function (t) { return t.project_id === pEmpty.id; });
+      ok(made.length === 1 && made[0].title === "环境整理", "W6 自动创建了本次记录的任务");
+      ok(made[0].state === "doing" && made[0].next_step === "补齐新环境说明", "W7 首次记录同时落了状态和下一步");
+      var recs = (await post("/api/v2/report", {})).entries;
+      ok(recs.some(function (e) { return e.task_id === made[0].id && e.summary === "先把旧的验证环境停掉"; }), "W8 首次记录进入可追溯日志");
+      ok(await until(function () {
+        var txt = q("#view").innerText || "";
+        return txt.indexOf("零任务项目") >= 0 && txt.indexOf("先把旧的验证环境停掉") >= 0;
+      }, 10000), "W9 回到总览后直接看到刚记的进展");
+
+      q("#btnRecord").click();
+      ok(await waitModal(true), "W10 从总览打开「记录状态」");
+      await wait(300);
+      ok(!!q("#rProject"), "W11 总览的记录状态可以先选项目");
+      q("#rProject").value = pOther.id;
+      q("#rProject").dispatchEvent(new Event("change", { bubbles: true }));
+      await wait(300);
+      ok(q("#dialog").innerText.indexOf("这个项目还没有任务") >= 0, "W12 切换项目后弹窗跟着切到该项目的任务状态");
+      setVal(q("#rSum"), "项目 B 开始盘点");
+      setVal(q("#rNext"), "列出三条优先事项");
+      q("#rGo").click();
+      ok(await waitModal(false), "W13 给另一个零任务项目记录成功");
+      await wait(1500);
+      var after = (await post("/api/v2/tasks/list", {})).tasks;
+      var bTasks = after.filter(function (t) { return t.project_id === pOther.id; });
+      ok(bTasks.length === 1 && bTasks[0].title === "主线推进", "W14 记录写到了选中的项目，不是默认第一个项目");
+      ok(after.filter(function (t) { return t.project_id === pEmpty.id; }).length === 1, "W15 选项目不会误改之前那个项目");
+"""
 REVIVE = r"""
       var p1 = await post("/api/v2/projects", { name: "误放弃", workspaces: [] });
       var t1 = await post("/api/v2/tasks", { project_id: p1.id, title: "误放弃的任务", goal: "g", stage: "实现", state: "doing", next_step: "y" });
@@ -602,6 +682,8 @@ EMPTY_STATES = r"""
 
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
+    ("V 多项目总览", PORTFOLIO, None),
+    ("W 零任务项目也能记进展", QUICK_LOG, None),
     ("B 恢复被放弃的任务", REVIVE, None),
     ("C 解绑工作区", UNBIND, ("__WS_A__", "__WS_B__")),
     ("D 报告的上周与不成立区间", REPORT, None),
