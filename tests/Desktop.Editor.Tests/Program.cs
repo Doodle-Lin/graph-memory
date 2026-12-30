@@ -351,6 +351,11 @@ try {
             Check(record.Version==0&&record.Scope=="personal","new draft baseline/scope wrong");
             Console.WriteLine("OK persisted draft round-trips file -> DraftStore with all fields");
 
+            // 后面的子进程要写同一草稿文件；先停掉这个窗口的 500ms 防抖，否则它可能在
+            // 子进程写完后才 Tick，把旧标题盖回去（CI 上偶发“new process restored the wrong title”）。
+            ((DispatcherTimer)typeof(MainWindow).GetField("draftTimer",flags)!.GetValue(draftWindow)!).Stop();
+            typeof(MainWindow).GetField("draftsLoaded",flags)!.SetValue(draftWindow,false);
+
             // 真实双进程：子进程 A 写草稿后被 Kill(整棵树)（不给它任何收尾机会），父进程再读回。
             Trace("spawn writer parentBucket="+DraftStore.BucketName(hostDataDir)+" parentDir="+DraftStore.Normalize(hostDataDir)+" argDir="+DraftStore.Normalize(draftHostDirectory));
             var writer=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dotnet"){
@@ -400,9 +405,6 @@ try {
             Check(reopened.FindControl<TextBlock>("DraftNotice")!.IsVisible&&reopened.FindControl<TextBlock>("DraftNotice")!.Text!.Contains("上次未保存"),"recovered draft was not labelled as unsaved");
             CloseRecoveryObserver(reopened);
             Console.WriteLine("OK crash recovery #1: child wrote with a real data_dir, was killed, and a new window read every field back");
-            // 关掉这一扇窗的草稿自动落盘：它的 500ms 防抖若在后面 Pump 时才触发，会把旧内容盖回磁盘，掩盖子进程写的草稿。
-            ((DispatcherTimer)typeof(MainWindow).GetField("draftTimer",flags)!.GetValue(draftWindow)!).Stop();
-            typeof(MainWindow).GetField("draftsLoaded",flags)!.SetValue(draftWindow,false);
 
             // 真实双进程 #2：子进程预先不知道 data_dir，也从不打开数据面板，只靠 --service-url 连接后输入并落盘。
             // 这是“草稿恢复不能依赖用户打开过数据面板”的直接回归点，且本循环不预置任何草稿文件。
