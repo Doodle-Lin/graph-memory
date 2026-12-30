@@ -33,11 +33,16 @@ fn now() -> String {
 /// folder can be attached to two projects and attribution silently picks one of them.
 /// Empty means "unbound" and is always allowed; only bound directories are unique.
 pub(crate) fn normalized_directory(value: &str) -> String {
-    let slashed = value
-        .trim()
-        .trim_matches('"')
-        .trim()
-        .replace('\\', "/");
+    let trimmed = value.trim().trim_matches('"').trim();
+    // Windows 给同一目录可能有 8.3 短名、junction 或其他别名。PowerShell 的
+    // `(Get-Location).Path` 会把它展开，而库里可能保存的是安装器/旧会话给的原写法；
+    // 只比字符串就会把成功的写入误送进收件箱。路径存在时先解析规范名，不存在时保留
+    // 原来的纯字符串规则，好让导入预览等尚未落盘的路径仍能工作。
+    #[cfg(windows)]
+    let trimmed = std::fs::canonicalize(trimmed)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| trimmed.to_string());
+    let slashed = trimmed.replace('\\', "/");
     // P6-A 续:Windows 的扩展长度前缀不是目录本身的一部分。`\\?\C:\x`(换斜杠后是 `//?/c:/x`)
     // 和 `C:\x` 必须归一到同一种写法,否则"界面里绑过目录、另一路传进来的 cwd 带前缀"就会认不出,
     // 记录被静默丢进收件箱,而 `doctor` 用 same_dir() 看又说一切正常。`\\?\UNC\srv\share`
@@ -3079,6 +3084,36 @@ mod tests {
             normalized_directory(r"\\?\UNC\srv\share\proj"),
             "//srv/share/proj"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_directory_alias_matches_the_same_project() {
+        // GitHub 的 runner 用户名会产生 8.3 临时目录；PowerShell 又把它展开成长名。
+        // 用系统自带的 Program Files 别名做回归，环境没有该别名时跳过，不靠写死用户路径。
+        let short = r"C:\PROGRA~1";
+        let long = r"C:\Program Files";
+        if !Path::new(short).is_dir() || !Path::new(long).is_dir() {
+            return;
+        }
+        assert_eq!(normalized_directory(short), normalized_directory(long));
+
+        let mut store = MemoryStore::open(Path::new(":memory:")).unwrap();
+        let app = store
+            .route(
+                "POST",
+                "/api/v1/projects",
+                json!({"name":"Aliased app","directory":short}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let target = store
+            .route("POST", "/api/v1/attribution", json!({"cwd": long}))
+            .unwrap();
+        assert_eq!(target["matched"], true);
+        assert_eq!(target["project"]["id"], app);
     }
 
     // P6-C: the board is a projection, so what matters is which projects appear, in which order,
