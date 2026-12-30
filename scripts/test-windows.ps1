@@ -65,7 +65,8 @@ try {
         '--no-default-features',
         '--bin', 'graph-memory-service',
         '--bin', 'mcp_server',
-        '--bin', 'graph-memory-backup'
+        '--bin', 'graph-memory-backup',
+        '--bin', 'graph-memory-cli'
     )
 
     Invoke-Native -Label 'Rust: library tests' -FilePath 'cargo' -CommandArgs @(
