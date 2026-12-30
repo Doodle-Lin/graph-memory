@@ -385,11 +385,15 @@ class CliLogTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
 
         logs = self.work_logs(project)['memories']
-        self.assertEqual(len(logs), 4, [l['source'] for l in logs])
+        inbox_id = self.api('/api/v1/projects/inbox', {})['id']
+        inbox_logs = self.work_logs(inbox_id)['memories']
+        self.assertEqual(
+            len(logs), 4,
+            f"sources={[l['source'] for l in logs]!r}; inbox={[l['source'] for l in inbox_logs]!r}; "
+            f"dsh_rc={dsh.returncode}; dsh_out={dsh.stdout!r}; dsh_err={dsh.stderr!r}")
         self.assertEqual(sorted(l['source'] for l in logs),
                          ['claude-code:cc-1', 'codex:cx-1', 'dsh:dsh-session-1', 'shell:sh-1'])
-        inbox = self.api('/api/v1/projects/inbox', {})['id']
-        self.assertEqual(self.api('/api/v1/search', {'scope': 'project', 'project_id': inbox})['total'], 0,
+        self.assertEqual(len(inbox_logs), 0,
                          'a record was filed into the inbox instead of the project')
         self.assertEqual(len({l['work_log']['outcome'] for l in logs}), 4, 'hosts overwrote each other')
 
