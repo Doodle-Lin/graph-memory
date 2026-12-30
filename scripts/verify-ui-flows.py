@@ -64,6 +64,34 @@ PORTFOLIO = r"""
       ok(document.querySelectorAll("#rows .prow").length === 1 && q("#rows .pname").innerText === "总览-在跑", "P9 切到在跑后只显示有未完成工作的项目");
       q('[data-f="portfolio"]').click(); await wait(700);
       ok(document.querySelectorAll("#rows .prow").length === 3, "P10 回到全部后恢复多项目清单");
+      var untasked = q('[data-f="untasked"]');
+      ok(!!untasked && untasked.innerText.indexOf("未建任务 1") >= 0, "P11 未建任务有独立筛选并显示数量");
+      if (untasked) untasked.click();
+      await wait(700);
+      ok(document.querySelectorAll("#rows .prow").length === 1 &&
+         q("#rows .pname").innerText === "总览-未启动", "P12 点未建任务后只剩没有任务的项目");
+      q('[data-f="portfolio"]').click(); await wait(700);
+      ok(document.querySelectorAll("#rows .prow").length === 3, "P13 切回全部恢复所有项目");
+"""
+
+DOCTOR_BANNER = r"""
+      var pd = await post("/api/v2/projects", { name: "体检提示可见", workspaces: [] });
+      // 完整版页面加载 roundtable.js 后 window.roundtable 是真值；这里用最小替身还原它，
+      // 防止“有 roundtable 就把体检告警全藏掉”的回归再次发生。
+      window.roundtable = { badge: function () { return ""; }, mount: function () {} };
+      await refresh(); location.hash = "#/"; await wait(1600);
+      ok(!!q("#docBanner"), "H1 完整版项目页仍显示设置告警");
+      var ht = q("#docBanner") ? q("#docBanner").innerText : "";
+      ok(ht.indexOf("设置未完成") >= 0 && ht.indexOf("hook 未配置") >= 0,
+         "H2 告警说明具体缺口，不再是笼统的“看得出来”");
+      ok(!!q('#docBanner a[href="#/settings"]'), "H3 告警能直接去设置页");
+      if (q("#docBanner a")) q("#docBanner a").click();
+      await wait(1300);
+      ok(location.hash.indexOf("#/settings") === 0, "H4 点击后进入设置页");
+      ok(await until(function () {
+        var txt = q("#view").innerText || "";
+        return txt.indexOf("AI 接入与观测") >= 0 && txt.indexOf("体检") >= 0;
+      }, 10000), "H5 设置页直接展开 AI 接入与体检，不再藏在折叠项里");
 """
 
 QUICK_LOG = r"""
@@ -683,6 +711,7 @@ EMPTY_STATES = r"""
 SCENARIOS = [
     ("A 键盘导航", KEYBOARD, None),
     ("V 多项目总览", PORTFOLIO, None),
+    ("H 完整版设置告警", DOCTOR_BANNER, None),
     ("W 零任务项目也能记进展", QUICK_LOG, None),
     ("B 恢复被放弃的任务", REVIVE, None),
     ("C 解绑工作区", UNBIND, ("__WS_A__", "__WS_B__")),

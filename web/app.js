@@ -571,6 +571,7 @@ function viewCorridor() {
   });
   const list = f === "blocked" ? running.filter(p => blockers(p).length)
     : f === "portfolio" ? portfolioRows
+    : f === "untasked" ? portfolioRows.filter(p => p.dormant)
     : f === "done" ? closed
     : f === "dropped" ? dropped
     : f === "archived" ? archived.filter(keep)
@@ -594,13 +595,17 @@ function viewCorridor() {
       <div class="portfolio-progress"><div class="ptrack"><i style="width:${taskTotals.active ? Math.round(taskTotals.done * 100 / taskTotals.active) : 0}%"></i></div><span>任务完成 ${taskTotals.done}/${taskTotals.active}</span></div>
     </section>`}
     ${(() => {
-      if (!LIVE.on || !DOCTOR || !PROJECTS.length || window.__doctorDismissed || window.roundtable) return "";
+      if (!LIVE.on || !DOCTOR || !PROJECTS.length || window.__doctorDismissed) return "";
       const checks = DOCTOR.checks || [];
       const bad = checks.filter(c => c.level === "fail" || c.level === "warn");
       if (!bad.length) return "";
-      const names = bad.slice(0, 3).map(c => c.label).join("、") + (bad.length > 3 ? " 等" : "");
+      const names = bad.slice(0, 3).map(c => ({
+        hook_config: "hook 未配置",
+        observation: "还没有登记过会话",
+        adoption: "项目未接入自动写回"
+      }[c.key] || c.label)).join("、") + (bad.length > 3 ? " 等" : "");
       return `<div class="hbanner" id="docBanner">
-        <span>${bad.length} 项影响"看得出来"的部分：${esc(names)}</span>
+        <span>${bad.length} 项设置未完成：${esc(names)}。配好后 AI 才会自动写回；不配也可以用「记进展」手动记。</span>
         <a href="#/settings">去设置看体检</a>
         <button class="btn" data-doctor-dismiss>知道了</button>
       </div>`;
@@ -610,6 +615,7 @@ function viewCorridor() {
         <button class="${f==="portfolio"?"on":""}" data-f="portfolio">全部 ${live.length}</button>
         <button class="${f==="all"?"on":""}" data-f="all">在跑 ${runningAll.length}</button>
         <button class="${f==="blocked"?"on":""}" data-f="blocked">有阻塞</button>
+        ${(noTaskProjects.length || f === "untasked") ? `<button class="${f==="untasked"?"on":""}" data-f="untasked">未建任务 ${noTaskProjects.length}</button>` : ""}
         <button class="${f==="done"?"on":""}" data-f="done">刚结束</button>
         ${dropped.length ? `<button class="${f==="dropped"?"on":""}" data-f="dropped">已放弃 ${dropped.length}</button>` : ""}
         ${archived.length ? `<button class="${f==="archived"?"on":""}" data-f="archived">已归档 ${archived.length}</button>` : ""}
@@ -1614,7 +1620,6 @@ async function viewSettings() {
       ${GROUPS.map(g => {
         const list = cards.filter(c => c.group === g.key);
         if (!list.length) return "";
-        if (g.key==="ai" && window.roundtable) return `<details class="advanced-setup"><summary>高级 · 自动记录与接入诊断</summary><div class="rows">${list.map(cardHtml).join("")}</div></details>`;
         return `<h2 class="gsec">${g.title}<span>${g.hint}</span></h2>` + list.map(cardHtml).join("");
       }).join("")}
     </div>`;
